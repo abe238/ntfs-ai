@@ -1,4 +1,4 @@
-/*
+/* SPDX-License-Identifier: GPL-2.0-or-later (links libntfs-3g; see COPYING in this folder)
  * Test helper: give a file or folder on an NTFS image a DOS 8.3 short name,
  * as Windows does for long names when 8.3 names are on. mkntfs and ntfsw
  * never make them, and the tests need volumes that look Windows-made.

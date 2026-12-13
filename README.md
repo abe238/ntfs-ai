@@ -90,6 +90,19 @@ path a USB drive uses.
 
 ## License
 
-GPL-2.0-or-later for now. `ntfsw` itself no longer links any GPL code; the GPL parts left are the
-ntfs-3g submodule and `tests/tools/ntfs-set-dosname.c`, used only for testing. The vendored
-rust-fs-ntfs is MIT OR Apache-2.0 (its license files are in `vendor/rust-fs-ntfs`).
+`ntfsw` is licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. The vendored rust-fs-ntfs engine uses the same terms (its license files are in
+`vendor/rust-fs-ntfs`).
+
+Unless you explicitly state otherwise, any contribution you submit for inclusion in this project, as
+defined in the Apache-2.0 license, is dual licensed as above, without any additional terms or
+conditions.
+
+Test tooling only: the ntfs-3g submodule (`vendor/ntfs-3g`) and the test helper
+`tests/tools/ntfs-set-dosname.c`, which links it, are GPL-2.0-or-later (see
+[tests/tools/COPYING](tests/tools/COPYING)). They build reference checkers for the test suite. They are
+not part of `ntfsw` and are never linked into it.
