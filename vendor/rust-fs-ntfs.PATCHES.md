@@ -51,5 +51,6 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    A longer bitmap is now accepted when every bit past the last index block is
    clear (a set one is reported), up to a 1 MiB cap that bounds the read. Before,
    the check reported such folders as DirectoryIndexUnreadable and stopped ntfsw
-   before writing to a drive chkdsk had just repaired and passed. No crafted
-   test image covers this yet.
+   before writing to a drive chkdsk had just repaired and passed. Covered by the
+   private real-volume corpus test (chkdsk_passed_corpus_checks_clean), which
+   fails on that drive's metadata with this patch reverted; no crafted image yet.
