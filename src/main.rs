@@ -37,7 +37,7 @@ write commands:
   attrib <volume> <path> [+h|-h] [+r|-r] [+s|-s]
                                        set or clear hidden, read-only, system;
                                        with no flags, print the attributes (read-only)
-  touch <volume> <path> --mtime <unix-seconds> [--created <unix-seconds>]
+  touch <volume> <path> --mtime <unix-seconds> [--ctime-created <unix-seconds>]
                                        set the modification and/or creation time
   ln    <volume> <existing> <new>      make a hard link (refuses to overwrite)
   ln -s <volume> <target> <new>        make a symbolic link to <target>
@@ -48,7 +48,7 @@ write commands:
 format (erases the target):
   format <image-or-device> [--label L] [--cluster N] [--force] [--erase <device>]
                                        make a new, empty NTFS volume. An image must already
-                                       exist at its size (mkfile -n 64m x.img) and is refused
+                                       exist at its size (truncate -s 64M x.img) and is refused
                                        if it holds a volume, unless --force. A device needs
                                        --allow-device and --erase repeating its /dev path
 
@@ -245,6 +245,9 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
         // at any offset. The buffered block node takes any offset.
         return Err(format!("use the block device {} instead of the raw {dev}", dev.replacen("/dev/rdisk", "/dev/disk", 1)).into());
     }
+    if cmd == "format" {
+        return extras_write::format(dev, rest, dry_run, allow_device, expect_serial);
+    }
     if dev.starts_with("/dev/") {
         if let Some(mp) = mounted_at(dev)? {
             return Err(format!("{dev} is mounted at {mp}; unmount it first (diskutil unmount)").into());
@@ -267,9 +270,6 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
                 }
             }
         }
-    }
-    if cmd == "format" {
-        return extras_write::format(dev, rest, dry_run, allow_device, expect_serial);
     }
     // Refused with nothing written: a dirty volume, Windows hibernated or
     // Fast Startup, a $LogFile that may hold work. Checked read-only.

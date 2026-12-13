@@ -134,7 +134,8 @@ fn parse(cmd: &str, rest: &[String]) -> BoxResult<Op> {
             let mut it = rest.iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
-                    "--mtime" | "--created" => {
+                    // --created is a shorter spelling of --ctime-created
+                    "--mtime" | "--ctime-created" | "--created" => {
                         let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
                         let t = Some(nt_time(a, v)?);
                         if a == "--mtime" { mtime = t } else { created = t }
@@ -143,9 +144,9 @@ fn parse(cmd: &str, rest: &[String]) -> BoxResult<Op> {
                     _ => return Err(format!("touch: unexpected argument {a}").into()),
                 }
             }
-            let path = path.ok_or("usage: ntfsw touch <volume> <path> --mtime <unix-seconds> [--created <unix-seconds>]")?;
+            let path = path.ok_or("usage: ntfsw touch <volume> <path> --mtime <unix-seconds> [--ctime-created <unix-seconds>]")?;
             if mtime.is_none() && created.is_none() {
-                return Err("touch needs --mtime and/or --created".into());
+                return Err("touch needs --mtime and/or --ctime-created".into());
             }
             Ok(Op::Touch { path, mtime, created })
         }
@@ -353,7 +354,7 @@ const MFT_RECORD: u32 = 4096;
 /// `format <image-or-device> [--label L] [--cluster N] [--erase <device>] [--force]`.
 ///
 /// There is no volume to identify yet, so this does not use main.rs's
-/// write gate: a device needs `--allow-device` and `--erase` naming the
+/// write gate or a write session: a device must be unmounted and needs `--allow-device` and `--erase` naming the
 /// same device path again (no `--expect-serial`); an image must already
 /// exist at its size and is refused if it holds an NTFS volume, unless
 /// `--force`. A device on the protected list is refused. Every refusal is
@@ -396,8 +397,13 @@ pub fn format(dev: &str, rest: &[String], dry_run: bool, allow_device: bool, exp
     if !is_device && erase.is_some() {
         return Err("--erase is for devices; an image needs --force only if it holds a volume".into());
     }
+    if is_device {
+        if let Some(mp) = crate::mounted_at(dev)? {
+            return Err(format!("{dev} is mounted at {mp}; unmount it first (diskutil unmount)").into());
+        }
+    }
     let meta = std::fs::metadata(dev).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound if !is_device => format!("{dev}: {e}; create it first at the size you want (mkfile -n 64m {dev})"),
+        std::io::ErrorKind::NotFound if !is_device => format!("{dev}: {e}; create it first at the size you want (truncate -s 64M {dev})"),
         _ => format!("{dev}: {e}"),
     })?;
     if !is_device && !meta.is_file() {
@@ -405,8 +411,15 @@ pub fn format(dev: &str, rest: &[String], dry_run: bool, allow_device: bool, exp
     }
     let holds_ntfs = crate::boot_serial(dev).ok();
     if is_device {
+        // A device holding NTFS is matched on its label and serial, and one
+        // whose label cannot be read is refused rather than let through. A
+        // device without NTFS can match only a volume UUID entry (macOS).
         let id = match &holds_ntfs {
-            Some(serial) => crate::Identity { label: crate::rust_engine::label(dev).unwrap_or_default(), serial: serial.clone() },
+            Some(serial) => {
+                let label = crate::rust_engine::label(dev)
+                    .map_err(|e| format!("{dev}: holds NTFS (serial {serial}) but its label cannot be read ({e}); refusing to format it"))?;
+                crate::Identity { label, serial: serial.clone() }
+            }
             None => crate::Identity { label: String::new(), serial: String::new() },
         };
         crate::check_not_protected(dev, &id)?;

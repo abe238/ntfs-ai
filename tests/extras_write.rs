@@ -302,7 +302,7 @@ fn touch_sets_times_and_put_keeps_mtime() {
     ok(&["put", v, src.to_str().unwrap(), "/old.txt"]);
     assert_eq!(seen(&img, "/old.txt", "").unwrap().modified, nt(1_234_567_890));
 
-    ok(&["touch", v, "/old.txt", "--mtime", "1000000000", "--created", "900000000"]);
+    ok(&["touch", v, "/old.txt", "--mtime", "1000000000", "--ctime-created", "900000000"]);
     let t = seen(&img, "/old.txt", "").unwrap();
     assert_eq!(t.modified, nt(1_000_000_000));
     assert_eq!(t.created, nt(900_000_000));
@@ -311,7 +311,11 @@ fn touch_sets_times_and_put_keeps_mtime() {
     ok_json(&["touch", v, "/old.txt", "--mtime", "1700000000"]);
     let t = seen(&img, "/old.txt", "").unwrap();
     assert_eq!(t.modified, nt(1_700_000_000));
-    assert_eq!(t.created, nt(900_000_000), "--created not given: creation time kept");
+    assert_eq!(t.created, nt(900_000_000), "--ctime-created not given: creation time kept");
+    ntfsfix_clean(&img);
+
+    ok(&["touch", v, "/old.txt", "--created", "800000000"]);
+    assert_eq!(seen(&img, "/old.txt", "").unwrap().created, nt(800_000_000));
     ntfsfix_clean(&img);
 
     fails(&["touch", v, "/old.txt"], "needs --mtime");
@@ -352,6 +356,15 @@ fn ln_makes_hard_and_symbolic_links() {
     ok_json(&["ln", v, "/a.txt", "/c.txt"]);
     assert_eq!(seen(&img, "/a.txt", "").unwrap().links, 3);
     ntfsfix_clean(&img);
+
+    // rm one name of a linked file: the others still read, one fewer link
+    ok(&["rm", v, "/a.txt"]);
+    assert!(seen(&img, "/a.txt", "").is_none());
+    assert_eq!(seen(&img, "/c.txt", "").unwrap().links, 2);
+    assert_eq!(file_bytes(&img, "/d/b.txt"), b"linked data");
+    ok(&["rm", v, "/sym"]);
+    ntfsfix_clean(&img);
+    allocation_consistent(&img);
 }
 
 #[test]
@@ -388,6 +401,12 @@ fn stream_put_and_rm() {
     fails(&["stream", "rm", v, "/a.txt", "big"], "");
     fails(&["stream", "put", v, "/nope", "x", small.to_str().unwrap()], "No such file");
     ntfsfix_clean(&img);
+
+    // rm a file that holds a non-resident stream frees the stream's clusters
+    ok(&["stream", "put", v, "/a.txt", "big", big.to_str().unwrap()]);
+    ok(&["rm", v, "/a.txt"]);
+    ntfsfix_clean(&img);
+    allocation_consistent(&img);
 }
 
 #[test]
