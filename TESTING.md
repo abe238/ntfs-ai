@@ -47,6 +47,6 @@ are never linked into `ntfsw`.
 
 ## The engine
 
-The engine is rust-fs-ntfs, vendored in `vendor/rust-fs-ntfs`. Our changes (the macOS device layer,
+The engine is rust-fs-ntfs, kept in `engine/` with its own history and tests (its captured test disks are not included). Our changes (the macOS device layer,
 writing into fragmented free space, Windows 8.3 short names, folder moves, and the read-only safety
-checks) are listed in `vendor/rust-fs-ntfs.PATCHES.md`.
+checks) are listed in `engine/PATCHES.md`.

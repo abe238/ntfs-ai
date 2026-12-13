@@ -22,7 +22,7 @@ jobs:
           mkdir dist
           lipo -create -output dist/ntfsw \
             target/aarch64-apple-darwin/release/ntfsw target/x86_64-apple-darwin/release/ntfsw
-          cp README.md LICENSE-MIT LICENSE-APACHE dist/ && mkdir dist/rust-fs-ntfs && cp vendor/rust-fs-ntfs/{LICENSE-MIT,LICENSE-APACHE,NOTICE,THIRD-PARTY-LICENSES.md} dist/rust-fs-ntfs/
+          cp README.md LICENSE-MIT LICENSE-APACHE dist/ && mkdir dist/rust-fs-ntfs && cp engine/{LICENSE-MIT,LICENSE-APACHE,NOTICE,THIRD-PARTY-LICENSES.md} dist/rust-fs-ntfs/
           name="ntfsw-${GITHUB_REF_NAME}-macos-universal"
           tar -czf "$name.tar.gz" -C dist .
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
@@ -41,7 +41,7 @@ jobs:
           cargo build --release
           mkdir dist
           cp target/release/ntfsw README.md LICENSE-MIT LICENSE-APACHE dist/
-          mkdir dist/rust-fs-ntfs && cp vendor/rust-fs-ntfs/{LICENSE-MIT,LICENSE-APACHE,NOTICE,THIRD-PARTY-LICENSES.md} dist/rust-fs-ntfs/
+          mkdir dist/rust-fs-ntfs && cp engine/{LICENSE-MIT,LICENSE-APACHE,NOTICE,THIRD-PARTY-LICENSES.md} dist/rust-fs-ntfs/
           name="ntfsw-${GITHUB_REF_NAME}-linux-x86_64"
           tar -czf "$name.tar.gz" -C dist .
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"

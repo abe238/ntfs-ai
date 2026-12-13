@@ -139,10 +139,7 @@ impl PathIo {
             .write(true)
             .open(path)
             .map_err(|e| format!("open rw '{}': {e}", path.display()))?;
-        let size = file
-            .metadata()
-            .map_err(|e| format!("stat '{}': {e}", path.display()))?
-            .len();
+        let size = crate::block_io::file_or_device_size(&file, path)?;
         Ok(Self { file, size })
     }
 }
@@ -171,7 +168,7 @@ impl BlockIo for PathIo {
     }
 
     fn sync(&mut self) -> Result<(), String> {
-        self.file.sync_all().map_err(|e| format!("fsync: {e}"))
+        crate::block_io::sync_file_or_device(&self.file)
     }
 }
 
@@ -1291,8 +1288,55 @@ pub fn prepare_rw_mount_replaying_io<T: FsckIo>(io: &mut T) -> Result<Option<Rep
     prepare_rw_mount_as(io, true)
 }
 
+/// The volume (by NTFS serial number) whose dirty flag this process set
+/// itself, to mark a write session in progress. [MacOS-NTFS-Writer patch 8]
+///
+/// Every mutator re-runs the read-write mount checks, which refuse a dirty
+/// volume. A session marks the volume dirty before its first write so that a
+/// write cut off part way (a pulled cable, a crash) leaves the volume asking
+/// Windows for a full check; the checks then let this process, and only for
+/// that volume, go on writing under its own mark. One volume per process: a
+/// host serving several volumes at once needs a set here instead.
+static SESSION_DIRTY: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+fn volume_serial_io<T: FsckIo>(io: &mut T) -> Result<u64, Error> {
+    let mut b = [0u8; 8];
+    io.read_exact_at(0x48, &mut b).map_err(|e| format!("read volume serial: {e}"))?;
+    Ok(u64::from_le_bytes(b))
+}
+
+/// Start a write session: run the read-write mount checks on a clean volume,
+/// then set its dirty flag (flushed, and mirrored in `$MFTMirr`) before
+/// anything else is written. [MacOS-NTFS-Writer patch 8]
+pub fn begin_write_session_io<T: FsckIo>(io: &mut T) -> Result<(), Error> {
+    prepare_rw_mount_as(io, false)?;
+    let serial = volume_serial_io(io)?;
+    set_dirty_io(io)?;
+    *SESSION_DIRTY.lock().unwrap_or_else(|p| p.into_inner()) = Some(serial);
+    Ok(())
+}
+
+/// End a write session: clear the dirty flag this process set. Call only
+/// once every write of the session has reached the disk and the volume is
+/// known consistent. [MacOS-NTFS-Writer patch 8]
+pub fn end_write_session_io<T: FsckIo>(io: &mut T) -> Result<(), Error> {
+    let serial = volume_serial_io(io)?;
+    let mut held = SESSION_DIRTY.lock().unwrap_or_else(|p| p.into_inner());
+    if *held != Some(serial) {
+        return Err(Error::refused("no write session is open on this volume"));
+    }
+    clear_dirty_io(io)?;
+    *held = None;
+    Ok(())
+}
+
+fn dirty_by_this_session<T: FsckIo>(io: &mut T) -> Result<bool, Error> {
+    let held = *SESSION_DIRTY.lock().unwrap_or_else(|p| p.into_inner());
+    Ok(held.is_some() && held == Some(volume_serial_io(io)?))
+}
+
 fn prepare_rw_mount_as<T: FsckIo>(io: &mut T, replay: bool) -> Result<Option<ReplayReport>, Error> {
-    if is_dirty_io(io)? {
+    if is_dirty_io(io)? && !dirty_by_this_session(io)? {
         return Err(Error::refused(
             "dirty NTFS volume: read-write mount refused; the dirty flag asks for the whole \
              volume to be checked (chkdsk on Windows, or fsck.ntfs) before it is written",
@@ -1416,8 +1460,9 @@ pub enum CheckFinding {
     /// The hard-link count in this base record's header is `links`, and
     /// the record holds `names` `$FILE_NAME` attributes a link counts: every
     /// one but a DOS-namespace name, which shares its link with the Win32
-    /// name it shortens (#583). chkdsk recounts the names and reports the
-    /// same. A file with an `$ATTRIBUTE_LIST`, whose names may live in
+    /// name it shortens (#583). A count that also includes the DOS names is
+    /// accepted too: ntfs-3g and factory-formatted drives write it, and
+    /// chkdsk passes it. A file with an `$ATTRIBUTE_LIST`, whose names may live in
     /// extension records, and a record with no `$FILE_NAME` at all are not
     /// compared.
     LinkCountDrift { record: u64, links: u16, names: u16 },
@@ -1844,6 +1889,7 @@ fn check_link_count(record: u64, rec: &[u8], findings: &mut Vec<CheckFinding>) {
         return;
     }
     let mut names = 0u16;
+    let mut dos_names = 0u16;
     let mut any_name = false;
     for loc in crate::attr_io::iter_attributes(rec) {
         if loc.type_code == AttrType::AttributeList as u32 {
@@ -1856,7 +1902,7 @@ fn check_link_count(record: u64, rec: &[u8], findings: &mut Vec<CheckFinding>) {
         let namespace = crate::attr_io::resident_value_start(&loc)
             .and_then(|value| rec.get(value + FILE_NAME_NAMESPACE));
         match namespace {
-            Some(&NAMESPACE_DOS) => {}
+            Some(&NAMESPACE_DOS) => dos_names = dos_names.saturating_add(1),
             Some(_) => names = names.saturating_add(1),
             // A non-resident or truncated $FILE_NAME is a malformed record,
             // which the attribute walk reports; its links are not counted.
@@ -1864,7 +1910,10 @@ fn check_link_count(record: u64, rec: &[u8], findings: &mut Vec<CheckFinding>) {
         }
     }
     let links = u16::from_le_bytes([rec[REC_LINK_COUNT], rec[REC_LINK_COUNT + 1]]);
-    if any_name && links != names {
+    // A DOS name held apart from its Win32 partner may also count as a link:
+    // ntfs-3g writes it that way, and so do factory-formatted drives, and
+    // chkdsk accepts both counts.
+    if any_name && links != names && links != names.saturating_add(dos_names) {
         findings.push(CheckFinding::LinkCountDrift {
             record,
             links,

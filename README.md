@@ -162,7 +162,7 @@ every check clean afterward. Details for contributors are in [TESTING.md](TESTIN
 - MIT license ([LICENSE-MIT](LICENSE-MIT))
 
 at your option. The vendored rust-fs-ntfs engine uses the same terms (its license files are in
-`vendor/rust-fs-ntfs`). The vendored nfsserve is BSD-3-Clause (`vendor/nfsserve/LICENSE`).
+`engine/`). The vendored nfsserve is BSD-3-Clause (`vendor/nfsserve/LICENSE`).
 
 Unless you explicitly state otherwise, any contribution you submit for inclusion in this project, as
 defined in the Apache-2.0 license, is dual licensed as above, without any additional terms or
@@ -174,7 +174,7 @@ The test suite uses separate tools under their own licenses; see [TESTING.md](TE
 
 The NTFS engine inside `ntfsw` is [rust-fs-ntfs](https://github.com/antimatter-studios/rust-fs-ntfs)
 by antimatter-studios, a pure-Rust NTFS library (MIT or Apache-2.0). `ntfsw` carries a few fixes to
-it, listed in `vendor/rust-fs-ntfs.PATCHES.md`.
+it, listed in `engine/PATCHES.md`, and keeps the engine with its history and tests in `engine/`.
 
 The Finder mount is served by [nfsserve](https://github.com/huggingface/nfsserve) from Hugging Face
 (BSD-3-Clause), with the changes in `vendor/nfsserve.PATCHES.md`.

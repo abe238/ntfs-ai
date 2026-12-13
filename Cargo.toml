@@ -21,5 +21,5 @@ async-trait = "0.1"
 ntfs = "0.4.0"
 
 [dependencies.rust-fs-ntfs]
-# the NTFS engine, vendored with local fixes: see vendor/rust-fs-ntfs.PATCHES.md
-path = "vendor/rust-fs-ntfs"
+# the NTFS engine (rust-fs-ntfs, with its history and tests) with our fixes: see engine/PATCHES.md
+path = "engine"

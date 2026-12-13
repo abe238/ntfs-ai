@@ -188,7 +188,13 @@ pub(crate) fn load_for_directory_check_io<T: BlockIo + ?Sized>(
         .map(u64::from)
         .or(bitmap_loc.non_resident_value_length)
         .ok_or_else(|| Error::io("$Bitmap:$I30 has no value length"))?;
-    if size == 0 || size > max_bitmap_size {
+    // Windows chkdsk passes a bitmap longer than the allocation needs (likely
+    // left by a shrink that kept its length), so a longer one is valid as long
+    // as every bit past the last block is clear (checked below). The cap only
+    // bounds the read.
+    // [MacOS-NTFS-Writer patch 7]
+    const OVERSIZED_BITMAP_CAP: u64 = 1 << 20;
+    if size == 0 || (size > max_bitmap_size && size > OVERSIZED_BITMAP_CAP) {
         return Err(Error::io(format!(
             "$Bitmap:$I30 declares {size} bytes for an index whose bitmap holds at most \
              {max_bitmap_size}"
@@ -211,6 +217,15 @@ pub(crate) fn load_for_directory_check_io<T: BlockIo + ?Sized>(
         crate::read::Holes::AreAnError,
     )
     .map_err(|error| error.context("$Bitmap:$I30"))?;
+    let blocks = data_length.div_ceil(block_size);
+    if let Some(past) = (0..bitmap.len() as u64 * 8)
+        .skip(blocks as usize)
+        .find(|&bit| bitmap[(bit / 8) as usize] & (1 << (bit % 8)) != 0)
+    {
+        return Err(Error::io(format!(
+            "$Bitmap:$I30 marks block {past} in use, past the {blocks} blocks the index holds"
+        )));
+    }
     let node_keys = crate::index_io::NodeKeys::FileNames;
     let root_children = crate::index_io::parse_index_root_node_of(root, stream::I30, node_keys)
         .ok()

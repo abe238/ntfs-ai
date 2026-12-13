@@ -79,6 +79,71 @@ impl<T: BlockIo + ?Sized> BlockIo for &mut T {
 // Path-backed impl
 // ---------------------------------------------------------------------------
 
+/// Flush a file or disk device to stable storage. On macOS `sync_all` asks
+/// for F_FULLFSYNC, which a disk device refuses with ENOTTY; a device is
+/// then flushed with fsync and the disk driver's cache-flush request.
+/// [MacOS-NTFS-Writer patch 4]
+pub fn sync_file_or_device(file: &File) -> Result<(), String> {
+    match file.sync_all() {
+        Ok(()) => Ok(()),
+        #[cfg(target_os = "macos")]
+        Err(e) if e.raw_os_error() == Some(libc::ENOTTY) => {
+            use std::os::unix::io::AsRawFd;
+            // <sys/disk.h>: DKIOCSYNCHRONIZECACHE _IO('d', 22)
+            const DKIOCSYNCHRONIZECACHE: libc::c_ulong = 0x2000_6416;
+            let fd = file.as_raw_fd();
+            // SAFETY: plain syscalls on an open descriptor; the ioctl takes no argument.
+            if unsafe { libc::fsync(fd) } != 0 {
+                return Err(format!("fsync: {}", std::io::Error::last_os_error()));
+            }
+            if unsafe { libc::ioctl(fd, DKIOCSYNCHRONIZECACHE) } != 0 {
+                return Err(format!("flush disk cache: {}", std::io::Error::last_os_error()));
+            }
+            Ok(())
+        }
+        Err(e) => Err(format!("fsync: {e}")),
+    }
+}
+
+/// Size in bytes of an open file or disk device. A device node reports a
+/// length of 0 from `stat`, so on macOS its size is asked of the disk
+/// driver (block count times block size); on other systems by seeking to
+/// the end. [MacOS-NTFS-Writer patch 4]
+pub(crate) fn file_or_device_size(file: &File, path: &Path) -> Result<u64, String> {
+    use std::os::unix::fs::FileTypeExt;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("stat '{}': {e}", path.display()))?;
+    let ft = meta.file_type();
+    if !(ft.is_block_device() || ft.is_char_device()) {
+        return Ok(meta.len());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::io::AsRawFd;
+        // <sys/disk.h>: DKIOCGETBLOCKSIZE _IOR('d', 24, u32),
+        // DKIOCGETBLOCKCOUNT _IOR('d', 25, u64)
+        const DKIOCGETBLOCKSIZE: libc::c_ulong = 0x4004_6418;
+        const DKIOCGETBLOCKCOUNT: libc::c_ulong = 0x4008_6419;
+        let (mut bs, mut bc) = (0u32, 0u64);
+        // SAFETY: both ioctls write one integer of the given width.
+        let ok = unsafe {
+            libc::ioctl(file.as_raw_fd(), DKIOCGETBLOCKSIZE, &mut bs) == 0
+                && libc::ioctl(file.as_raw_fd(), DKIOCGETBLOCKCOUNT, &mut bc) == 0
+        };
+        if !ok || bs == 0 || bc == 0 {
+            return Err(format!("size of device '{}' unknown", path.display()));
+        }
+        Ok(bc * u64::from(bs))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use std::io::{Seek, SeekFrom};
+        let mut f = file.try_clone().map_err(|e| format!("'{}': {e}", path.display()))?;
+        f.seek(SeekFrom::End(0)).map_err(|e| format!("size of '{}': {e}", path.display()))
+    }
+}
+
 /// `BlockIo` backed by a real filesystem path. Holds a single RW
 /// `File` open for the duration so the existing path-based mutator
 /// API doesn't pay the open-then-close cost on every record write the
@@ -97,10 +162,7 @@ impl PathIo {
             .write(true)
             .open(path)
             .map_err(|e| format!("open rw '{}': {e}", path.display()))?;
-        let size = file
-            .metadata()
-            .map_err(|e| format!("stat '{}': {e}", path.display()))?
-            .len();
+        let size = file_or_device_size(&file, path)?;
         Ok(Self {
             file,
             size,
@@ -162,11 +224,7 @@ impl PathIo {
             size: 0,
             locked: true,
         };
-        io.size = io
-            .file
-            .metadata()
-            .map_err(|e| format!("stat '{}': {e}", path.display()))?
-            .len();
+        io.size = file_or_device_size(&io.file, path)?;
         Ok(io)
     }
 
@@ -175,10 +233,7 @@ impl PathIo {
     /// path → MFT record number).
     pub fn open_ro(path: &Path) -> Result<Self, String> {
         let file = File::open(path).map_err(|e| format!("open ro '{}': {e}", path.display()))?;
-        let size = file
-            .metadata()
-            .map_err(|e| format!("stat '{}': {e}", path.display()))?
-            .len();
+        let size = file_or_device_size(&file, path)?;
         Ok(Self {
             file,
             size,
@@ -224,7 +279,7 @@ impl BlockIo for PathIo {
     }
 
     fn sync(&mut self) -> Result<(), String> {
-        self.file.sync_all().map_err(|e| format!("fsync: {e}"))
+        sync_file_or_device(&self.file)
     }
 }
 

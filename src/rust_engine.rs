@@ -1,4 +1,4 @@
-//! The NTFS engine: the vendored rust-fs-ntfs (vendor/rust-fs-ntfs).
+//! The NTFS engine: rust-fs-ntfs, kept in engine/ with our fixes (engine/PATCHES.md).
 //!
 //! The safety checks in main.rs (mount, device identity, protected list,
 //! Windows state) run before anything here writes.

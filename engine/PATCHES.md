@@ -1,4 +1,4 @@
-# Local changes to vendored rust-fs-ntfs
+# Our changes to rust-fs-ntfs (engine/)
 
 Upstream: https://github.com/antimatter-studios/rust-fs-ntfs at b62be2b (2026-12-13).
 Search the source for `[MacOS-NTFS-Writer patch N]`.

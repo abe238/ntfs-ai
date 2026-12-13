@@ -6507,6 +6507,9 @@ fn add_file_name_io<T: BlockIo + ?Sized>(
     let target_seq = u16::from_le_bytes([target_record_bytes[0x10], target_record_bytes[0x11]]);
     let target_reference = crate::record_build::encode_file_reference(target_rec, target_seq);
     let nt_time = crate::record_build::nt_time_now();
+    // A directory moved by move_to_io keeps its directory flag in the new
+    // name and entry. [MacOS-NTFS-Writer patch 3]
+    let is_dir = crate::mft_io::record_flags(target_record_bytes) & MFT_FLAG_DIRECTORY != 0;
 
     // Step 1: append a new $FILE_NAME to the target record + bump
     // hard_link_count. A file that carries an $ATTRIBUTE_LIST, or whose
@@ -6517,7 +6520,7 @@ fn add_file_name_io<T: BlockIo + ?Sized>(
         parent_reference,
         new_basename,
         nt_time,
-        /* is_dir */ false,
+        is_dir,
     )?
     .len();
     let through_list = attr_io::find_attribute(target_record_bytes, AttrType::AttributeList, None)
@@ -6529,7 +6532,7 @@ fn add_file_name_io<T: BlockIo + ?Sized>(
             parent_reference,
             new_basename,
             nt_time,
-            /* is_dir */ false,
+            is_dir,
         )?;
         // Resident value starts at 24; FILE_NAME's namespace is at +65.
         fn_attr[24 + 65] = namespace;
@@ -6546,7 +6549,7 @@ fn add_file_name_io<T: BlockIo + ?Sized>(
                 parent_reference,
                 new_basename,
                 nt_time,
-                /* is_dir */ false,
+                is_dir,
             )?;
             // Resident value starts at 24; FILE_NAME's namespace is at +65.
             fn_attr[24 + 65] = namespace;
@@ -6563,7 +6566,7 @@ fn add_file_name_io<T: BlockIo + ?Sized>(
         parent_reference,
         new_basename,
         nt_time,
-        /* is_dir */ false,
+        is_dir,
     )?;
     index_io::set_entry_namespace(&mut entry, namespace)?;
     let insert_res = insert_entry_in_parent_io(
@@ -7474,11 +7477,22 @@ fn promote_resident_record_data_io<T: BlockIo + ?Sized>(
     let new_size = new_data.len() as u64;
     let n_clusters = new_size.div_ceil(cluster_size).max(1);
     let bm = crate::bitmap::locate_bitmap_io(io)?;
-    let new_lcn = crate::bitmap::find_free_run_io(io, &bm, n_clusters, params.mft_lcn)?
-        .ok_or_else(|| {
-            Error::no_space(format!("no contiguous free run of {n_clusters} clusters"))
-        })?;
-    crate::bitmap::allocate_io(io, &bm, new_lcn, n_clusters)?;
+    // ONE RUN WHEN ONE FREE RUN HOLDS THE DATA, ELSE AS MANY AS IT TAKES,
+    // as listed_nonresident_attribute_io does (#798): on fragmented free
+    // space no single run may be long enough. [MacOS-NTFS-Writer patch 1]
+    let runs: Vec<(u64, u64)> =
+        match crate::bitmap::find_free_run_io(io, &bm, n_clusters, params.mft_lcn)? {
+            Some(lcn) => vec![(lcn, n_clusters)],
+            None => crate::bitmap::find_free_runs_io(io, &bm, n_clusters, params.mft_lcn)?
+                .ok_or_else(|| Error::no_space(format!("no {n_clusters} free clusters")))?,
+        };
+    let mut allocated: Vec<(u64, u64)> = Vec::with_capacity(runs.len());
+    for &(lcn, count) in &runs {
+        if let Err(e) = crate::bitmap::allocate_io(io, &bm, lcn, count) {
+            return Err(undo_cluster_allocation_io(io, &bm, &allocated, e));
+        }
+        allocated.push((lcn, count));
+    }
     let allocated_length = n_clusters * cluster_size;
 
     // EVERYTHING BELOW THE ALLOCATION IS FALLIBLE AND ROLLED BACK ONCE.
@@ -7495,18 +7509,12 @@ fn promote_resident_record_data_io<T: BlockIo + ?Sized>(
         &params,
         rec,
         new_data,
-        new_lcn,
-        n_clusters,
+        &runs,
         allocated_length,
         loc.attribute_id,
     ) {
         Ok(()) => Ok(()),
-        Err(e) => Err(undo_cluster_allocation_io(
-            io,
-            &bm,
-            &[(new_lcn, n_clusters)],
-            e,
-        )),
+        Err(e) => Err(undo_cluster_allocation_io(io, &bm, &runs, e)),
     }
 }
 
@@ -7521,42 +7529,48 @@ fn promote_data_commit_io<T: BlockIo + ?Sized>(
     params: &crate::mft_io::BootParams,
     rec: u64,
     new_data: &[u8],
-    new_lcn: u64,
-    n_clusters: u64,
+    alloc_runs: &[(u64, u64)],
     allocated_length: u64,
     attr_id: u16,
 ) -> Result<(), Error> {
     let new_size = new_data.len() as u64;
+    // Write the data run by run, zero-padding the last cluster.
+    // [MacOS-NTFS-Writer patch 1: was one run]
     {
-        // Checked and bounded by the volume and the device; see
-        // `mft_io::cluster_span`. The LCN comes from
-        // `bitmap::find_free_run_io`, which searches the range $Bitmap
-        // declares for itself -- so a bitmap whose length field says the
-        // volume is larger than it is hands back a cluster the volume
-        // does not have, and on a file-backed image `write_all_at`
-        // silently extends the file rather than failing. The caller
-        // gives the allocation back on any error from here down, so a
-        // rejected write does not leave the clusters marked in use.
-        let disk_offset =
-            crate::mft_io::cluster_span(params, new_lcn, 0, 0, allocated_length, io.size())
+        let cluster_size = params.cluster_size;
+        let mut done: u64 = 0;
+        for &(lcn, count) in alloc_runs {
+            let run_bytes = count * cluster_size;
+            // Checked and bounded by the volume and the device; see
+            // `mft_io::cluster_span`. The caller gives the allocation back
+            // on any error from here down.
+            let disk_offset = crate::mft_io::cluster_span(params, lcn, 0, 0, run_bytes, io.size())
                 .map_err(|e| e.context("write data"))?;
-        io.write_all_at(disk_offset, new_data)
-            .map_err(|e| format!("write data: {e}"))?;
-        let pad = (allocated_length - new_size) as usize;
-        if pad > 0 {
-            let zeros = vec![0u8; pad];
-            io.write_all_at(disk_offset + new_size, &zeros)
-                .map_err(|e| format!("write zero-pad: {e}"))?;
+            let end = (done + run_bytes).min(new_size);
+            let mut chunk = if done < new_size {
+                new_data[done as usize..end as usize].to_vec()
+            } else {
+                Vec::new()
+            };
+            chunk.resize(run_bytes as usize, 0);
+            io.write_all_at(disk_offset, &chunk)
+                .map_err(|e| format!("write data: {e}"))?;
+            done += run_bytes;
         }
+        debug_assert_eq!(done, allocated_length);
         io.sync().map_err(|e| format!("fsync data: {e}"))?;
     }
 
-    // Build mapping_pairs (single run).
-    let runs = vec![DataRun {
-        starting_vcn: 0,
-        length: n_clusters,
-        lcn: Some(new_lcn),
-    }];
+    // Build mapping_pairs, one DataRun per allocated run.
+    let mut vcn = 0u64;
+    let runs: Vec<DataRun> = alloc_runs
+        .iter()
+        .map(|&(lcn, count)| {
+            let r = DataRun { starting_vcn: vcn, length: count, lcn: Some(lcn) };
+            vcn += count;
+            r
+        })
+        .collect();
     let mapping_pairs = data_runs::encode_runs(&runs)?;
 
     // HIGHEST VCN IS DERIVED FROM THE RUNS, NOT FROM THE SIZE.
@@ -8391,6 +8405,8 @@ fn rmdir_unstamped_io<T: BlockIo + ?Sized>(io: &mut T, dir_path: &str) -> Result
             "rmdir: '{dir_path}' is not a directory"
         )));
     }
+    // A folder's 8.3 alias goes with it. [MacOS-NTFS-Writer patch 2]
+    drop_name_partner_io(io, parent_rec, dir_rec, &basename)?;
     remove_dir_record_io(io, parent_rec, dir_rec, &basename, dir_path)
 }
 
@@ -9226,11 +9242,40 @@ pub fn move_to_io<T: BlockIo + ?Sized>(
 
     let (_, file_record_bytes) = read_mft_record_io(io, file_rec)?;
     if crate::mft_io::record_flags(&file_record_bytes) & MFT_FLAG_DIRECTORY != 0 {
-        return Err(Error::refused(format!(
-            "move: '{old_path}' is a directory, and a directory is not yet moved into \
-             another directory"
+        // A directory may not move into itself or below itself: walk the
+        // new parent's ancestors, by record number, up to the root.
+        // [MacOS-NTFS-Writer patch 3: directories were refused]
+        let mut cur = new_parent;
+        for _ in 0..4096 {
+            if cur == file_rec {
+                return Err(Error::invalid(format!(
+                    "move: '{new_parent_path}' is inside '{old_path}': Invalid argument"
+                )));
+            }
+            if cur == 5 {
+                break;
+            }
+            let (_, rec_bytes) = read_mft_record_io(io, cur)?;
+            let names = file_names_io(io, cur, &rec_bytes)?;
+            let up = names
+                .iter()
+                .find(|n| n.namespace != DOS_NAMESPACE)
+                .or(names.first())
+                .ok_or_else(|| Error::io(format!("move: record {cur} has no name")))?;
+            cur = up.parent_reference & 0x0000_FFFF_FFFF_FFFF;
+        }
+        if cur != 5 {
+            return Err(Error::io("move: no way up to the root from the new parent"));
+        }
+    }
+    if find_existing_entry_record_io(io, new_parent, new_basename)?.is_some_and(|r| r != file_rec) {
+        return Err(Error::exists(format!(
+            "'{new_basename}' already exists in '{new_parent_path}'"
         )));
     }
+    // The alias goes; the long name moves alone. [patch 2]
+    drop_name_partner_io(io, old_parent, file_rec, &old_basename)?;
+    let (_, file_record_bytes) = read_mft_record_io(io, file_rec)?;
     // A long name Windows gave an 8.3 alias is two $FILE_NAMEs, WIN32 and
     // DOS, both indexed in the old directory. Moving one would leave the
     // other behind there. A WIN32 name with no alias, which Windows writes
@@ -9291,6 +9336,53 @@ pub fn move_to_io<T: BlockIo + ?Sized>(
 
 /// `$FILE_NAME.namespace` of a DOS 8.3 alias kept beside a WIN32 name.
 const DOS_NAMESPACE: u8 = 2;
+/// `$FILE_NAME.namespace` of a long name that has a separate DOS alias.
+const WIN32_NAMESPACE: u8 = 1;
+
+/// When `basename` in `parent_rec` is half of a WIN32 + DOS pair, drop the
+/// other half (index entry and `$FILE_NAME`), so the caller then removes,
+/// renames or moves a file with one name. As ntfs-3g does: deleting or
+/// renaming the long name takes its 8.3 alias with it. Without this, an
+/// unlink of the long name dropped only that name and left the file, its
+/// clusters and its alias in place. [MacOS-NTFS-Writer patch 2]
+///
+/// Refuses, writing nothing, when the record's link count does not cover
+/// both names, since dropping one name would then free the file.
+fn drop_name_partner_io<T: BlockIo + ?Sized>(
+    io: &mut T,
+    parent_rec: u64,
+    file_rec: u64,
+    basename: &str,
+) -> Result<(), Error> {
+    let (_, record) = read_mft_record_io(io, file_rec)?;
+    let names = file_names_io(io, file_rec, &record)?;
+    let in_parent = |n: &&FileNameRecord| n.parent_reference & 0x0000_FFFF_FFFF_FFFF == parent_rec;
+    let Some(this) = names.iter().filter(in_parent).find(|n| n.name == basename) else {
+        return Ok(());
+    };
+    let partner_ns = match this.namespace {
+        WIN32_NAMESPACE => DOS_NAMESPACE,
+        DOS_NAMESPACE => WIN32_NAMESPACE,
+        _ => return Ok(()),
+    };
+    let Some(partner) = names
+        .iter()
+        .filter(in_parent)
+        .find(|n| n.namespace == partner_ns && n.name != basename)
+    else {
+        return Ok(());
+    };
+    let links = u16::from_le_bytes([record[0x12], record[0x13]]);
+    if links < 2 {
+        return Err(Error::refused(format!(
+            "'{basename}' has a second name '{}' but a link count of {links}; not changed",
+            partner.name
+        )));
+    }
+    let partner = partner.name.clone();
+    remove_file_record_io(io, parent_rec, file_rec, &partner)
+        .map_err(|e| e.context(format!("drop the other name '{partner}' of '{basename}'")))
+}
 
 /// Whether the file holds a DOS 8.3 name in directory `parent_rec`, in its
 /// base record or, through its `$ATTRIBUTE_LIST`, an extension record.
@@ -9342,6 +9434,9 @@ fn rename_replace_unstamped_io<T: BlockIo + ?Sized>(
     {
         return Ok(());
     }
+
+    // The 8.3 alias of the old long name would be stale. [patch 2]
+    drop_name_partner_io(io, parent_rec, file_rec, &old_basename)?;
 
     if same_length {
         return rename_same_length_unstamped_io(io, old_path, new_basename);
@@ -9912,6 +10007,7 @@ fn unlink_unstamped_io<T: BlockIo + ?Sized>(io: &mut T, file_path: &str) -> Resu
         )));
     }
 
+    drop_name_partner_io(io, parent_rec, file_rec, &basename)?;
     remove_file_record_io(io, parent_rec, file_rec, &basename)
 }
 
