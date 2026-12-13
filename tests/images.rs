@@ -1,0 +1,480 @@
+//! End-to-end tests on NTFS disk images.
+//!
+//! Each test formats a fresh image with mkntfs, runs the real `ntfsw` binary
+//! against it, and after every phase checks the image two ways:
+//!   1. `ntfsfix -n` (ntfs-3g's checker, no changes made) must pass;
+//!   2. an independent NTFS parser (the pure-Rust `ntfs` crate, which shares
+//!      no code with libntfs-3g) walks every directory and reads every file,
+//!      and the result must equal the model the test expects.
+//!
+//! Needs the reference tools: run scripts/build-ntfsprogs.sh first.
+//! All images live in a fresh temp directory and are deleted afterwards.
+
+use ntfs::indexes::NtfsFileNameIndex;
+use ntfs::{Ntfs, NtfsFile, NtfsReadSeek};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+type Model = BTreeMap<String, Option<Vec<u8>>>; // path -> file bytes, or None for a directory
+
+fn tools() -> PathBuf {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/ntfsprogs");
+    assert!(
+        p.join("mkntfs").exists() && p.join("ntfsfix").exists(),
+        "reference tools missing: run scripts/build-ntfsprogs.sh"
+    );
+    p
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let p = std::env::temp_dir().join(format!("ntfsw-test-{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        Scratch(p)
+    }
+    fn path(&self, n: &str) -> PathBuf {
+        self.0.join(n)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn make_image(s: &Scratch, mb: u64, cluster: u32) -> PathBuf {
+    let img = s.path("vol.img");
+    let f = File::create(&img).unwrap();
+    f.set_len(mb << 20).unwrap(); // sparse
+    drop(f);
+    let out = Command::new(tools().join("mkntfs"))
+        .args(["-F", "-Q", "-c", &cluster.to_string(), "-L", "TESTVOL"])
+        .arg(&img)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "mkntfs failed: {}", String::from_utf8_lossy(&out.stderr));
+    img
+}
+
+struct Run {
+    ok: bool,
+    stdout: String,
+    stderr: String,
+}
+
+fn ntfsw(args: &[&str]) -> Run {
+    let out = Command::new(env!("CARGO_BIN_EXE_ntfsw")).args(args).output().unwrap();
+    Run {
+        ok: out.status.success(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+fn ok(args: &[&str]) -> String {
+    let r = ntfsw(args);
+    assert!(r.ok, "ntfsw {:?} failed: {}", args, r.stderr);
+    r.stdout
+}
+
+fn fails(args: &[&str], expect: &str) {
+    let r = ntfsw(args);
+    assert!(!r.ok, "ntfsw {:?} should have failed", args);
+    assert!(r.stderr.contains(expect), "ntfsw {:?}: wanted {:?} in {:?}", args, expect, r.stderr);
+}
+
+fn put_bytes(s: &Scratch, img: &Path, data: &[u8], target: &str, model: &mut Model) {
+    let src = s.path("src.bin");
+    fs::write(&src, data).unwrap();
+    ok(&["put", img.to_str().unwrap(), src.to_str().unwrap(), target]);
+    model.insert(target.to_string(), Some(data.to_vec()));
+}
+
+/// ntfs-3g's own checker, in no-change mode.
+fn ntfsfix_clean(img: &Path) {
+    let out = Command::new(tools().join("ntfsfix")).arg("-n").arg(img).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("processed successfully"),
+        "ntfsfix -n reported a problem:\n{}{}",
+        text,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Walk the whole volume with the independent parser.
+fn independent_tree(img: &Path) -> Model {
+    let mut fs = BufReader::new(File::open(img).unwrap());
+    let mut ntfs = Ntfs::new(&mut fs).expect("independent parser: bad boot sector");
+    ntfs.read_upcase_table(&mut fs).unwrap();
+    let root = ntfs.root_directory(&mut fs).unwrap();
+    let mut out = Model::new();
+    walk(&ntfs, &mut fs, &root, "", &mut out);
+    out
+}
+
+fn walk<T: Read + Seek>(ntfs: &Ntfs, fs: &mut T, dir: &NtfsFile, prefix: &str, out: &mut Model) {
+    let index = dir.directory_index(fs).unwrap();
+    let mut iter = index.entries();
+    while let Some(entry) = iter.next(fs) {
+        let entry = entry.unwrap();
+        let key = entry.key().unwrap().unwrap();
+        // skip DOS 8.3 aliases and the NTFS metadata files in the root
+        if key.namespace() == ntfs::structured_values::NtfsFileNamespace::Dos {
+            continue;
+        }
+        let name = key.name().to_string_lossy();
+        let rec = entry.file_reference().file_record_number();
+        if rec < 24 && prefix.is_empty() {
+            continue;
+        }
+        if name == "." {
+            continue;
+        }
+        let path = format!("{prefix}/{name}");
+        let file = entry.to_file(ntfs, fs).unwrap();
+        if key.is_directory() {
+            out.insert(path.clone(), None);
+            walk(ntfs, fs, &file, &path, out);
+        } else {
+            let item = file.data(fs, "").expect("file without $DATA").unwrap();
+            let attr = item.to_attribute().unwrap();
+            let mut value = attr.value(fs).unwrap();
+            let mut bytes = Vec::with_capacity(value.len() as usize);
+            let mut buf = vec![0u8; 1 << 16];
+            loop {
+                let n = value.read(fs, &mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&buf[..n]);
+            }
+            assert_eq!(bytes.len() as u64, value.len(), "{path}: short read");
+            out.insert(path, Some(bytes));
+        }
+    }
+}
+
+/// Look a name up through the independent parser's index search (B-tree descent).
+fn independent_find(img: &Path, dir_path: &str, name: &str) -> bool {
+    let mut fs = BufReader::new(File::open(img).unwrap());
+    let mut ntfs = Ntfs::new(&mut fs).unwrap();
+    ntfs.read_upcase_table(&mut fs).unwrap();
+    let mut dir = ntfs.root_directory(&mut fs).unwrap();
+    for part in dir_path.split('/').filter(|p| !p.is_empty()) {
+        let index = dir.directory_index(&mut fs).unwrap();
+        let mut finder = index.finder();
+        let e = NtfsFileNameIndex::find(&mut finder, &ntfs, &mut fs, part).unwrap().unwrap();
+        dir = e.to_file(&ntfs, &mut fs).unwrap();
+    }
+    let index = dir.directory_index(&mut fs).unwrap();
+    let mut finder = index.finder();
+    NtfsFileNameIndex::find(&mut finder, &ntfs, &mut fs, name).is_some()
+}
+
+fn check(img: &Path, model: &Model) {
+    ntfsfix_clean(img);
+    let got = independent_tree(img);
+    let want_keys: Vec<_> = model.keys().collect();
+    let got_keys: Vec<_> = got.keys().collect();
+    assert_eq!(got_keys, want_keys, "tree differs from the model");
+    for (k, v) in model {
+        assert!(got[k] == *v, "{k}: contents differ");
+    }
+}
+
+fn pseudo_random(len: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect()
+}
+
+#[test]
+fn basic_operations_and_unicode_names() {
+    let s = Scratch::new("basic");
+    let img = make_image(&s, 256, 4096);
+    let v = img.to_str().unwrap();
+    let mut m = Model::new();
+    check(&img, &m);
+
+    for d in ["/Docs", "/Docs/2007", "/Música", "/写真"] {
+        ok(&["mkdir", v, d]);
+        m.insert(d.to_string(), None);
+    }
+    // sizes: empty, resident in the MFT record, one cluster, many clusters
+    put_bytes(&s, &img, b"", "/Docs/empty.txt", &mut m);
+    put_bytes(&s, &img, b"hello ntfs\n", "/Docs/small.txt", &mut m);
+    put_bytes(&s, &img, &pseudo_random(4096, 1), "/Docs/2007/one-cluster.bin", &mut m);
+    put_bytes(&s, &img, &pseudo_random(9_000_001, 2), "/Docs/2007/big.bin", &mut m);
+    put_bytes(&s, &img, &pseudo_random(1000, 3), "/Música/canción ñ.mp3", &mut m);
+    put_bytes(&s, &img, &pseudo_random(1000, 4), "/写真/照片 🎞.jpg", &mut m);
+    check(&img, &m);
+
+    // a name typed in decomposed form (as macOS may) is stored composed
+    put_bytes(&s, &img, b"nfd", "/Docs/cafe\u{301}.txt", &mut m);
+    m.remove("/Docs/cafe\u{301}.txt");
+    m.insert("/Docs/caf\u{e9}.txt".to_string(), Some(b"nfd".to_vec()));
+    check(&img, &m);
+
+    // refusals leave the volume unchanged
+    fails(&["put", v, s.path("src.bin").to_str().unwrap(), "/Docs/small.txt"], "already exists");
+    fails(&["mkdir", v, "/Docs"], "File exists");
+    fails(&["rm", v, "/Docs"], "not empty");
+    fails(&["mv", v, "/Docs/small.txt", "/Docs/empty.txt"], "File exists");
+    fails(&["mv", v, "/Docs", "/Docs/2007/inside"], "Invalid argument");
+    fails(&["rm", v, "/Nope/x"], "No such file");
+    fails(&["put", v, s.path("src.bin").to_str().unwrap(), "/Nope/x"], "No such file");
+    fails(&["mkdir", v, "/bad:name"], "Invalid argument");
+    check(&img, &m);
+
+    // move a file across directories, rename a non-empty directory
+    ok(&["mv", v, "/Docs/small.txt", "/Música/small.txt"]);
+    let b = m.remove("/Docs/small.txt").unwrap();
+    m.insert("/Música/small.txt".into(), b);
+    ok(&["mv", v, "/Docs/2007", "/Docs/Year 2007"]);
+    for k in ["/Docs/2007/one-cluster.bin", "/Docs/2007/big.bin"] {
+        let b = m.remove(k).unwrap();
+        m.insert(k.replace("/2007/", "/Year 2007/"), b);
+    }
+    m.remove("/Docs/2007");
+    m.insert("/Docs/Year 2007".into(), None);
+    check(&img, &m);
+
+    // dry runs change nothing
+    let before = fs::read(&img).unwrap();
+    ok(&["--dry-run", "rm", v, "/Docs/empty.txt"]);
+    ok(&["--dry-run", "mv", v, "/Docs/empty.txt", "/e.txt"]);
+    ok(&["--dry-run", "mkdir", v, "/New"]);
+    ok(&["--dry-run", "put", v, s.path("src.bin").to_str().unwrap(), "/new.bin"]);
+    assert!(fs::read(&img).unwrap() == before, "a dry run modified the image");
+
+    // copy out matches
+    let out = s.path("out.bin");
+    ok(&["get", v, "/Docs/Year 2007/big.bin", out.to_str().unwrap()]);
+    assert!(fs::read(&out).unwrap() == *m["/Docs/Year 2007/big.bin"].as_ref().unwrap());
+
+    // delete everything again
+    for k in m.keys().rev().cloned().collect::<Vec<_>>() {
+        ok(&["rm", v, &k]);
+    }
+    m.clear();
+    check(&img, &m);
+}
+
+#[test]
+fn large_directory_btree() {
+    // Thousands of names force a multi-level $INDEX_ALLOCATION B-tree, like
+    // the camera and backup folders on real drives.
+    let s = Scratch::new("bigdir");
+    let img = make_image(&s, 512, 4096);
+    let v = img.to_str().unwrap();
+    let mut m = Model::new();
+    ok(&["mkdir", v, "/DCIM"]);
+    m.insert("/DCIM".into(), None);
+    let n = 3000;
+    for i in 0..n {
+        let name = format!("/DCIM/IMG_{:05} long descriptive name to grow index entries.JPG", (i * 7919) % n);
+        put_bytes(&s, &img, &pseudo_random(64 + i % 300, i as u64), &name, &mut m);
+    }
+    check(&img, &m);
+    assert!(independent_find(&img, "/DCIM", "IMG_02999 long descriptive name to grow index entries.JPG"));
+
+    // delete every other file (exercises index node merges), then rename some
+    let names: Vec<String> = m.keys().filter(|k| k.starts_with("/DCIM/")).cloned().collect();
+    for (i, k) in names.iter().enumerate() {
+        if i % 2 == 0 {
+            ok(&["rm", v, k]);
+            m.remove(k);
+        }
+    }
+    check(&img, &m);
+    for (i, k) in names.iter().enumerate() {
+        if i % 2 == 1 && i % 5 == 0 {
+            let new = k.replace("IMG_", "renamed_");
+            ok(&["mv", v, k, &new]);
+            let b = m.remove(k).unwrap();
+            m.insert(new, b);
+        }
+    }
+    check(&img, &m);
+    assert!(!independent_find(&img, "/DCIM", "IMG_00000 long descriptive name to grow index entries.JPG"));
+
+    // empty it completely and remove the folder
+    for k in m.keys().filter(|k| k.starts_with("/DCIM/")).cloned().collect::<Vec<_>>() {
+        ok(&["rm", v, &k]);
+        m.remove(&k);
+    }
+    ok(&["rm", v, "/DCIM"]);
+    m.remove("/DCIM");
+    check(&img, &m);
+}
+
+#[test]
+fn full_volume_and_fragmentation() {
+    let s = Scratch::new("full");
+    let img = make_image(&s, 48, 4096);
+    let v = img.to_str().unwrap();
+    let mut m = Model::new();
+    // fill with 1 MB files until the volume refuses
+    let mut i = 0;
+    loop {
+        let src = s.path("chunk.bin");
+        let data = pseudo_random(1 << 20, 100 + i);
+        fs::write(&src, &data).unwrap();
+        let target = format!("/fill{i:03}.bin");
+        let r = ntfsw(&["put", v, src.to_str().unwrap(), &target]);
+        if !r.ok {
+            assert!(r.stderr.contains("free") || r.stderr.contains("No space"), "{}", r.stderr);
+            break;
+        }
+        m.insert(target, Some(data));
+        i += 1;
+        assert!(i < 100, "volume never filled");
+    }
+    assert!(i > 30, "only {i} files fit");
+    // the refused copy left nothing behind
+    check(&img, &m);
+
+    // free every other file; the next big file must be fragmented to fit
+    let names: Vec<String> = m.keys().cloned().collect();
+    for (j, k) in names.iter().enumerate() {
+        if j % 2 == 0 {
+            ok(&["rm", v, k]);
+            m.remove(k);
+        }
+    }
+    put_bytes(&s, &img, &pseudo_random(8 << 20, 7), "/fragmented.bin", &mut m);
+    check(&img, &m);
+}
+
+#[test]
+fn small_clusters_and_old_style_volume() {
+    // 512-byte clusters, as some older volumes use
+    let s = Scratch::new("c512");
+    let img = make_image(&s, 64, 512);
+    let v = img.to_str().unwrap();
+    let mut m = Model::new();
+    ok(&["mkdir", v, "/a"]);
+    m.insert("/a".into(), None);
+    put_bytes(&s, &img, &pseudo_random(3_333_333, 9), "/a/x.bin", &mut m);
+    put_bytes(&s, &img, &pseudo_random(700, 10), "/a/y.bin", &mut m);
+    check(&img, &m);
+    ok(&["rm", v, "/a/x.bin"]);
+    m.remove("/a/x.bin");
+    check(&img, &m);
+}
+
+#[test]
+fn refuses_hibernated_windows_volume() {
+    let s = Scratch::new("hiber");
+    let img = make_image(&s, 64, 4096);
+    let v = img.to_str().unwrap();
+    let mut m = Model::new();
+    put_bytes(&s, &img, b"keep me", "/keep.txt", &mut m);
+    // A hibernated (or Fast Startup) Windows leaves hiberfil.sys starting with "hibr".
+    let mut hib = b"hibr".to_vec();
+    hib.resize(8192, 0);
+    put_bytes(&s, &img, &hib, "/hiberfil.sys", &mut m);
+    fails(&["mkdir", v, "/x"], "not permitted");
+    fails(&["rm", v, "/keep.txt"], "not permitted");
+    // reading still works
+    assert!(ok(&["ls", v, "/"]).contains("keep.txt"));
+    check(&img, &m);
+}
+
+#[test]
+fn refuses_dirty_volume() {
+    let s = Scratch::new("dirty");
+    let img = make_image(&s, 64, 4096);
+    let v = img.to_str().unwrap();
+    set_dirty_flag(&img);
+    fails(&["mkdir", v, "/x"], "dirty");
+    // reading a dirty volume is allowed
+    ok(&["ls", v, "/"]);
+}
+
+/// Set VOLUME_IS_DIRTY in $Volume's VOLUME_INFORMATION, in both $MFT and $MFTMirr.
+fn set_dirty_flag(img: &Path) {
+    let mut f = File::options().read(true).write(true).open(img).unwrap();
+    let mut boot = [0u8; 512];
+    f.read_exact(&mut boot).unwrap();
+    let bps = u16::from_le_bytes([boot[11], boot[12]]) as u64;
+    let spc = boot[13] as u64;
+    let cluster = bps * spc;
+    let mft_lcn = u64::from_le_bytes(boot[48..56].try_into().unwrap());
+    let mirr_lcn = u64::from_le_bytes(boot[56..64].try_into().unwrap());
+    let rec_size = match boot[64] as i8 {
+        n if n < 0 => 1u64 << (-n),
+        n => n as u64 * cluster,
+    };
+    for lcn in [mft_lcn, mirr_lcn] {
+        let off = lcn * cluster + 3 * rec_size;
+        let mut rec = vec![0u8; rec_size as usize];
+        f.seek(SeekFrom::Start(off)).unwrap();
+        f.read_exact(&mut rec).unwrap();
+        assert_eq!(&rec[0..4], b"FILE");
+        let mut a = u16::from_le_bytes([rec[20], rec[21]]) as usize;
+        loop {
+            let ty = u32::from_le_bytes(rec[a..a + 4].try_into().unwrap());
+            assert_ne!(ty, 0xffff_ffff, "no VOLUME_INFORMATION attribute");
+            let len = u32::from_le_bytes(rec[a + 4..a + 8].try_into().unwrap()) as usize;
+            if ty == 0x70 {
+                let voff = u16::from_le_bytes([rec[a + 20], rec[a + 21]]) as usize;
+                let flags_at = a + voff + 10;
+                assert!(flags_at % 512 < 510, "flags would sit on a fixup slot");
+                rec[flags_at] |= 0x01;
+                break;
+            }
+            a += len;
+        }
+        f.seek(SeekFrom::Start(off)).unwrap();
+        f.write_all(&rec).unwrap();
+    }
+}
+
+#[test]
+fn checks_catch_corruption() {
+    // The checks above are only evidence if they can fail. Corrupt images on
+    // purpose and make sure each check notices.
+    let s = Scratch::new("probe");
+    let img = make_image(&s, 64, 4096);
+    let mut m = Model::new();
+    let data = pseudo_random(200_000, 42);
+    put_bytes(&s, &img, &data, "/probe.bin", &mut m);
+    check(&img, &m);
+
+    // 1. file data changed behind the file system's back: the contents check fails
+    let raw = fs::read(&img).unwrap();
+    let at = raw.windows(64).position(|w| w == &data[1000..1064]).expect("data not found in image");
+    let mut f = File::options().write(true).open(&img).unwrap();
+    f.seek(SeekFrom::Start(at as u64)).unwrap();
+    f.write_all(&[0u8; 64]).unwrap();
+    drop(f);
+    let r = std::panic::catch_unwind(|| check(&img, &m));
+    assert!(r.is_err(), "contents check missed corrupted file data");
+
+    // 2. $MFTMirr no longer matches $MFT: ntfsfix -n fails
+    let mut boot = [0u8; 512];
+    File::open(&img).unwrap().read_exact(&mut boot).unwrap();
+    let cluster = u16::from_le_bytes([boot[11], boot[12]]) as u64 * boot[13] as u64;
+    let mirr = u64::from_le_bytes(boot[56..64].try_into().unwrap()) * cluster;
+    let mut f = File::options().write(true).open(&img).unwrap();
+    f.seek(SeekFrom::Start(mirr + 100)).unwrap();
+    f.write_all(&[0xAA; 8]).unwrap();
+    drop(f);
+    let r = std::panic::catch_unwind(|| ntfsfix_clean(&img));
+    assert!(r.is_err(), "ntfsfix -n missed a damaged $MFTMirr");
+}

@@ -62,7 +62,8 @@ void nw_init(int verbose)
  * Open a volume. Without NTFS_MNT_RECOVER, libntfs-3g refuses a volume
  * whose $LogFile is unclean (EOPNOTSUPP); without NTFS_MNT_IGNORE_HIBERFILE
  * it refuses a hibernated or fast-started Windows volume (EPERM). The
- * VOLUME_IS_DIRTY flag is not checked by libntfs-3g, so it is checked here.
+ * VOLUME_IS_DIRTY flag is not checked by libntfs-3g, so it is checked here
+ * (for writing only: reading a dirty volume is harmless).
  */
 ntfs_volume *nw_open(const char *device, int readonly, int *err)
 {
@@ -77,7 +78,7 @@ ntfs_volume *nw_open(const char *device, int readonly, int *err)
 		*err = neg_errno();
 		return NULL;
 	}
-	if (vol->flags & VOLUME_IS_DIRTY) {
+	if (!readonly && (vol->flags & VOLUME_IS_DIRTY)) {
 		ntfs_umount(vol, FALSE);
 		*err = -EUCLEAN_NW;
 		return NULL;
