@@ -5,6 +5,7 @@
 //!   cargo run --release --example walk -- [--no-data] <image-or-device>
 //!
 //! --no-data walks names and file records only (fast on a slow USB drive).
+//! --largest also prints the directory with the most files and its first file.
 
 use ntfs::{Ntfs, NtfsFile, NtfsReadSeek};
 use std::fs::File;
@@ -15,6 +16,7 @@ struct Counts {
     dirs: u64,
     files: u64,
     bytes: u64,
+    largest: (u64, String, String), // (files, dir path, first file name)
 }
 
 fn main() {
@@ -22,20 +24,31 @@ fn main() {
     let before = args.len();
     args.retain(|a| a != "--no-data");
     let read_data = args.len() == before;
+    let before = args.len();
+    args.retain(|a| a != "--largest");
+    let largest = args.len() != before;
     let path = args.first().expect("usage: walk [--no-data] <image-or-device>").clone();
     let mut fs = BufReader::with_capacity(1 << 20, File::open(&path).expect("open"));
     let mut ntfs = Ntfs::new(&mut fs).expect("boot sector");
     ntfs.read_upcase_table(&mut fs).expect("upcase table");
     let root = ntfs.root_directory(&mut fs).expect("root directory");
     let mut c = Counts::default();
-    if let Err(e) = walk(&ntfs, &mut fs, &root, &mut c, 0, read_data) {
+    if let Err(e) = walk(&ntfs, &mut fs, &root, &mut c, "", read_data) {
         eprintln!("walk: ERROR after {} dirs, {} files: {e}", c.dirs, c.files);
         std::process::exit(1);
     }
     println!("walk: ok, {} directories, {} files, {} bytes read", c.dirs, c.files, c.bytes);
+    if largest {
+        println!("largest-dir: {}", c.largest.1);
+        println!("largest-first-file: {}", c.largest.2);
+        println!("largest-count: {}", c.largest.0);
+    }
 }
 
-fn walk<T: Read + Seek>(ntfs: &Ntfs, fs: &mut T, dir: &NtfsFile, c: &mut Counts, depth: u32, read_data: bool) -> Result<(), String> {
+fn walk<T: Read + Seek>(ntfs: &Ntfs, fs: &mut T, dir: &NtfsFile, c: &mut Counts, path: &str, read_data: bool) -> Result<(), String> {
+    let depth = if path.is_empty() { 0 } else { 1 };
+    let mut here = 0u64;
+    let mut first = String::new();
     let index = dir.directory_index(fs).map_err(|e| e.to_string())?;
     let mut iter = index.entries();
     while let Some(entry) = iter.next(fs) {
@@ -45,15 +58,20 @@ fn walk<T: Read + Seek>(ntfs: &Ntfs, fs: &mut T, dir: &NtfsFile, c: &mut Counts,
             continue;
         }
         let rec = entry.file_reference().file_record_number();
-        if (depth == 0 && rec < 24) || key.name().to_string_lossy() == "." {
+        let name = key.name().to_string_lossy();
+        if (depth == 0 && rec < 24) || name == "." {
             continue;
         }
         let file = entry.to_file(ntfs, fs).map_err(|e| e.to_string())?;
         if key.is_directory() {
             c.dirs += 1;
-            walk(ntfs, fs, &file, c, depth + 1, read_data)?;
+            walk(ntfs, fs, &file, c, &format!("{path}/{name}"), read_data)?;
         } else {
             c.files += 1;
+            here += 1;
+            if first.is_empty() {
+                first = name.clone();
+            }
             if !read_data {
                 continue;
             }
@@ -72,6 +90,9 @@ fn walk<T: Read + Seek>(ntfs: &Ntfs, fs: &mut T, dir: &NtfsFile, c: &mut Counts,
                 }
             }
         }
+    }
+    if here > c.largest.0 {
+        c.largest = (here, if path.is_empty() { "/".into() } else { path.to_string() }, first);
     }
     Ok(())
 }

@@ -14,7 +14,9 @@ pub struct Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let why = match self.code {
-            ffi::EUCLEAN_NW => "the volume is marked dirty; run chkdsk on it in Windows first".to_string(),
+            c if c > ffi::NW_REFUSED_BASE && c < ffi::NW_REFUSED_BASE + 16 => {
+                format!("refusing to write: {}", describe_blockers(c - ffi::NW_REFUSED_BASE))
+            }
             libc::EOPNOTSUPP => "the volume's journal is unclean; boot Windows and shut it down fully (not Fast Startup), or run chkdsk".to_string(),
             libc::EPERM => "operation not permitted (a hibernated Windows volume, or an NTFS metadata file)".to_string(),
             libc::EBUSY => "the device is busy or mounted; unmount it first".to_string(),
@@ -27,6 +29,30 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Plain-words list of what blocks writing, from nw_preflight flags.
+pub fn describe_blockers(flags: c_int) -> String {
+    let mut out = Vec::new();
+    if flags & ffi::NW_DIRTY != 0 {
+        out.push("the volume is marked dirty (run chkdsk on it in Windows)");
+    }
+    if flags & ffi::NW_HIBERNATED != 0 {
+        out.push("Windows is hibernated on it (resume Windows and shut down fully)");
+    }
+    if flags & ffi::NW_WIN_CACHE != 0 {
+        out.push("Windows Fast Startup or an unplug left cached metadata (boot Windows, then shut down fully or run chkdsk)");
+    } else if flags & ffi::NW_JOURNAL != 0 {
+        out.push("the journal is unclean (boot Windows and shut down fully, or run chkdsk)");
+    }
+    out.join("; ")
+}
+
+/// Read-only check of what would block a write. Ok(0) means writable.
+pub fn preflight(device: &str) -> Result<c_int> {
+    unsafe { ffi::nw_init(std::env::var_os("NTFSW_VERBOSE").is_some() as c_int) };
+    let dev = CString::new(device).map_err(|_| Error { code: libc::EINVAL, context: device.into() })?;
+    check(unsafe { ffi::nw_preflight(dev.as_ptr()) }, format!("check {device}"))
+}
 
 fn check(rc: c_int, context: impl Into<String>) -> Result<c_int> {
     if rc < 0 {
@@ -69,6 +95,10 @@ impl Volume {
     pub fn close(mut self) -> Result<()> {
         let raw = std::mem::replace(&mut self.raw, std::ptr::null_mut());
         check(unsafe { ffi::nw_close(raw) }, "close volume").map(|_| ())
+    }
+
+    pub fn label(&self) -> String {
+        unsafe { CStr::from_ptr(ffi::nw_label(self.raw)) }.to_string_lossy().into_owned()
     }
 
     pub fn stat(&self, path: &str) -> Result<ffi::Stat> {

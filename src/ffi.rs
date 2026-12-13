@@ -20,12 +20,18 @@ pub struct Stat {
 pub type EntryCb =
     extern "C" fn(ctx: *mut c_void, name: *const c_char, is_dir: c_int, mft_no: u64) -> c_int;
 
-/// Returned by nw_open when the volume's dirty flag is set.
-pub const EUCLEAN_NW: c_int = 1001;
+/// nw_open returns -(NW_REFUSED_BASE + flags) when nw_preflight blocks a write.
+pub const NW_REFUSED_BASE: c_int = 1000;
+pub const NW_DIRTY: c_int = 1;
+pub const NW_HIBERNATED: c_int = 2;
+pub const NW_JOURNAL: c_int = 4;
+pub const NW_WIN_CACHE: c_int = 8;
 
 extern "C" {
     pub fn nw_init(verbose: c_int);
+    pub fn nw_preflight(device: *const c_char) -> c_int;
     pub fn nw_open(device: *const c_char, readonly: c_int, err: *mut c_int) -> *mut Volume;
+    pub fn nw_label(vol: *mut Volume) -> *const c_char;
     pub fn nw_close(vol: *mut Volume) -> c_int;
     pub fn nw_stat(vol: *mut Volume, path: *const c_char, st: *mut Stat) -> c_int;
     pub fn nw_list(vol: *mut Volume, path: *const c_char, cb: EntryCb, ctx: *mut c_void) -> c_int;

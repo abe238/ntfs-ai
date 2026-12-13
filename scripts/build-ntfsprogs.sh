@@ -7,7 +7,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 src="$root/target/ntfsprogs-src"
 out="$root/target/ntfsprogs"
-if [ -x "$out/mkntfs" ] && [ -x "$out/ntfsfix" ]; then
+if [ -x "$out/mkntfs" ] && [ -x "$out/ntfsfix" ] && [ -x "$out/ntfsresize" ]; then
     echo "ntfsprogs already built in $out"
     exit 0
 fi
@@ -19,7 +19,7 @@ cd "$src"
 ./autogen.sh >build.log 2>&1
 ./configure --disable-ntfs-3g --enable-ntfsprogs --disable-crypto --disable-shared >>build.log 2>&1
 make -j"$(sysctl -n hw.ncpu)" >>build.log 2>&1
-for t in mkntfs ntfsfix ntfsls ntfscat ntfsinfo ntfscp ntfsclone ntfscmp; do
+for t in mkntfs ntfsfix ntfsls ntfscat ntfsinfo ntfscp ntfsclone ntfscmp ntfsresize; do
     cp "ntfsprogs/$t" "$out/$t"
 done
 echo "built ntfsprogs into $out"

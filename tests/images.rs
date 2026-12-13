@@ -50,7 +50,11 @@ impl Drop for Scratch {
 }
 
 fn make_image(s: &Scratch, mb: u64, cluster: u32) -> PathBuf {
-    let img = s.path("vol.img");
+    make_image_named(s, "vol.img", mb, cluster)
+}
+
+fn make_image_named(s: &Scratch, name: &str, mb: u64, cluster: u32) -> PathBuf {
+    let img = s.path(name);
     let f = File::create(&img).unwrap();
     f.set_len(mb << 20).unwrap(); // sparse
     drop(f);
@@ -104,6 +108,23 @@ fn ntfsfix_clean(img: &Path) {
     assert!(
         out.status.success() && text.contains("processed successfully"),
         "ntfsfix -n reported a problem:\n{}{}",
+        text,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// ntfsresize --info rebuilds the cluster allocation from every file's run
+/// list and compares it with $Bitmap (read-only). ntfsfix -n does not check this.
+fn allocation_consistent(img: &Path) {
+    let out = Command::new(tools().join("ntfsresize"))
+        .args(["--info", "--no-progress-bar"])
+        .arg(img)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && !text.contains("accounting failed"),
+        "cluster allocation check failed:\n{}{}",
         text,
         String::from_utf8_lossy(&out.stderr)
     );
@@ -181,6 +202,7 @@ fn independent_find(img: &Path, dir_path: &str, name: &str) -> bool {
 
 fn check(img: &Path, model: &Model) {
     ntfsfix_clean(img);
+    allocation_consistent(img);
     let got = independent_tree(img);
     let want_keys: Vec<_> = model.keys().collect();
     let got_keys: Vec<_> = got.keys().collect();
@@ -388,8 +410,12 @@ fn refuses_hibernated_windows_volume() {
     let mut hib = b"hibr".to_vec();
     hib.resize(8192, 0);
     put_bytes(&s, &img, &hib, "/hiberfil.sys", &mut m);
-    fails(&["mkdir", v, "/x"], "not permitted");
-    fails(&["rm", v, "/keep.txt"], "not permitted");
+    let before = fs::read(&img).unwrap();
+    fails(&["mkdir", v, "/x"], "hibernated");
+    fails(&["rm", v, "/keep.txt"], "hibernated");
+    fails(&["--dry-run", "rm", v, "/keep.txt"], "hibernated");
+    assert!(fs::read(&img).unwrap() == before, "a refused write changed the image");
+    assert!(ok(&["info", v]).contains("writable: no, Windows is hibernated"));
     // reading still works
     assert!(ok(&["ls", v, "/"]).contains("keep.txt"));
     check(&img, &m);
@@ -401,7 +427,10 @@ fn refuses_dirty_volume() {
     let img = make_image(&s, 64, 4096);
     let v = img.to_str().unwrap();
     set_dirty_flag(&img);
+    let before = fs::read(&img).unwrap();
     fails(&["mkdir", v, "/x"], "dirty");
+    fails(&["--dry-run", "mkdir", v, "/x"], "dirty");
+    assert!(fs::read(&img).unwrap() == before, "a refused write changed the image");
     // reading a dirty volume is allowed
     ok(&["ls", v, "/"]);
 }
@@ -477,4 +506,24 @@ fn checks_catch_corruption() {
     drop(f);
     let r = std::panic::catch_unwind(|| ntfsfix_clean(&img));
     assert!(r.is_err(), "ntfsfix -n missed a damaged $MFTMirr");
+
+    // 3. $Bitmap marks in-use clusters free: the allocation check fails
+    let img2 = make_image_named(&s, "probe2.img", 64, 4096);
+    allocation_consistent(&img2);
+    let mut f = File::options().write(true).open(&img2).unwrap();
+    let bitmap_lcn = find_bitmap_lcn(&img2);
+    f.seek(SeekFrom::Start(bitmap_lcn * 4096)).unwrap();
+    f.write_all(&[0u8; 1]).unwrap();
+    drop(f);
+    let r = std::panic::catch_unwind(|| allocation_consistent(&img2));
+    assert!(r.is_err(), "allocation check missed a damaged $Bitmap");
+}
+
+/// First LCN of $Bitmap's data (MFT record 6), from its run list.
+fn find_bitmap_lcn(img: &Path) -> u64 {
+    let out = Command::new(tools().join("ntfsinfo")).args(["-v", "-i", "6"]).arg(img).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().skip_while(|l| !l.contains("Runlist:")).nth(1).expect("no runlist");
+    let lcn = line.split_whitespace().nth(1).unwrap();
+    u64::from_str_radix(lcn.trim_start_matches("0x"), 16).unwrap()
 }

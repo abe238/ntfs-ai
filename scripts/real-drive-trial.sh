@@ -1,20 +1,29 @@
 #!/bin/bash
 # First write to a real NTFS volume, done as safely as we know how.
 #
-#   sudo scripts/real-drive-trial.sh /dev/diskNsM      (the NTFS partition, unmounted)
-#   scripts/real-drive-trial.sh some.img                (rehearsal on an image, no sudo)
+#   diskutil unmount /dev/diskNsM
+#   sudo target/release/ntfsw info /dev/diskNsM          (shows the label and NTFS serial)
+#   sudo scripts/real-drive-trial.sh /dev/diskNsM <serial>
+#   scripts/real-drive-trial.sh some.img                  (rehearsal on an image, no sudo)
 #
-# 1. Refuses a mounted volume, and asks you to type YES.
-# 2. Backs up the volume's metadata (MFT, directories, bitmaps) with ntfsclone.
-#    This only READS the drive. The backup can put the metadata back with
-#    `ntfsclone --restore-image --overwrite <device> <backup>`.
-# 3. Rehearses on a copy: restores that backup into a sparse image file, which
-#    has the real volume's exact structures, and runs mkdir, put, mv, rm on it.
-#    Each step is checked with ntfsfix -n and an independent NTFS parser.
-#    If anything fails, it stops here: the drive has not been written.
+# 1. Checks the volume read-only: refuses a mounted volume, a serial that does
+#    not match the one given (disk numbers change when drives are replugged), a
+#    volume on ~/.config/ntfsw/protected-volumes, and a volume Windows left
+#    hibernated, dirty or with an unclean journal. Then asks you to type YES.
+# 2. Saves the volume's metadata (MFT, directories, bitmaps) with ntfsclone.
+#    This only READS the drive. It is the source for the rehearsal and a record
+#    for diagnosis. It is NOT a rollback: ntfsclone leaves out small files'
+#    contents and timestamps, so restoring it would damage those.
+# 3. Rehearses on a copy: restores that metadata into a sparse image file, which
+#    has the real volume's exact structures, and runs mkdir, put, mv and rm on
+#    it, including renaming and deleting an existing file in the volume's
+#    largest folder. Checks: ntfsfix -n, ntfsresize --info (cluster
+#    allocation), and an independent NTFS parser. If anything fails, it stops:
+#    the drive has not been written.
 # 4. Only then writes to the drive: makes a folder, copies in one 1 MB test file
-#    (read back and compared), renames it, deletes it and the folder.
-# 5. Checks the drive again (ntfsfix -n, independent walk, same file counts).
+#    (read back and compared), renames it, deletes it and the folder. Existing
+#    files on the drive are not touched.
+# 5. Checks the drive again the same way, and that the file counts match.
 #
 # Everything is logged to ~/ntfsw-trials/trial-<time>.log.
 set -euo pipefail
@@ -23,10 +32,11 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 tools="$root/target/ntfsprogs"
 ntfsw="$root/target/release/ntfsw"
 walk="$root/target/release/examples/walk"
-target="${1:?usage: real-drive-trial.sh /dev/diskNsM | image}"
+target="${1:?usage: real-drive-trial.sh /dev/diskNsM <serial> | image}"
+serial="${2:-}"
 
-for b in "$tools/ntfsclone" "$tools/ntfsfix" "$ntfsw" "$walk"; do
-    [ -x "$b" ] || { echo "missing $b: run scripts/build-ntfsprogs.sh and cargo build --release --examples --bins"; exit 1; }
+for b in "$tools/ntfsclone" "$tools/ntfsfix" "$tools/ntfsresize" "$ntfsw" "$walk"; do
+    [ -x "$b" ] || { echo "missing $b: run scripts/build-ntfsprogs.sh and cargo build --release --bins --examples"; exit 1; }
 done
 
 home_dir=$(eval echo "~${SUDO_USER:-$USER}")
@@ -38,24 +48,44 @@ exec > >(tee -a "$log") 2>&1
 echo "== ntfsw real-drive trial $stamp"
 echo "target: $target"
 
+step() { echo; echo "== $*"; }
+fsck() {
+    local out
+    out=$("$tools/ntfsfix" -n "$1" 2>&1) || { echo "$out"; echo "ntfsfix -n FAILED on $1"; exit 1; }
+    echo "$out" | grep -q "processed successfully" || { echo "$out"; echo "ntfsfix -n FAILED on $1"; exit 1; }
+    out=$("$tools/ntfsresize" --info --no-progress-bar "$1" 2>&1) || { echo "$out"; echo "cluster allocation check FAILED on $1"; exit 1; }
+    if echo "$out" | grep -q "accounting failed"; then echo "$out"; echo "cluster allocation check FAILED on $1"; exit 1; fi
+    echo "ntfsfix -n: clean; cluster allocation: consistent"
+}
+counts() { "$walk" --no-data "$1" | head -1; }
+
 is_device=0
 dev="$target"
+dev_flags=()
 if [[ "$target" == /dev/* ]]; then
     is_device=1
-    [ "$(id -u)" = 0 ] || { echo "devices need root: run with sudo"; exit 1; }
-    dev="${target/\/dev\/disk//dev/rdisk}"
-    block="${dev/\/dev\/rdisk//dev/disk}"
-    if mount | grep -q "^$block on "; then
-        echo "$block is mounted. Unmount it first: diskutil unmount $block"
+    dev="${target/\/dev\/rdisk//dev/disk}"   # libntfs-3g needs the buffered block node
+    [ -n "$serial" ] || { echo "give the NTFS serial from 'ntfsw info $dev' as the second argument"; exit 1; }
+    dev_flags=(--allow-device --expect-serial "$serial")
+fi
+
+step "1. read-only checks"
+"$ntfsw" info "$dev"
+# a dry run applies every refusal a real write would: mount, protected list,
+# Windows hibernation, dirty flag, journal
+"$ntfsw" --dry-run mkdir "$dev" "/ntfsw-trial-$stamp"
+if [ "$is_device" = 1 ]; then
+    got=$("$ntfsw" info "$dev" | awk '/^serial/{print $2}')
+    if [ "$(echo "$got" | tr a-z A-Z)" != "$(echo "$serial" | tr a-z A-Z)" ]; then
+        echo "serial is $got, not $serial. Stopping, nothing written."
         exit 1
     fi
-    diskutil info "$block" | grep -E "Device Node|Volume Name|File System Personality|Disk Size|Protocol" || true
-    fs=$(diskutil info "$block" | awk -F: '/Type \(Bundle\)/{gsub(/ /,"",$2); print $2}')
-    if [ "$fs" != "ntfs" ]; then
-        echo "not an NTFS volume (type: ${fs:-unknown}); stopping"
-        exit 1
-    fi
-    printf "Type YES to back up and then write a test file to this volume: "
+fi
+fsck "$dev"
+before=$(counts "$dev")
+echo "$before"
+if [ "$is_device" = 1 ]; then
+    printf "Type YES to save metadata, rehearse, and then write and delete one test file on %s: " "$dev"
     read -r answer
     [ "$answer" = "YES" ] || { echo "stopped, nothing written"; exit 1; }
 fi
@@ -64,55 +94,60 @@ work="$out_dir/work-$stamp"
 mkdir -p "$work"
 backup="$out_dir/metadata-$stamp.ntfsclone"
 
-step() { echo; echo "== $*"; }
-fsck() {
-    local out
-    out=$("$tools/ntfsfix" -n "$1" 2>&1) || { echo "$out"; echo "ntfsfix -n FAILED on $1"; exit 1; }
-    echo "$out" | grep -q "processed successfully" || { echo "$out"; echo "ntfsfix -n FAILED on $1"; exit 1; }
-    echo "ntfsfix -n: clean"
-}
-
-step "1. metadata backup (reads the volume only)"
+step "2. metadata backup (reads the volume only)"
 "$tools/ntfsclone" --metadata --save-image --output "$backup" "$dev"
 ls -l "$backup"
 
-step "2. counts on the volume before any write"
-before=$("$walk" --no-data "$dev")
-echo "$before"
+new_files() {
+    local vol="$1" dir="/ntfsw-trial-$stamp"
+    shift
+    head -c 1048576 /dev/urandom > "$work/test.bin"
+    "$ntfsw" "$@" mkdir "$vol" "$dir"
+    "$ntfsw" "$@" put "$vol" "$work/test.bin" "$dir/test.bin"
+    "$ntfsw" "$@" mv "$vol" "$dir/test.bin" "$dir/test-renamed.bin"
+    "$ntfsw" ls "$vol" "$dir" -l
+    "$ntfsw" "$@" rm "$vol" "$dir/test-renamed.bin"
+    "$ntfsw" "$@" rm "$vol" "$dir"
+}
 
 step "3. rehearsal on a copy of the real metadata"
 clone="$work/clone.img"
 "$tools/ntfsclone" --restore-image --overwrite "$clone" "$backup" >/dev/null
 fsck "$clone"
-rehearse() {
-    local vol="$1" extra="$2" dir="/ntfsw-trial-$stamp"
-    head -c 1048576 /dev/urandom > "$work/test.bin"
-    "$ntfsw" $extra mkdir "$vol" "$dir"
-    "$ntfsw" $extra put "$vol" "$work/test.bin" "$dir/test.bin"
-    "$ntfsw" $extra mv "$vol" "$dir/test.bin" "$dir/test-renamed.bin"
-    "$ntfsw" ls "$vol" "$dir" -l
-    "$ntfsw" $extra rm "$vol" "$dir/test-renamed.bin"
-    "$ntfsw" $extra rm "$vol" "$dir"
-}
-rehearse "$clone" ""
+new_files "$clone"
 fsck "$clone"
-clone_after=$("$walk" --no-data "$clone")
-echo "$clone_after"
-[ "$clone_after" = "$before" ] || { echo "REHEARSAL CHANGED THE FILE COUNTS; stopping before the real write"; exit 1; }
+[ "$(counts "$clone")" = "$before" ] || { echo "REHEARSAL CHANGED THE FILE COUNTS; stopping before the real write"; exit 1; }
+# existing structures: rename, rename back, and delete a file in the largest folder
+info=$("$walk" --no-data --largest "$clone")
+big_dir=$(echo "$info" | sed -n 's/^largest-dir: //p')
+first=$(echo "$info" | sed -n 's/^largest-first-file: //p')
+nfiles=$(echo "$info" | sed -n 's/^largest-count: //p')
+echo "largest folder has $nfiles files"
+if [ -n "$first" ]; then
+    src="${big_dir%/}/$first"
+    "$ntfsw" mv "$clone" "$src" "${big_dir%/}/ntfsw-renamed-$stamp"
+    "$ntfsw" mv "$clone" "${big_dir%/}/ntfsw-renamed-$stamp" "$src"
+    "$ntfsw" rm "$clone" "$src"
+    fsck "$clone"
+    want_files=$(( $(echo "$before" | awk '{print $5}') - 1 ))
+    got_files=$(counts "$clone" | awk '{print $5}')
+    [ "$got_files" = "$want_files" ] || { echo "REHEARSAL: expected $want_files files, found $got_files; stopping"; exit 1; }
+fi
 rm -f "$clone"
 echo "rehearsal passed"
 
 if [ "$is_device" = 1 ]; then
-    step "4. the real write"
-    rehearse "$dev" "--allow-device"
+    step "4. the real write (one test file, created and deleted)"
+    new_files "$dev" "${dev_flags[@]}"
 fi
 
 step "5. checks after the write"
 fsck "$dev"
-after=$("$walk" --no-data "$dev")
+after=$(counts "$dev")
 echo "$after"
 [ "$after" = "$before" ] || { echo "FILE COUNTS DIFFER FROM BEFORE"; exit 1; }
 
 [ -n "${SUDO_USER:-}" ] && chown -R "$SUDO_USER" "$out_dir"
+rmdir "$work" 2>/dev/null || true
 echo
-echo "== trial passed. log: $log  metadata backup: $backup"
+echo "== trial passed. log: $log  metadata record: $backup"

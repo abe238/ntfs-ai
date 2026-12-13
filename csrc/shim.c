@@ -28,11 +28,12 @@
 #include "unistr.h"
 #include "logging.h"
 #include "misc.h"
+#include "logfile.h"
 
 #define NW_BUF (1 << 20)
 
-/* Returned when the volume's dirty flag is set (Windows wants chkdsk). */
-#define EUCLEAN_NW 1001
+/* nw_open returns -(NW_REFUSED_BASE + preflight flags) when it refuses to write. */
+#define NW_REFUSED_BASE 1000
 
 int nw_rm(ntfs_volume *vol, const char *path);
 
@@ -58,33 +59,96 @@ void nw_init(int verbose)
 		ntfs_log_set_levels(NTFS_LOG_LEVEL_VERBOSE | NTFS_LOG_LEVEL_INFO);
 }
 
+/* Flags reported by nw_preflight(). Any of them blocks writing. */
+#define NW_DIRTY        1   /* VOLUME_IS_DIRTY: Windows wants chkdsk */
+#define NW_HIBERNATED   2   /* hiberfil.sys says Windows is hibernated */
+#define NW_JOURNAL      4   /* $LogFile not clean */
+#define NW_WIN_CACHE    8   /* $LogFile 2.0 restart page: Fast Startup or unplugged */
+
+/* Same test as libntfs-3g's static ntfs_volume_check_logfile(). */
+static int journal_state(ntfs_volume *vol)
+{
+	ntfs_inode *ni;
+	ntfs_attr *na;
+	RESTART_PAGE_HEADER *rp = NULL;
+	int state = 0;
+
+	ni = ntfs_inode_open(vol, FILE_LogFile);
+	if (!ni)
+		return NW_JOURNAL;
+	na = ntfs_attr_open(ni, AT_DATA, AT_UNNAMED, 0);
+	if (!na) {
+		ntfs_inode_close(ni);
+		return NW_JOURNAL;
+	}
+	if (!ntfs_check_logfile(na, &rp) || !ntfs_is_logfile_clean(na, rp))
+		state |= NW_JOURNAL;
+	if (rp && rp->major_ver == const_cpu_to_le16(2)
+	    && rp->minor_ver == const_cpu_to_le16(0))
+		state |= NW_WIN_CACHE;
+	free(rp);
+	ntfs_attr_close(na);
+	ntfs_inode_close(ni);
+	return state;
+}
+
 /*
- * Open a volume. Without NTFS_MNT_RECOVER, libntfs-3g refuses a volume
- * whose $LogFile is unclean (EOPNOTSUPP); without NTFS_MNT_IGNORE_HIBERFILE
- * it refuses a hibernated or fast-started Windows volume (EPERM). The
- * VOLUME_IS_DIRTY flag is not checked by libntfs-3g, so it is checked here
- * (for writing only: reading a dirty volume is harmless).
+ * Mount read-only and report what would block a write. Returns the flags
+ * (0 = writable) or -errno if the volume cannot be read at all.
+ */
+int nw_preflight(const char *device)
+{
+	ntfs_volume *vol;
+	int state = 0;
+
+	errno = 0;
+	vol = ntfs_mount(device, NTFS_MNT_RDONLY);
+	if (!vol)
+		return neg_errno();
+	if (vol->flags & VOLUME_IS_DIRTY)
+		state |= NW_DIRTY;
+	errno = 0;
+	if (ntfs_volume_check_hiberfile(vol, 0) < 0 && errno == EPERM)
+		state |= NW_HIBERNATED;
+	state |= journal_state(vol);
+	ntfs_umount(vol, FALSE);
+	return state;
+}
+
+/*
+ * Open a volume. A read-write open first runs nw_preflight() on a read-only
+ * mount, so a volume that must not be written is refused before libntfs-3g
+ * opens it for writing. libntfs-3g's own read-write checks (unclean journal:
+ * EOPNOTSUPP, hibernated: EPERM) stay in place behind it.
  */
 ntfs_volume *nw_open(const char *device, int readonly, int *err)
 {
 	ntfs_volume *vol;
 	unsigned long flags = NTFS_MNT_EXCLUSIVE;
 
-	if (readonly)
+	if (readonly) {
 		flags |= NTFS_MNT_RDONLY;
+	} else {
+		int state = nw_preflight(device);
+		if (state) {
+			*err = state < 0 ? state : -(NW_REFUSED_BASE + state);
+			return NULL;
+		}
+	}
 	errno = 0;
 	vol = ntfs_mount(device, flags);
 	if (!vol) {
 		*err = neg_errno();
 		return NULL;
 	}
-	if (!readonly && (vol->flags & VOLUME_IS_DIRTY)) {
-		ntfs_umount(vol, FALSE);
-		*err = -EUCLEAN_NW;
-		return NULL;
-	}
 	*err = 0;
 	return vol;
+}
+
+/* The volume label (UTF-8), or "" if it has none. */
+const char *nw_label(ntfs_volume *vol)
+{
+	return vol->vol_name ? vol->vol_name : "";
 }
 
 int nw_close(ntfs_volume *vol)
