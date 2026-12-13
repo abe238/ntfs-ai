@@ -9,7 +9,8 @@
 # 1. Checks the volume read-only: refuses a mounted volume, a serial that does
 #    not match the one given (disk numbers change when drives are replugged), a
 #    volume on ~/.config/ntfsw/protected-volumes, and a volume Windows left
-#    hibernated, dirty or with an unclean journal. Then asks you to type YES.
+#    hibernated, dirty or with an unclean journal. Any problem stops the script
+#    here with nothing written; the serial you gave is the go-ahead.
 # 2. Saves the volume's metadata (MFT, directories, bitmaps) with ntfsclone.
 #    This only READS the drive. It is the source for the rehearsal and a record
 #    for diagnosis. It is NOT a rollback: ntfsclone leaves out small files'
@@ -91,11 +92,7 @@ fi
 fsck "$dev"
 before=$(counts "$dev")
 echo "$before"
-if [ "$is_device" = 1 ]; then
-    printf "Type YES to save metadata, rehearse, and then write and delete one test file on %s: " "$dev"
-    read -r answer
-    [ "$answer" = "YES" ] || { echo "stopped, nothing written"; exit 1; }
-fi
+[ "$is_device" = 1 ] && echo "all read-only checks passed on serial $serial; going ahead"
 
 work="$out_dir/work-$stamp"
 mkdir -p "$work"

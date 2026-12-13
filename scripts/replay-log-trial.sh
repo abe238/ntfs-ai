@@ -14,7 +14,8 @@
 # volume attached, it would not expect the change.
 #
 # 1. Read-only: the identity and safety checks, `ntfsw check`, and a dry run
-#    of the replay that lists how much it would write. Then asks you to type YES.
+#    of the replay that lists how much it would write. Any problem stops the
+#    script here with nothing written; the serial you gave is the go-ahead.
 # 2. Extra backup, reading only: a volume with under 4 GB in use gets a full
 #    ntfsclone image when ntfsclone can read it mid-journal (a rehearsal on an
 #    image file copies the file).
@@ -75,11 +76,7 @@ fi
 "$ntfsw" check "$dev" || { echo "the read-only check found problems; stopping, nothing written"; exit 1; }
 before=$("$walk" --no-data "$dev" | head -1)
 echo "$before"
-if [ "$is_device" = 1 ]; then
-    printf "Type YES to back up, replay the journal on %s, and then run the write trial: " "$dev"
-    read -r answer
-    [ "$answer" = "YES" ] || { echo "stopped, nothing written"; exit 1; }
-fi
+[ "$is_device" = 1 ] && echo "all read-only checks passed on serial $serial; going ahead"
 
 step "2. extra backup (reads the volume only; the replay saves its own undo file)"
 size=$("$ntfsw" info "$dev" | awk '/^size/{print $2}')
@@ -120,7 +117,7 @@ echo "ntfsfix -n: clean; cluster allocation: consistent"
 
 step "4. write trial"
 if [ "$is_device" = 1 ]; then
-    echo YES | "$root/scripts/real-drive-trial.sh" "$dev" "$serial"
+    "$root/scripts/real-drive-trial.sh" "$dev" "$serial"
 else
     "$root/scripts/real-drive-trial.sh" "$dev"
 fi
