@@ -6,11 +6,15 @@ macro_rules! out {
 }
 
 mod crash;
+mod demo;
 mod drives;
 mod extras_read;
 mod extras_write;
 mod mount;
+mod names;
 mod rust_engine;
+mod uninstall;
+mod ux;
 
 use std::fs::File;
 use std::io::Read;
@@ -77,6 +81,14 @@ find and open a drive (macOS):
                                        NTFS drive is plugged in, offering `ntfsw open <device>`.
                                        It mounts nothing and asks for nothing by itself
 
+try it and remove it:
+  demo [path]                          make a small sample NTFS image (default ./ntfsw-demo.img,
+                                       64 MB, label DEMO, a few folders and text files) and print
+                                       commands to try on it. Refuses to overwrite
+  uninstall                            remove what ntfsw created on this account (the plug-in
+                                       notice agent, crash note, logs); with --dry-run, list only.
+                                       Your protected-volumes list stays. Then delete the binary
+
 mount:
   mount <volume> [mountpoint]          show the volume in Finder (default /Volumes/<label> under
                                        sudo, else ~/NTFS/<label>); read-only unless --write.
@@ -101,7 +113,10 @@ repair commands:
 --expect-serial required with --allow-device: the NTFS serial number that `ntfsw info` shows
                 for the drive you mean. Disk numbers change when drives are replugged.
 
-The volume is refused if Windows left it hibernated, dirty or with an unclean journal.
+The volume is refused if Windows left it hibernated, dirty or with an unclean journal; the
+message says how to fix it. A BitLocker drive is refused until it is unlocked in Windows.
+New names Windows can't use (a trailing dot or space, one of < > : \" \\ | ? *, or CON, NUL, COM1...)
+are refused.
 A device listed in ~/.config/ntfsw/protected-volumes is never written. One entry per line:
 label:<volume label>, serial:<NTFS serial>, or a volume UUID as `diskutil info` shows it.
 ";
@@ -140,7 +155,9 @@ fn main() -> ExitCode {
         }
     };
     rust_engine::MIN_FREE_PCT.store(min_free, std::sync::atomic::Ordering::Relaxed);
-    crash::offer_report();
+    if args.first().map(String::as_str) != Some("uninstall") {
+        crash::offer_report(); // uninstall removes the note itself
+    }
     crash::install(args.first().map(String::as_str));
     if std::env::var_os("NTFSW_TEST_PANIC").is_some() {
         panic!("test crash on \"Mamá's photos\" at /Users/someone/secret.jpg, serial 1A2B3C4D5E6F7081, file IMG_0412.JPG");
@@ -153,7 +170,7 @@ fn main() -> ExitCode {
         }
     };
     extras_write::normalize(&mut args);
-    let one_word = args.first().is_some_and(|a| a == "drives");
+    let one_word = args.first().is_some_and(|a| matches!(a.as_str(), "drives" | "uninstall" | "demo"));
     if args.is_empty() || (args.len() < 2 && !one_word) || args[0] == "-h" || args[0] == "--help" {
         eprint!("{USAGE}");
         return ExitCode::from(2);
@@ -259,6 +276,11 @@ fn own_volume(dev: &str, cmd: &str) -> BoxResult<File> {
 }
 
 fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mount: bool, expect_serial: Option<&str>, undo: Option<&str>) -> BoxResult<()> {
+    match args[0].as_str() {
+        "uninstall" => return uninstall::run(&args[1..], dry_run),
+        "demo" => return demo::run(&args[1..], dry_run),
+        _ => {}
+    }
     if let Some(done) = drives::dispatch(args, write_mount) {
         return done;
     }
@@ -281,6 +303,15 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
     }
     if cmd == "format" {
         return extras_write::format(dev, rest, dry_run, allow_device, expect_serial);
+    }
+    // Before anything reads the volume: a name Windows can't use is refused with nothing written.
+    if let Some(msg) = names::check_command(cmd, rest) {
+        return Err(msg.into());
+    }
+    // One look at the boot sector first: BitLocker, or macOS blocking the disk. `rescue` copies
+    // raw bytes, so it works on a BitLocker drive and makes its own opens.
+    if cmd != "rescue" {
+        ux::preflight(dev)?;
     }
     if dev.starts_with("/dev/") {
         if let Some(mp) = mounted_at(dev)? {
@@ -313,7 +344,7 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
     if writes && !matches!(cmd, "replay-log" | "undo-replay") {
         if let Err(e) = rust_engine::check_writable(dev) {
             let verb = if dry_run { "would be" } else { "is" };
-            return Err(format!("{cmd} {verb} refused: {e}").into());
+            return Err(ux::with_fix(&format!("{cmd} {verb} refused: {e}")).into());
         }
     }
     // `stream get <volume> ...` reads; `stream put|rm` (volume moved to args[1]) writes.

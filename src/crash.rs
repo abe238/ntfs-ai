@@ -10,10 +10,10 @@ use std::path::PathBuf;
 
 const ISSUES: &str = "https://github.com/abe238/MacOS-NTFS-Writer/issues/new";
 const COMMANDS: &[&str] = &[
-    "info", "ls", "get", "put", "mkdir", "rm", "mv", "check", "replay-log", "undo-replay", "mount", "drives", "open", "autostart", "streams", "stream", "xattrs", "owner", "changes", "rescue", "label", "attrib", "touch", "ln", "format",
+    "info", "ls", "get", "put", "mkdir", "rm", "mv", "check", "replay-log", "undo-replay", "mount", "drives", "open", "autostart", "streams", "stream", "xattrs", "owner", "changes", "rescue", "label", "attrib", "touch", "ln", "format", "uninstall", "demo",
 ];
 
-fn note_path() -> Option<PathBuf> {
+pub(crate) fn note_path() -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
     Some(if cfg!(target_os = "macos") {
         home.join("Library/Logs/ntfsw/last-crash.txt")

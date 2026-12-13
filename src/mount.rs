@@ -116,6 +116,17 @@ fn name_of(f: &filename3) -> Result<String, nfsstat3> {
     Ok(s.nfc().collect())
 }
 
+/// A new name Windows can't use is refused with NFS3ERR_INVAL (and says why here).
+fn windows_name(name: &str) -> Result<(), nfsstat3> {
+    match crate::names::refusal(name) {
+        Some(msg) => {
+            eprintln!("ntfsw mount: {msg}");
+            Err(nfsstat3::NFS3ERR_INVAL)
+        }
+        None => Ok(()),
+    }
+}
+
 fn err(e: impl std::fmt::Display) -> nfsstat3 {
     let m = e.to_string();
     let l = m.to_lowercase();
@@ -446,6 +457,7 @@ impl NFSFileSystem for NtfsNfs {
             }
             Ok(_) => return Err(nfsstat3::NFS3ERR_ISDIR),
             Err(_) => {
+                windows_name(&name)?;
                 st.fs.create_file(&dir, &name).map_err(err)?;
             }
         }
@@ -467,6 +479,7 @@ impl NFSFileSystem for NtfsNfs {
         if st.fs.stat(&path).is_ok() {
             return Err(nfsstat3::NFS3ERR_EXIST);
         }
+        windows_name(&name)?;
         st.fs.create_file(&dir, &name).map_err(err)?;
         Ok(self.stat(&mut st, &path)?.0)
     }
@@ -484,6 +497,9 @@ impl NFSFileSystem for NtfsNfs {
         }
         self.rw()?;
         let dir = Self::path(&st, dirid)?;
+        if st.fs.stat(&join(&dir, &name)).is_err() {
+            windows_name(&name)?;
+        }
         st.fs.mkdir(&dir, &name).map_err(err)?;
         self.stat(&mut st, &join(&dir, &name))
     }
@@ -526,6 +542,7 @@ impl NFSFileSystem for NtfsNfs {
             }
             // An in-memory file given a real name: write it to the drive.
             self.rw()?;
+            windows_name(&to)?;
             let data = st.virt.remove(&id).map(|v| v.data).unwrap_or_default();
             let dir = Self::path(&st, to_dirid)?;
             let path = join(&dir, &to);
@@ -550,6 +567,7 @@ impl NFSFileSystem for NtfsNfs {
         if old == new {
             return Ok(());
         }
+        windows_name(&to)?;
         // NFS rename replaces an existing target, as POSIX rename does.
         if let Ok(a) = st.fs.stat(&new) {
             if a.file_type == FileType::Directory {

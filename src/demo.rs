@@ -1,0 +1,80 @@
+//! `ntfsw demo [path]`: make a small sample NTFS image to try the commands on.
+
+use crate::BoxResult;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+const SIZE: u64 = 64 << 20;
+
+/// Folders, in the order they are made.
+const DIRS: &[&str] = &["/Photos", "/Photos/2009", "/Photos/2024", "/Documents", "/Mamá's recipes"];
+
+/// (path on the volume, text).
+const FILES: &[(&str, &str)] = &[
+    ("/Photos/2009/README.txt", "Summer 2009. The old camera's photos go here.\n"),
+    ("/Photos/2024/README.txt", "Photos from this year.\n"),
+    ("/Documents/notes.txt", "Hello from ntfsw. This file lives on an NTFS volume.\n"),
+    ("/Mamá's recipes/flan.txt", "Flan: 5 eggs, 1 can of milk, sugar. Bake in a water bath.\n"),
+];
+
+/// `p` as one shell word.
+fn shell_word(p: &str) -> String {
+    if !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "_./-".contains(c)) {
+        p.to_string()
+    } else {
+        format!("'{}'", p.replace('\'', "'\\''"))
+    }
+}
+
+/// Run this same binary on the image, so every file goes in through the normal write path.
+fn ntfsw(args: &[&str]) -> BoxResult<()> {
+    let out = Command::new(std::env::current_exe()?).args(args).stdin(Stdio::null()).output()?;
+    if !out.status.success() {
+        return Err(format!("ntfsw {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim()).into());
+    }
+    Ok(())
+}
+
+fn fill(img: &str) -> BoxResult<()> {
+    for d in DIRS {
+        ntfsw(&["mkdir", img, d])?;
+    }
+    let src = std::env::temp_dir().join(format!("ntfsw-demo-{}.txt", std::process::id()));
+    let result = FILES.iter().try_for_each(|(path, text)| {
+        std::fs::write(&src, text)?;
+        ntfsw(&["put", img, &src.to_string_lossy(), path])
+    });
+    let _ = std::fs::remove_file(&src);
+    result
+}
+
+pub fn run(args: &[String], dry_run: bool) -> BoxResult<()> {
+    let path = match args {
+        [] => "./ntfsw-demo.img",
+        [p] => p.as_str(),
+        _ => return Err("usage: ntfsw demo [path]; see --help".into()),
+    };
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Err(format!("{path} already exists; pick another path or delete it first").into());
+    }
+    if dry_run {
+        out!("would create {path}: a {} MB NTFS image labeled DEMO with a few folders and text files", SIZE >> 20);
+        return Ok(());
+    }
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)?.set_len(SIZE)?;
+    let built = crate::extras_write::format(path, &["--label".into(), "DEMO".into()], false, false, None).and_then(|_| fill(path));
+    if let Err(e) = built {
+        let _ = std::fs::remove_file(path); // no half-built demo left behind
+        return Err(format!("could not build the demo: {e}").into());
+    }
+    let full = Path::new(path).canonicalize()?.to_string_lossy().into_owned();
+    let img = shell_word(&full);
+    out!("created {full}: {} MB (sparse), label DEMO, with Photos, Documents and Mamá's recipes", SIZE >> 20);
+    out!("Try these:");
+    out!("  ntfsw info {img}");
+    out!("  ntfsw ls {img} / -l");
+    out!("  ntfsw get {img} /Documents/notes.txt ./notes.txt");
+    out!("  ntfsw put {img} ./some-file.txt /Documents/some-file.txt");
+    out!("  ntfsw mount --write {img}");
+    Ok(())
+}

@@ -363,7 +363,7 @@ fn agents_override() -> Option<PathBuf> {
     std::env::var_os(AGENTS_ENV).map(PathBuf::from)
 }
 
-fn agent_path() -> BoxResult<PathBuf> {
+pub(crate) fn agent_path() -> BoxResult<PathBuf> {
     let dir = match agents_override() {
         Some(d) => d,
         None => home()?.join("Library/LaunchAgents"),
@@ -413,7 +413,7 @@ fn autostart_install() -> BoxResult<()> {
     Ok(())
 }
 
-fn autostart_uninstall() -> BoxResult<()> {
+pub(crate) fn autostart_uninstall() -> BoxResult<()> {
     let path = agent_path()?;
     if agents_override().is_none() {
         launchctl(&["bootout", &format!("{}/{AUTOSTART_LABEL}", gui_domain())]);

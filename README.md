@@ -106,6 +106,27 @@ What to expect:
 - A USB drive needs your password once each time you open it, as any tool reading a raw disk does.
   Disk images need nothing.
 
+### Try it first
+
+`ntfsw demo` makes a 64 MB sample NTFS image (`./ntfsw-demo.img`, labeled DEMO, with a few folders and text
+files) and prints five commands to try on it, with the real path filled in. It never overwrites an
+existing file. When you are done with `ntfsw`, `ntfsw uninstall` removes what it created on your account:
+the plug-in notice agent, the crash note and its logs. Add `--dry-run` to list them first. Your
+protected-volumes list stays, and it tells you where the binary is so you can delete it.
+
+### When `ntfsw` refuses a drive
+
+Every refusal says why and what to do next:
+
+- Windows left the drive hibernated (Fast Startup) or dirty, or its journal holds unfinished work: the
+  message gives the Windows command that fixes it, `powercfg /h off` or `chkdsk /f`.
+- A BitLocker drive is refused until you unlock it in Windows. `ntfsw` can't read BitLocker drives.
+- On macOS, if the system blocks the disk even under `sudo`, the message points you to System Settings >
+  Privacy & Security > Full Disk Access for your terminal app.
+- A new name Windows can't use is refused, in the CLI and in Finder: the characters `< > : " \ | ? *`,
+  control characters, a trailing dot or space, and the reserved names CON, PRN, AUX, NUL, COM1 to COM9
+  and LPT1 to LPT9 (with any extension).
+
 ### Drives Windows did not shut down cleanly
 
 Pull a drive out of a Windows PC without ejecting it and NTFS keeps the unfinished work in its journal.

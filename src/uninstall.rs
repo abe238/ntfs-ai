@@ -1,0 +1,82 @@
+//! `ntfsw uninstall`: remove what ntfsw itself created on this user's machine (the plug-in
+//! notice LaunchAgent, the crash note, its logs and its notice state), and say how to remove
+//! the binary. The protected-volumes list is the user's own and stays.
+
+use crate::BoxResult;
+use std::path::{Path, PathBuf};
+
+/// Remove `path` (a file, a symlink itself, or a folder), or only say so with `dry_run`.
+fn remove(path: &Path, dry_run: bool) -> BoxResult<()> {
+    if dry_run {
+        out!("would remove {}", path.display());
+        return Ok(());
+    }
+    let is_dir = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir());
+    let done = if is_dir { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+    done.map_err(|e| format!("{}: {e}", path.display()))?;
+    out!("removed {}", path.display());
+    Ok(())
+}
+
+fn exists(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok()
+}
+
+/// Folders and files ntfsw wrote under `home`: `~/Library/Logs/ntfsw*` and
+/// `~/Library/Caches/ntfsw` on macOS, `~/.local/state/ntfsw` on Linux.
+fn state_paths(home: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    if cfg!(target_os = "macos") {
+        if let Ok(entries) = std::fs::read_dir(home.join("Library/Logs")) {
+            let mut names: Vec<_> = entries.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("ntfsw"))).collect();
+            names.sort();
+            found.extend(names);
+        }
+        found.push(home.join("Library/Caches/ntfsw"));
+    } else {
+        found.push(home.join(".local/state/ntfsw"));
+    }
+    found.into_iter().filter(|p| exists(p)).collect()
+}
+
+pub fn run(args: &[String], dry_run: bool) -> BoxResult<()> {
+    if !args.is_empty() {
+        return Err("uninstall takes no arguments (it accepts --dry-run and --json); see --help".into());
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
+    let mut found = 0;
+    if cfg!(target_os = "macos") {
+        let agent = crate::drives::agent_path()?;
+        if exists(&agent) {
+            found += 1;
+            if dry_run {
+                out!("would remove {}", agent.display());
+            } else {
+                crate::drives::autostart_uninstall()?; // unloads it, then prints "removed <path>"
+            }
+        }
+    }
+    let mut targets = state_paths(&home);
+    if let Some(note) = crate::crash::note_path().filter(|n| exists(n)) {
+        if !targets.iter().any(|t| note.starts_with(t)) {
+            targets.insert(0, note);
+        }
+    }
+    for t in &targets {
+        found += 1;
+        remove(t, dry_run)?;
+    }
+    if found == 0 {
+        out!("nothing to remove: ntfsw has not created anything on this account");
+    }
+    let protected = crate::protected_list_path();
+    if exists(&protected) {
+        out!("left in place: {} (your protected-drives list; delete it yourself if you want it gone)", protected.display());
+    }
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "ntfsw".into());
+    out!("To finish, delete the ntfsw binary: {exe}");
+    if exe.contains("/Cellar/") || exe.contains("/homebrew/") {
+        out!("It looks like Homebrew installed it: run `brew uninstall ntfsw`");
+    }
+    Ok(())
+}
