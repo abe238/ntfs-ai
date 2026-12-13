@@ -127,6 +127,13 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
     }
     // Both engines refuse these on their own too; checked here once more,
     // read-only, before any write (and reported by --dry-run).
+    if writes && std::env::var("NTFSW_ENGINE").as_deref() != Ok("ntfs-3g") {
+        // the Rust engine's own mount checks, read-only
+        if let Err(e) = rust_engine::check_writable(dev) {
+            let verb = if dry_run { "would be" } else { "is" };
+            return Err(format!("{cmd} {verb} refused by the Rust engine: {e}").into());
+        }
+    }
     if writes {
         let blockers = volume::preflight(dev)?;
         if blockers != 0 {

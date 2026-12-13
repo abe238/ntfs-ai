@@ -145,6 +145,13 @@ pub(crate) fn prepare_rw_mount_path(path: &std::path::Path, replay: bool) -> Res
     prepare_rw_mount(&mut fsck::PathIo::open(path)?, true)
 }
 
+/// The checks a read-write mount makes (geometry, dirty flag, `$LogFile`),
+/// run on a read-only handle: writes nothing, replays nothing.
+/// [MacOS-NTFS-Writer patch 5]
+pub fn check_rw_mount_readonly(path: &std::path::Path) -> Result<(), Error> {
+    prepare_rw_mount_path(path, false)
+}
+
 // ---------------------------------------------------------------------------
 // Thread-local error string
 // ---------------------------------------------------------------------------

@@ -24,6 +24,9 @@
 #    (read back and compared), renames it, deletes it and the folder. Existing
 #    files on the drive are not touched.
 # 5. Checks the drive again the same way, and that the file counts match.
+# 6. Speed: copies in one 128 MB test file, timed (write plus read-back check),
+#    deletes it, and checks the drive again. A refusal here is reported, not
+#    fatal: nothing is written when a copy is refused.
 #
 # Everything is logged to ~/ntfsw-trials/trial-<time>.log.
 set -euo pipefail
@@ -71,6 +74,7 @@ if [[ "$target" == /dev/* ]]; then
 fi
 
 step "1. read-only checks"
+echo "engine: ${NTFSW_ENGINE:-rust}"
 "$ntfsw" info "$dev"
 # a dry run applies every refusal a real write would: mount, protected list,
 # Windows hibernation, dirty flag, journal
@@ -149,6 +153,22 @@ fsck "$dev"
 after=$(counts "$dev")
 echo "$after"
 [ "$after" = "$before" ] || { echo "FILE COUNTS DIFFER FROM BEFORE"; exit 1; }
+
+if [ "$is_device" = 1 ]; then
+    step "6. speed (one 128 MB test file, created and deleted)"
+    head -c 134217728 /dev/urandom > "$work/speed.bin"
+    t0=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
+    if "$ntfsw" "${dev_flags[@]}" put "$dev" "$work/speed.bin" "/ntfsw-speed-$stamp.bin"; then
+        t1=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
+        "$ntfsw" "${dev_flags[@]}" rm "$dev" "/ntfsw-speed-$stamp.bin"
+        echo "speed: 128 MB written and read back in $(echo "$t1 - $t0" | bc) s, $(echo "scale=1; 128 / ($t1 - $t0)" | bc) MB/s (write plus verify)"
+        fsck "$dev"
+        [ "$(counts "$dev")" = "$before" ] || { echo "FILE COUNTS DIFFER AFTER THE SPEED TEST"; exit 1; }
+    else
+        echo "speed test refused (nothing written); see the message above"
+    fi
+    rm -f "$work/speed.bin"
+fi
 
 [ -n "${SUDO_USER:-}" ] && chown -R "$SUDO_USER" "$out_dir"
 rmdir "$work" 2>/dev/null || true

@@ -23,7 +23,27 @@ fn exists(fs: &Filesystem, path: &str) -> bool {
     fs.stat(path).is_ok()
 }
 
+/// The Rust engine's read-write mount checks, on a read-only handle. On a
+/// device, also flush it once before anything is written, so a disk that
+/// refuses the flush is refused here instead of after a write.
+pub fn check_writable(dev: &str) -> BoxResult<()> {
+    fs_ntfs::check_rw_mount_readonly(std::path::Path::new(dev))?;
+    Ok(())
+}
+
+fn probe_device_flush(dev: &str) -> BoxResult<()> {
+    if dev.starts_with("/dev/") {
+        let f = std::fs::OpenOptions::new().read(true).write(true).open(dev)?;
+        fs_ntfs::block_io::sync_file_or_device(&f)
+            .map_err(|e| format!("{dev}: the disk refused a flush ({e}); nothing written"))?;
+    }
+    Ok(())
+}
+
 pub fn run(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()> {
+    if matches!(cmd, "put" | "mkdir" | "rm" | "mv") {
+        probe_device_flush(dev)?;
+    }
     // Same wording as the libntfs-3g engine for the common errors.
     run_inner(cmd, dev, rest, long).map_err(|e| {
         let m = e.to_string();
@@ -91,6 +111,13 @@ fn run_inner(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()>
             if let Err(e) = fs.write_file_contents(target, &data) {
                 let _ = fs.unlink(target); // do not leave a partial file
                 return Err(e.into());
+            }
+            // keep the source's modification time, as the libntfs-3g engine does
+            let mtime = std::fs::metadata(local)?.modified()?;
+            if let Ok(d) = mtime.duration_since(std::time::UNIX_EPOCH) {
+                let nt = (d.as_secs() + 11_644_473_600) * 10_000_000 + u64::from(d.subsec_nanos() / 100);
+                let times = fs_ntfs::write::FileTimes { modification: Some(nt), ..Default::default() };
+                fs_ntfs::write::set_times(std::path::Path::new(dev), target, times)?;
             }
             // read back and compare
             let mut back = vec![0u8; data.len()];

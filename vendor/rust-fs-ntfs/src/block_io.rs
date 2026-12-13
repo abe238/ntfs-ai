@@ -83,7 +83,7 @@ impl<T: BlockIo + ?Sized> BlockIo for &mut T {
 /// for F_FULLFSYNC, which a disk device refuses with ENOTTY; a device is
 /// then flushed with fsync and the disk driver's cache-flush request.
 /// [MacOS-NTFS-Writer patch 4]
-pub(crate) fn sync_file_or_device(file: &File) -> Result<(), String> {
+pub fn sync_file_or_device(file: &File) -> Result<(), String> {
     match file.sync_all() {
         Ok(()) => Ok(()),
         #[cfg(target_os = "macos")]

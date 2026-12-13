@@ -742,4 +742,61 @@ fn windows_style_short_names() {
         m.insert(k.replacen(pics, "/Archive Folder/My Pictures", 1), b);
     }
     check(&img, &m);
+
+    // rename a folder that has an 8.3 name, in place, then remove an empty one
+    ok(&["mv", v, "/Archive Folder", "/Archived"]);
+    for k in m.keys().filter(|k| k.starts_with("/Archive Folder")).cloned().collect::<Vec<_>>() {
+        let b = m.remove(&k).unwrap();
+        m.insert(k.replacen("/Archive Folder", "/Archived", 1), b);
+    }
+    check(&img, &m);
+    ok(&["mkdir", v, "/Empty Folder Here"]);
+    ok(&["set-dos-name", v, "/Empty Folder Here", "EMPTYF~1"]);
+    m.insert("/Empty Folder Here".into(), None);
+    check(&img, &m);
+    ok(&["rm", v, "/Empty Folder Here"]);
+    m.remove("/Empty Folder Here");
+    check(&img, &m);
+
+}
+
+#[test]
+fn keeps_mtime_and_gives_space_back() {
+    let s = Scratch::new("mtime");
+    let img = make_image(&s, 64, 4096);
+    let v = img.to_str().unwrap();
+    let free = || ntfsw(&["info", v]).stdout.lines().find(|l| l.starts_with("free ")).unwrap().to_string();
+    // The first write may grow $MFT and a directory index, which keep their
+    // space; after one warm-up cycle, a create and delete must give back
+    // every cluster it took.
+    let cycle = |n: u64| {
+        let f = s.path("cycle.bin");
+        fs::write(&f, pseudo_random(300_000, n)).unwrap();
+        ok(&["mkdir", v, "/c"]);
+        ok(&["put", v, f.to_str().unwrap(), "/c/x.bin"]);
+        ok(&["rm", v, "/c/x.bin"]);
+        ok(&["rm", v, "/c"]);
+    };
+    cycle(1);
+    let start = free();
+
+    // a copied file keeps its modification time
+    let src = s.path("old.bin");
+    fs::write(&src, pseudo_random(300_000, 5)).unwrap();
+    let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_181_910_600); // 2007-06-15 12:30 UTC
+    File::options().write(true).open(&src).unwrap().set_modified(t).unwrap();
+    ok(&["mkdir", v, "/d"]);
+    ok(&["put", v, src.to_str().unwrap(), "/d/old.bin"]);
+    let out = Command::new(tools().join("ntfsinfo")).args(["-F", "/d/old.bin"]).arg(&img).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let altered = text.lines().find(|l| l.contains("File Altered Time")).unwrap();
+    assert!(altered.contains("Jun 15 12:30:00 2007"), "mtime not kept: {altered}");
+
+    ok(&["rm", v, "/d/old.bin"]);
+    ok(&["rm", v, "/d"]);
+    assert_eq!(free(), start, "clusters not given back after create and delete");
+    cycle(2);
+    cycle(3);
+    check(&img, &Model::new());
+    assert_eq!(free(), start, "clusters not given back after create and delete");
 }

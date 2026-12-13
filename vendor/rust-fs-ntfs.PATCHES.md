@@ -30,3 +30,9 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    plus DKIOCSYNCHRONIZECACHE. Before, every operation on /dev/diskNsM failed,
    and a write that had already landed reported failure at its final flush.
    Tested end to end on an NTFS partition of an attached disk image.
+
+5. `check_rw_mount_readonly` (src/lib.rs): the read-write mount checks on a
+   read-only handle, so ntfsw can run them for --dry-run and before every write.
+   Also: `rmdir` drops a folder's 8.3 alias (part of patch 2), and
+   `block_io::sync_file_or_device` is public so ntfsw can test a disk's flush
+   before writing anything.

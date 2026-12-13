@@ -8405,6 +8405,8 @@ fn rmdir_unstamped_io<T: BlockIo + ?Sized>(io: &mut T, dir_path: &str) -> Result
             "rmdir: '{dir_path}' is not a directory"
         )));
     }
+    // A folder's 8.3 alias goes with it. [MacOS-NTFS-Writer patch 2]
+    drop_name_partner_io(io, parent_rec, dir_rec, &basename)?;
     remove_dir_record_io(io, parent_rec, dir_rec, &basename, dir_path)
 }
 
