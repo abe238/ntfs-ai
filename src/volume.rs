@@ -160,6 +160,11 @@ impl Volume {
             .map(|_| ())
     }
 
+    pub fn set_dos_name(&self, path: &str, dos: &str) -> Result<()> {
+        let (c, d) = (cpath(path)?, CString::new(dos).map_err(|_| Error { code: libc::EINVAL, context: dos.into() })?);
+        check(unsafe { ffi::nw_set_dos_name(self.raw, c.as_ptr(), d.as_ptr()) }, path).map(|_| ())
+    }
+
     /// (free bytes, total bytes)
     pub fn space(&self) -> Result<(u64, u64)> {
         let (mut f, mut t) = (0i64, 0i64);

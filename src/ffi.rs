@@ -39,6 +39,7 @@ extern "C" {
     pub fn nw_put(vol: *mut Volume, in_fd: c_int, size: i64, mtime: i64, path: *const c_char) -> c_int;
     pub fn nw_mkdir(vol: *mut Volume, path: *const c_char) -> c_int;
     pub fn nw_rm(vol: *mut Volume, path: *const c_char) -> c_int;
+    pub fn nw_set_dos_name(vol: *mut Volume, path: *const c_char, dos: *const c_char) -> c_int;
     pub fn nw_rename(vol: *mut Volume, old: *const c_char, new: *const c_char) -> c_int;
     pub fn nw_free_clusters(vol: *mut Volume, free: *mut i64, total: *mut i64) -> c_int;
 }

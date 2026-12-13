@@ -89,7 +89,7 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
     let cmd = args[0].as_str();
     let dev = args[1].as_str();
     let rest = &args[2..];
-    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv");
+    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv" | "set-dos-name");
     let need = |n: usize| -> BoxResult<()> {
         if rest.len() != n {
             return Err(format!("{cmd} takes {n} argument(s) after the volume; see --help").into());
@@ -132,7 +132,7 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
         }
     }
 
-    if std::env::var("NTFSW_ENGINE").as_deref() == Ok("rust") && cmd != "info" && !dry_run {
+    if std::env::var("NTFSW_ENGINE").as_deref() == Ok("rust") && cmd != "info" && cmd != "set-dos-name" && !dry_run {
         match cmd {
             "get" | "put" | "mv" => need(2)?,
             "mkdir" | "rm" => need(1)?,
@@ -233,6 +233,13 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
                 println!("would move {} to {}", rest[0], rest[1]);
             } else {
                 vol.rename(&rest[0], &rest[1])?;
+            }
+        }
+        // Undocumented, for building test images: give a name a DOS 8.3 alias.
+        "set-dos-name" => {
+            need(2)?;
+            if !dry_run {
+                vol.set_dos_name(&rest[0], &rest[1])?;
             }
         }
         other => return Err(format!("unknown command {other}; see --help").into()),

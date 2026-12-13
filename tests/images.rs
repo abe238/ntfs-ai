@@ -533,3 +533,79 @@ fn find_bitmap_lcn(img: &Path) -> u64 {
     let lcn = line.split_whitespace().nth(1).unwrap();
     u64::from_str_radix(lcn.trim_start_matches("0x"), 16).unwrap()
 }
+
+/// Names in a directory as ntfsls lists them, with or without DOS 8.3 names.
+fn ntfsls_names(img: &Path, dir: &str, dos: bool) -> Vec<String> {
+    let mut cmd = Command::new(tools().join("ntfsls"));
+    if dos {
+        cmd.arg("-x");
+    }
+    let out = cmd.args(["-p", dir]).arg(img).output().unwrap();
+    assert!(out.status.success(), "ntfsls {dir}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.is_empty() && *l != "." && *l != "..")
+        .map(str::to_string)
+        .collect()
+}
+
+/// Every directory's DOS-name listing has one entry per file: no DOS alias
+/// was left behind in a directory its file moved out of.
+fn no_stray_dos_names(img: &Path, model: &Model) {
+    let mut dirs: Vec<&str> = model.iter().filter(|(_, v)| v.is_none()).map(|(k, _)| k.as_str()).collect();
+    dirs.push("/");
+    for d in dirs {
+        let long = ntfsls_names(img, d, false);
+        let short = ntfsls_names(img, d, true);
+        assert_eq!(long.len(), short.len(), "{d}: {} names but {} DOS-listing entries: {short:?}", long.len(), short.len());
+    }
+}
+
+#[test]
+fn windows_style_short_names() {
+    // Volumes Windows wrote with 8.3 names on (the default on older Windows)
+    // give every long name a second, DOS 8.3 name in the same directory.
+    // mkntfs never makes them, so add them with ntfs-3g, then edit the tree.
+    let s = Scratch::new("dos");
+    let img = make_image(&s, 128, 4096);
+    let v = img.to_str().unwrap();
+    let mut m = Model::new();
+    let dirs = [("/Documents and Settings", "DOCUME~1"), ("/Documents and Settings/My Pictures", "MYPICT~1"), ("/Archive Folder", "ARCHIV~1")];
+    for (d, dos) in dirs {
+        ok(&["mkdir", v, d]);
+        ok(&["set-dos-name", v, d, dos]);
+        m.insert(d.to_string(), None);
+    }
+    for i in 0..40 {
+        let p = format!("/Documents and Settings/My Pictures/Holiday picture number {i:02}.jpeg");
+        put_bytes(&s, &img, &pseudo_random(5000 + i, i as u64), &p, &mut m);
+        ok(&["set-dos-name", v, &p, &format!("HOL{i:03}~1.JPE")]);
+    }
+    check(&img, &m);
+    no_stray_dos_names(&img, &m);
+    assert_eq!(ntfsls_names(&img, "/Documents and Settings/My Pictures", true).len(), 40);
+
+    let pics = "/Documents and Settings/My Pictures";
+    // delete a file that has a DOS name
+    ok(&["rm", v, &format!("{pics}/Holiday picture number 00.jpeg")]);
+    m.remove(&format!("{pics}/Holiday picture number 00.jpeg"));
+    // rename one in place
+    ok(&["mv", v, &format!("{pics}/Holiday picture number 01.jpeg"), &format!("{pics}/Renamed holiday picture.jpeg")]);
+    let b = m.remove(&format!("{pics}/Holiday picture number 01.jpeg")).unwrap();
+    m.insert(format!("{pics}/Renamed holiday picture.jpeg"), b);
+    // move one into another folder
+    ok(&["mv", v, &format!("{pics}/Holiday picture number 02.jpeg"), "/Archive Folder/Holiday picture number 02.jpeg"]);
+    let b = m.remove(&format!("{pics}/Holiday picture number 02.jpeg")).unwrap();
+    m.insert("/Archive Folder/Holiday picture number 02.jpeg".into(), b);
+    check(&img, &m);
+    no_stray_dos_names(&img, &m);
+
+    // move a whole folder (with a DOS name, holding files with DOS names)
+    ok(&["mv", v, pics, "/Archive Folder/My Pictures"]);
+    for k in m.keys().filter(|k| k.starts_with(pics)).cloned().collect::<Vec<_>>() {
+        let b = m.remove(&k).unwrap();
+        m.insert(k.replacen(pics, "/Archive Folder/My Pictures", 1), b);
+    }
+    check(&img, &m);
+    no_stray_dos_names(&img, &m);
+}

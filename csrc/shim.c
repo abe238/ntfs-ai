@@ -678,3 +678,34 @@ int nw_free_clusters(ntfs_volume *vol, s64 *free_bytes, s64 *total_bytes)
 	*total_bytes = vol->nr_clusters * (s64)vol->cluster_size;
 	return 0;
 }
+
+/*
+ * Give the object at path a DOS 8.3 short name, as Windows does for long
+ * names when 8.3 names are on (common on older volumes). Used to build test
+ * images that look like Windows-made ones.
+ */
+int nw_set_dos_name(ntfs_volume *vol, const char *path, const char *dos_name)
+{
+	char *parent = NULL, *leaf = NULL;
+	ntfs_inode *ni, *dir_ni;
+	int res = split_path(path, &parent, &leaf);
+
+	if (res)
+		return res;
+	ni = open_path(vol, path);
+	dir_ni = ni ? open_path(vol, parent) : NULL;
+	if (!ni || !dir_ni) {
+		res = neg_errno();
+		if (ni)
+			ntfs_inode_close(ni);
+		goto out;
+	}
+	errno = 0;
+	/* closes both inodes */
+	if (ntfs_set_ntfs_dos_name(ni, dir_ni, dos_name, strlen(dos_name), 0))
+		res = neg_errno();
+out:
+	free(parent);
+	free(leaf);
+	return res;
+}
