@@ -1,0 +1,246 @@
+//! Cross-checks for the native read layer (`fs_ntfs::read`) against the
+//! upstream `ntfs` crate, using **Windows-authored** fixtures that our own
+//! write path cannot produce (compressed `$DATA`, `$ATTRIBUTE_LIST` overflow).
+//!
+//! Fixtures live in `test-disks/` and are intentionally not committed (large,
+//! Windows-generated). `build-windows-native-read-fixtures.ps1` creates them;
+//! CI publishes them from a Windows job to the full Linux integration suite.
+
+use crate::common;
+
+use fs_ntfs::attr_io::AttrType;
+use fs_ntfs::block_io::{BlockIo, PathIo};
+use fs_ntfs::read::{
+    parse_attribute_list, read_attribute_range, read_attribute_value, resolve_path,
+};
+use ntfs::{Ntfs, NtfsAttributeFlags, NtfsReadSeek};
+use std::io::BufReader;
+use std::path::Path;
+
+const ATTRLIST_IMG: &str = "test-disks/ntfs-attrlist.img";
+const COMPRESSED_IMG: &str = "test-disks/ntfs-compressed.img";
+
+/// These tests only count when Windows produced the fixtures.
+fn open_fixture(path: &str) -> PathIo {
+    assert!(
+        Path::new(path).exists(),
+        "missing {path}; run test-disks/build-windows-native-read-fixtures.ps1 on Windows"
+    );
+    PathIo::open_ro(Path::new(path)).expect("open_ro fixture")
+}
+
+/// Upstream oracle: read named `$DATA` stream `stream` of `path`.
+fn upstream_read_named_data(img: &str, path: &str, stream: &str) -> Vec<u8> {
+    let file = std::fs::File::open(img).expect("open");
+    let mut reader = BufReader::new(file);
+    let mut ntfs = Ntfs::new(&mut reader).expect("Ntfs::new");
+    ntfs.read_upcase_table(&mut reader).expect("upcase");
+    let mut cur = ntfs.root_directory(&mut reader).expect("root");
+    for comp in path.split('/').filter(|c| !c.is_empty()) {
+        let index = cur.directory_index(&mut reader).expect("dir index");
+        let mut finder = index.finder();
+        let entry = ntfs::indexes::NtfsFileNameIndex::find(&mut finder, &ntfs, &mut reader, comp)
+            .expect("entry present")
+            .expect("entry ok");
+        cur = entry.to_file(&ntfs, &mut reader).expect("to_file");
+    }
+    let item = cur
+        .data(&mut reader, stream)
+        .unwrap_or_else(|| panic!("no $DATA:{stream}"))
+        .expect("data item");
+    let attr = item.to_attribute().expect("attr");
+    let mut value = attr.value(&mut reader).expect("value");
+    let mut out = vec![0u8; value.len() as usize];
+    let mut filled = 0usize;
+    while filled < out.len() {
+        let n = value.read(&mut reader, &mut out[filled..]).expect("read");
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    out.truncate(filled);
+    out
+}
+
+#[test]
+fn attribute_list_ads_in_extension_record_matches_upstream() {
+    let mut io = open_fixture(ATTRLIST_IMG);
+    let rec = resolve_path(&mut io, "/many.bin").expect("resolve /many.bin");
+
+    // Parse the file's $ATTRIBUTE_LIST and find a *named* $DATA stream whose
+    // instance lives in an extension record (record != base) — i.e. one that
+    // genuinely overflowed and can only be read by following the list.
+    let al = read_attribute_value(&mut io, rec, AttrType::AttributeList, None)
+        .expect("read $ATTRIBUTE_LIST value");
+    let entries = parse_attribute_list(&al).expect("parse $ATTRIBUTE_LIST");
+    let overflow = entries
+        .iter()
+        .find(|e| {
+            e.type_code == AttrType::Data as u32 && e.name.is_some() && e.record_number != rec
+        })
+        .expect("a named $DATA stream living in an extension record");
+    let stream = overflow.name.clone().unwrap();
+    eprintln!(
+        "testing ADS '{stream}' held in extension record {} (base {rec})",
+        overflow.record_number
+    );
+
+    // Native read must follow $ATTRIBUTE_LIST into that extension record.
+    let native = read_attribute_value(&mut io, rec, AttrType::Data, Some(&stream))
+        .expect("native read of overflowed ADS");
+    let oracle = upstream_read_named_data(ATTRLIST_IMG, "/many.bin", &stream);
+
+    assert_eq!(native, format!("payload-{stream}").as_bytes());
+    assert_eq!(
+        native, oracle,
+        "native vs upstream mismatch for overflowed ADS '{stream}'"
+    );
+}
+
+#[test]
+fn many_named_streams_all_match_upstream() {
+    let mut io = open_fixture(ATTRLIST_IMG);
+    let rec = resolve_path(&mut io, "/many.bin").expect("resolve");
+    let al = read_attribute_value(&mut io, rec, AttrType::AttributeList, None).expect("attrlist");
+    let entries = parse_attribute_list(&al).expect("parse");
+
+    // Every named $DATA stream (base or extension, starting_vcn 0) must read
+    // back byte-identical to upstream.
+    let mut checked = 0usize;
+    for e in entries
+        .iter()
+        .filter(|e| e.type_code == AttrType::Data as u32 && e.name.is_some() && e.starting_vcn == 0)
+    {
+        let stream = e.name.as_ref().unwrap();
+        let native = read_attribute_value(&mut io, rec, AttrType::Data, Some(stream))
+            .unwrap_or_else(|err| panic!("native read of '{stream}': {err}"));
+        let oracle = upstream_read_named_data(ATTRLIST_IMG, "/many.bin", stream);
+        assert_eq!(native, format!("payload-{stream}").as_bytes());
+        assert_eq!(native, oracle, "mismatch for stream '{stream}'");
+        checked += 1;
+    }
+    assert!(checked > 0, "expected at least one named stream");
+    eprintln!("cross-checked {checked} named $DATA streams against upstream");
+}
+
+#[test]
+fn compressed_data_decompresses_to_known_content() {
+    let mut io = open_fixture(COMPRESSED_IMG);
+    let rec = resolve_path(&mut io, "/comp.txt").expect("resolve /comp.txt");
+
+    let (ntfs, mut reader) = common::open(COMPRESSED_IMG);
+    let file = common::navigate(&ntfs, &mut reader, "/comp.txt");
+    let item = file
+        .data(&mut reader, "")
+        .expect("unnamed $DATA")
+        .expect("data item");
+    let attr = item.to_attribute().expect("data attribute");
+    assert!(!attr.is_resident(), "fixture must use nonresident $DATA");
+    assert!(
+        attr.flags().contains(NtfsAttributeFlags::COMPRESSED),
+        "fixture must exercise the LZNT1 read path"
+    );
+
+    // \comp.txt is a Windows-compressed file (LZNT1) of exactly 200000 bytes
+    // of the repeating ASCII pattern "ABC" (byte[i] = "ABC"[i % 3]). Upstream
+    // ntfs 0.4 cannot decompress, so the *known original* is the oracle.
+    let expected: Vec<u8> = (0..200_000usize).map(|i| b"ABC"[i % 3]).collect();
+
+    let native = read_attribute_value(&mut io, rec, AttrType::Data, None)
+        .expect("native read of compressed $DATA");
+
+    assert_eq!(native.len(), expected.len(), "decompressed length");
+    assert_eq!(native, expected, "decompressed content mismatch");
+}
+
+/// Counts the bytes a read pulls from the device, so a ranged read of a
+/// compressed stream is held to the compression units its window overlaps.
+struct CountingIo {
+    inner: PathIo,
+    read: u64,
+}
+
+impl BlockIo for CountingIo {
+    fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), String> {
+        self.read += buf.len() as u64;
+        self.inner.read_exact_at(offset, buf)
+    }
+    fn write_all_at(&mut self, _offset: u64, _buf: &[u8]) -> Result<(), String> {
+        Err("CountingIo is read-only".into())
+    }
+    fn size(&self) -> u64 {
+        self.inner.size()
+    }
+}
+
+/// The 64 KiB compression unit Windows uses at the fixture's 4 KiB clusters.
+const UNIT: u64 = 65536;
+
+/// The size Windows recorded for `item` in ntfs-compressed.sha256.tsv.
+fn windows_size(item: &str) -> u64 {
+    let tsv = std::fs::read_to_string("test-disks/ntfs-compressed.sha256.tsv").expect(
+        "missing test-disks/ntfs-compressed.sha256.tsv; run build-windows-native-read-fixtures.ps1",
+    );
+    tsv.lines()
+        .find_map(|line| {
+            let mut cols = line.split('\t');
+            (cols.next() == Some(item)).then(|| cols.next().expect("size").parse().expect("size"))
+        })
+        .unwrap_or_else(|| panic!("{item} is not in ntfs-compressed.sha256.tsv"))
+}
+
+#[test]
+fn compressed_ranged_reads_rebuild_the_windows_stream() {
+    let mut io = open_fixture(COMPRESSED_IMG);
+    let rec = resolve_path(&mut io, "/mixed.bin").expect("resolve /mixed.bin");
+    let size = windows_size("/mixed.bin");
+    assert!(
+        size > 6 * UNIT,
+        "fixture must span several compression units"
+    );
+    let whole = read_attribute_value(&mut io, rec, AttrType::Data, None).expect("whole read");
+    assert_eq!(whole.len() as u64, size, "whole read has Windows' size");
+
+    // Windows that start mid-unit and cross unit boundaries, ending in the
+    // partial last unit, must reassemble the stream byte for byte.
+    let mut rebuilt = Vec::new();
+    let mut offset = 0u64;
+    while offset < size {
+        let chunk = read_attribute_range(&mut io, rec, AttrType::Data, None, offset, 40_000)
+            .expect("ranged compressed read");
+        assert!(!chunk.is_empty(), "short read at {offset}");
+        rebuilt.extend_from_slice(&chunk);
+        offset += chunk.len() as u64;
+    }
+    assert_eq!(rebuilt.len(), whole.len(), "ranged reads cover the stream");
+    assert!(rebuilt == whole, "ranged reads match the whole read");
+    assert!(
+        whole[UNIT as usize..2 * UNIT as usize]
+            .iter()
+            .all(|&b| b == 0),
+        "the deallocated unit reads as zeros"
+    );
+}
+
+#[test]
+fn compressed_ranged_read_touches_one_compression_unit() {
+    let mut io = CountingIo {
+        inner: open_fixture(COMPRESSED_IMG),
+        read: 0,
+    };
+    let rec = resolve_path(&mut io, "/mixed.bin").expect("resolve /mixed.bin");
+    // A window inside the fourth unit, which holds random bytes Windows
+    // stores raw. The whole stream has three such units, so a reader that
+    // decompresses everything pulls more than three units from the device.
+    io.read = 0;
+    let window = read_attribute_range(&mut io, rec, AttrType::Data, None, 3 * UNIT + 100, 4096)
+        .expect("ranged compressed read");
+    assert_eq!(window.len(), 4096);
+    let metadata_slack = 16 * 1024;
+    assert!(
+        io.read <= UNIT + metadata_slack,
+        "a 4 KiB window read {} bytes, more than one compression unit plus metadata",
+        io.read
+    );
+}
