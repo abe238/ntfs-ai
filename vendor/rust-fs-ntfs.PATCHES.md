@@ -54,3 +54,8 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    before writing to a drive chkdsk had just repaired and passed. Covered by the
    private real-volume corpus test (chkdsk_passed_corpus_checks_clean), which
    fails on that drive's metadata with this patch reverted; no crafted image yet.
+8. `begin_write_session_io`, `end_write_session_io` and `prepare_rw_mount_as` (src/fsck.rs):
+   a write session sets the volume's dirty flag before its first write and clears it only
+   after every write reached the disk, so a write cut off part way leaves the volume asking
+   Windows for a full check. The read-write mount checks still refuse a dirty volume, except
+   the one volume (by serial) whose flag this process set itself.

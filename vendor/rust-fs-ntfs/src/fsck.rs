@@ -1288,8 +1288,55 @@ pub fn prepare_rw_mount_replaying_io<T: FsckIo>(io: &mut T) -> Result<Option<Rep
     prepare_rw_mount_as(io, true)
 }
 
+/// The volume (by NTFS serial number) whose dirty flag this process set
+/// itself, to mark a write session in progress. [MacOS-NTFS-Writer patch 8]
+///
+/// Every mutator re-runs the read-write mount checks, which refuse a dirty
+/// volume. A session marks the volume dirty before its first write so that a
+/// write cut off part way (a pulled cable, a crash) leaves the volume asking
+/// Windows for a full check; the checks then let this process, and only for
+/// that volume, go on writing under its own mark. One volume per process: a
+/// host serving several volumes at once needs a set here instead.
+static SESSION_DIRTY: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+fn volume_serial_io<T: FsckIo>(io: &mut T) -> Result<u64, Error> {
+    let mut b = [0u8; 8];
+    io.read_exact_at(0x48, &mut b).map_err(|e| format!("read volume serial: {e}"))?;
+    Ok(u64::from_le_bytes(b))
+}
+
+/// Start a write session: run the read-write mount checks on a clean volume,
+/// then set its dirty flag (flushed, and mirrored in `$MFTMirr`) before
+/// anything else is written. [MacOS-NTFS-Writer patch 8]
+pub fn begin_write_session_io<T: FsckIo>(io: &mut T) -> Result<(), Error> {
+    prepare_rw_mount_as(io, false)?;
+    let serial = volume_serial_io(io)?;
+    set_dirty_io(io)?;
+    *SESSION_DIRTY.lock().unwrap_or_else(|p| p.into_inner()) = Some(serial);
+    Ok(())
+}
+
+/// End a write session: clear the dirty flag this process set. Call only
+/// once every write of the session has reached the disk and the volume is
+/// known consistent. [MacOS-NTFS-Writer patch 8]
+pub fn end_write_session_io<T: FsckIo>(io: &mut T) -> Result<(), Error> {
+    let serial = volume_serial_io(io)?;
+    let mut held = SESSION_DIRTY.lock().unwrap_or_else(|p| p.into_inner());
+    if *held != Some(serial) {
+        return Err(Error::refused("no write session is open on this volume"));
+    }
+    clear_dirty_io(io)?;
+    *held = None;
+    Ok(())
+}
+
+fn dirty_by_this_session<T: FsckIo>(io: &mut T) -> Result<bool, Error> {
+    let held = *SESSION_DIRTY.lock().unwrap_or_else(|p| p.into_inner());
+    Ok(held.is_some() && held == Some(volume_serial_io(io)?))
+}
+
 fn prepare_rw_mount_as<T: FsckIo>(io: &mut T, replay: bool) -> Result<Option<ReplayReport>, Error> {
-    if is_dirty_io(io)? {
+    if is_dirty_io(io)? && !dirty_by_this_session(io)? {
         return Err(Error::refused(
             "dirty NTFS volume: read-write mount refused; the dirty flag asks for the whole \
              volume to be checked (chkdsk on Windows, or fsck.ntfs) before it is written",

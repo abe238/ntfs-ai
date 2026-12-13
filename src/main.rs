@@ -35,6 +35,9 @@ repair commands:
 --dry-run       open the volume read-only and report what a write command would do,
                 including whether Windows left the volume unsafe to write
 --allow-device  required for write commands on a /dev path (images need nothing)
+--min-free <pct> before a copy, warn when it would leave less than this percentage
+                of the volume free (and, for an image file, of the disk holding it);
+                a terminal asks whether to go on, a script stops. Default 5; 0 turns it off
 --expect-serial required with --allow-device: the NTFS serial number that `ntfsw info` shows
                 for the drive you mean. Disk numbers change when drives are replugged.
 
@@ -63,6 +66,18 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let min_free = match take_value(&mut args, "--min-free").and_then(|v| match v {
+        None => Ok(5),
+        Some(v) => v.parse::<u8>().ok().filter(|p| *p <= 100)
+            .ok_or_else(|| format!("--min-free takes a whole percentage from 0 to 100, not {v}")),
+    }) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("ntfsw: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    rust_engine::MIN_FREE_PCT.store(min_free, std::sync::atomic::Ordering::Relaxed);
     let undo = match take_value(&mut args, "--undo") {
         Ok(v) => v,
         Err(e) => {

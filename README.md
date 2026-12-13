@@ -25,6 +25,11 @@ ntfsw rm   /dev/disk4s1 /Downloads/old-installer.exe
 - **It never overwrites by accident.** Copying onto an existing name, removing a non-empty folder, and
   touching NTFS system files are refused.
 - **Dry runs.** `--dry-run` opens the volume read-only and reports exactly what a command would do.
+- **An interrupted write is never mistaken for a clean one.** The drive is marked "needs checking" before
+  the first write and unmarked only after everything reached the disk. Pull the cable mid-copy and
+  Windows runs a full check the next time it sees the drive; `ntfsw` refuses to write to it until then.
+- **It warns before filling a drive.** A copy that would leave less than 5% free asks first in a
+  terminal and stops in a script. `--min-free 0` turns that off, `--min-free 2` sets 2%.
 
 ## Install
 

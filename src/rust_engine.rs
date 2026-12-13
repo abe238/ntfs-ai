@@ -91,7 +91,7 @@ pub fn dry_run(cmd: &str, dev: &str, rest: &[String]) -> BoxResult<()> {
         "put" => {
             let meta = std::fs::metadata(&rest[0]).map_err(|e| format!("{}: {e}", rest[0]))?;
             absent(&rest[1])?;
-            check_space(&fs, meta.len(), &rest[1])?;
+            check_space(&fs, dev, meta.len(), &rest[1])?;
             println!("would copy {} ({} bytes) to {}", rest[0], meta.len(), rest[1]);
         }
         "mkdir" => {
@@ -132,13 +132,60 @@ fn dir_len(fs: &Filesystem, path: &str) -> BoxResult<usize> {
     Ok(fs.read_dir(path)?.iter().filter(|e| e.name != "." && e.name != "..").count())
 }
 
-fn check_space(fs: &Filesystem, len: u64, target: &str) -> BoxResult<()> {
+/// `--min-free`: the percentage of free space a copy should leave behind.
+/// A process-wide setting, read once per copy, so it is a plain atomic rather
+/// than a parameter threaded through every command.
+pub static MIN_FREE_PCT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(5);
+
+fn check_space(fs: &Filesystem, dev: &str, len: u64, target: &str) -> BoxResult<()> {
     let vi = fs.volume_info()?;
+    let total = vi.total_clusters * u64::from(vi.cluster_size);
     let free = fs.volume_stats()?.free_clusters * u64::from(vi.cluster_size);
     if len > free {
         return Err(format!("{target}: needs {} but the volume has {} free", crate::human(len), crate::human(free)).into());
     }
-    Ok(())
+    let pct = u64::from(MIN_FREE_PCT.load(std::sync::atomic::Ordering::Relaxed));
+    if pct == 0 {
+        return Ok(());
+    }
+    let mut low = Vec::new();
+    if (free - len) as u128 * 100 < total as u128 * pct as u128 {
+        low.push(format!("the volume would have {} of {} free", crate::human(free - len), crate::human(total)));
+    }
+    // An image file may be sparse, so the copy can grow it on the disk that
+    // holds it by up to its own size.
+    if !dev.starts_with("/dev/") {
+        if let Some((hfree, htotal)) = host_space(dev) {
+            if hfree.saturating_sub(len) as u128 * 100 < htotal as u128 * pct as u128 {
+                low.push(format!("the disk holding {dev} would have {} of {} free", crate::human(hfree.saturating_sub(len)), crate::human(htotal)));
+            }
+        }
+    }
+    if low.is_empty() {
+        return Ok(());
+    }
+    let msg = format!("{target}: after this copy {}, under {pct}%; the copy may fail or slow down", low.join(" and "));
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        eprint!("ntfsw: {msg}. Go on anyway? [y/N] ");
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if matches!(answer.trim(), "y" | "Y" | "yes") {
+            return Ok(());
+        }
+        return Err(format!("{target}: not copied").into());
+    }
+    Err(format!("{msg}. Not copied; pass --min-free 0 (or a lower percentage) to copy anyway").into())
+}
+
+/// Free and total bytes of the file system holding `path`.
+fn host_space(path: &str) -> Option<(u64, u64)> {
+    let c = std::ffi::CString::new(path).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    let f = st.f_frsize as u64;
+    Some((st.f_bavail as u64 * f, st.f_blocks as u64 * f))
 }
 
 /// `put` copies and verifies this much at a time, so memory use does not grow
@@ -247,18 +294,54 @@ fn put_copy(fs: &Filesystem, dev: &str, local: &str, len: u64, part: &str) -> Re
 }
 
 pub fn run(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()> {
-    if matches!(cmd, "put" | "mkdir" | "rm" | "mv") {
+    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv");
+    if writes {
         probe_device_flush(dev)?;
+        // Mark the volume dirty before the first write, so a write cut off
+        // part way (a pulled cable, a crash, Ctrl-C) leaves it asking Windows
+        // for a full check instead of passing as clean.
+        let mut io = fs_ntfs::fsck::PathIo::open(std::path::Path::new(dev))?;
+        fs_ntfs::fsck::begin_write_session_io(&mut io)?;
     }
     // "No such file or directory" for a missing name, as elsewhere on macOS.
-    run_inner(cmd, dev, rest, long).map_err(|e| {
+    let result = run_inner(cmd, dev, rest, long).map_err(|e| {
         let m = e.to_string();
         if m.contains("not found") && !m.contains("No such file") {
             format!("{m}: No such file or directory").into()
         } else {
             e
         }
-    })
+    });
+    if writes {
+        if let Err(e) = end_write_session(dev, result.is_ok()) {
+            // Keep the command's own error; report the mark's alongside it.
+            if result.is_ok() {
+                return Err(e);
+            }
+            eprintln!("ntfsw: {e}");
+        }
+    }
+    result
+}
+
+/// Clear the dirty mark a write session set. After a failed command the
+/// volume is checked first (reading only), and the mark is cleared only if
+/// the check finds nothing wrong; otherwise it stays, so Windows runs a full
+/// check. The check reads every record: on a large drive a refused command
+/// costs that read, the price of never clearing the mark blind.
+fn end_write_session(dev: &str, succeeded: bool) -> BoxResult<()> {
+    let path = std::path::Path::new(dev);
+    if !succeeded {
+        let mut ro = fs_ntfs::block_io::PathIo::open_ro(path)?;
+        let clean = fs_ntfs::fsck::check_io(&mut ro).map(|r| r.findings.is_empty()).unwrap_or(false);
+        if !clean {
+            eprintln!("ntfsw: the volume stays marked for a full check: run chkdsk on Windows before writing to it again");
+            return Ok(());
+        }
+    }
+    let mut io = fs_ntfs::fsck::PathIo::open(path)?;
+    fs_ntfs::fsck::end_write_session_io(&mut io)
+        .map_err(|e| format!("{dev}: could not clear the in-progress mark ({e}); run chkdsk on Windows before writing to it again").into())
 }
 
 fn run_inner(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()> {
@@ -310,7 +393,7 @@ fn run_inner(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()>
             }
             let len = src.metadata()?.len();
             drop(src);
-            check_space(&fs, len, target)?;
+            check_space(&fs, dev, len, target)?;
             // The copy is made under a temporary name and gets its real name
             // only once it reads back identical, so a copy cut off part way
             // (Ctrl-C, a pulled cable) is plainly marked as partial. The file

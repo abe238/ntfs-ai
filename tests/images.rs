@@ -531,6 +531,74 @@ fn large_copy_into_small_holes() {
     check(&img, &m);
 }
 
+/// A copy that would leave less than `--min-free` percent of the volume free
+/// stops in a script (no terminal) and names the override; the override
+/// copies it, and a bad percentage is refused.
+#[test]
+fn min_free_warns_and_can_be_overridden() {
+    let s = Scratch::new("minfree");
+    let img = make_image(&s, 32, 4096);
+    let v = img.to_str().unwrap();
+    let mut m = Model::new();
+    let free = |v: &str| -> u64 {
+        let out = ok(&["info", v]);
+        let l = out.lines().find(|l| l.starts_with("free ")).unwrap();
+        l.split_whitespace().nth(1).unwrap().parse().unwrap()
+    };
+    // Leave about 3% of the volume free: under the default 5% floor.
+    let total = 32u64 << 20;
+    let len = (free(v) - total * 3 / 100) as usize & !4095;
+    let src = s.path("big.bin");
+    let data = pseudo_random(len, 77);
+    fs::write(&src, &data).unwrap();
+    let r = ntfsw(&["put", v, src.to_str().unwrap(), "/big.bin"]);
+    assert!(!r.ok, "a copy under the floor must stop without a terminal");
+    assert!(r.stderr.contains("--min-free 0"), "the refusal names the override: {}", r.stderr);
+    let r = ntfsw(&["--dry-run", "put", v, src.to_str().unwrap(), "/big.bin"]);
+    assert!(!r.ok && r.stderr.contains("--min-free"), "a dry run predicts the same refusal: {}", r.stderr);
+    check(&img, &m);
+    let r = ntfsw(&["--min-free", "abc", "put", v, src.to_str().unwrap(), "/big.bin"]);
+    assert!(!r.ok && r.stderr.contains("whole percentage"), "{}", r.stderr);
+    ok(&["--min-free", "0", "put", v, src.to_str().unwrap(), "/big.bin"]);
+    m.insert("/big.bin".into(), Some(data));
+    check(&img, &m);
+}
+
+/// A write marks the volume dirty while it runs and clears the mark when it
+/// ends: a copy killed part way leaves the volume asking for a full check
+/// (and further writes are refused), while a command refused before writing
+/// leaves the volume clean.
+#[test]
+fn interrupted_write_leaves_volume_marked() {
+    let s = Scratch::new("marked");
+    let img = make_image(&s, 256, 4096);
+    let v = img.to_str().unwrap();
+    let dirty = |v: &str| ok(&["check", v]).contains("dirty flag: set");
+    let src = s.path("a.bin");
+    fs::write(&src, pseudo_random(1 << 20, 5)).unwrap();
+    ok(&["put", v, src.to_str().unwrap(), "/a.bin"]);
+    assert!(!dirty(v), "a finished copy clears its mark");
+    assert!(!ntfsw(&["put", v, src.to_str().unwrap(), "/a.bin"]).ok);
+    assert!(!dirty(v), "a copy refused before writing leaves the volume clean");
+    // Kill a large copy part way, as a pulled cable would stop it.
+    let big = s.path("big.bin");
+    fs::write(&big, pseudo_random(160 << 20, 6)).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ntfsw"))
+        .args(["--min-free", "0", "put", v, big.to_str().unwrap(), "/big.bin"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let finished = child.try_wait().unwrap().is_some();
+    child.kill().ok();
+    child.wait().unwrap();
+    assert!(!finished, "the copy finished before it could be interrupted; use a larger file");
+    assert!(dirty(v), "a copy cut off part way leaves the volume marked for a full check");
+    let r = ntfsw(&["mkdir", v, "/after"]);
+    assert!(!r.ok && r.stderr.contains("dirty"), "a marked volume refuses writes: {}", r.stderr);
+}
+
 /// The longest name NTFS holds still copies, and a name Windows cannot use is
 /// refused before anything is copied, leaving nothing behind.
 #[test]
