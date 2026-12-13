@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Content</key>
+	<string>Windows_NTFS</string>
+	<key>DeviceIdentifier</key>
+	<string>disk7s1</string>
+	<key>DeviceNode</key>
+	<string>/dev/disk7s1</string>
+	<key>FilesystemName</key>
+	<string>ExFAT</string>
+	<key>FilesystemType</key>
+	<string>exfat</string>
+	<key>MountPoint</key>
+	<string>/Volumes/CARD</string>
+	<key>Size</key>
+	<integer>64023257088</integer>
+	<key>VolumeName</key>
+	<string>CARD</string>
+	<key>VolumeUUID</key>
+	<string>66666666-7777-8888-9999-000000000000</string>
+	<key>WritableVolume</key>
+	<true/>
+</dict>
+</plist>

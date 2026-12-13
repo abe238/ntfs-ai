@@ -1,0 +1,498 @@
+//! `ntfsw drives`, `ntfsw open <device>` and `ntfsw autostart`: find NTFS partitions and
+//! open one in Finder in one step. The parsing and text builders live in drives_parse.rs
+//! (no system access, unit-tested); this file runs the system tools.
+//!
+//! The root-side work of `open` is a hidden mode of this same binary (`open --root-helper`),
+//! so the serial number, the protected-volume list and the unmount are all handled by Rust
+//! code running as root, and the one password dialog runs a single fixed command line.
+
+#[path = "drives_parse.rs"]
+mod parse;
+
+use crate::{human, json_str, BoxResult};
+use parse::*;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+const DISKUTIL: &str = "/usr/sbin/diskutil";
+
+/// Called from main's `run` before the volume-based commands; `None` means not ours.
+pub fn dispatch(args: &[String], write: bool) -> Option<BoxResult<()>> {
+    match args[0].as_str() {
+        "drives" => Some(if args.len() == 1 { drives() } else { Err("drives takes no arguments; see --help".into()) }),
+        "open" => Some(open(&args[1..], write)),
+        "autostart" => Some(autostart(&args[1..])),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// drives
+
+enum Serial {
+    Known(String),
+    NeedsSudo,
+    Unavailable,
+}
+
+struct Entry {
+    device: String,
+    label: String,
+    size_bytes: Option<u64>,
+    size_text: String,
+    fs: &'static str, // "ntfs" or "unverified"
+    mounted_at: Option<String>,
+    read_only: Option<bool>,
+    uuid: Option<String>,
+    serial: Serial,
+    protected: bool,
+}
+
+fn capture(prog: &str, args: &[&str]) -> BoxResult<String> {
+    let out = Command::new(prog).args(args).stdin(Stdio::null()).output().map_err(|e| format!("{prog}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("{prog} {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()).into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn diskutil_plist(args: &[&str]) -> BoxResult<Pv> {
+    Ok(parse_plist(&capture(DISKUTIL, args)?)?)
+}
+
+fn serial_of(dev: &str) -> Serial {
+    match crate::boot_serial(dev) {
+        Ok(s) => Serial::Known(s),
+        Err(e) => match e.downcast_ref::<std::io::Error>() {
+            Some(io) if io.kind() == std::io::ErrorKind::PermissionDenied => Serial::NeedsSudo,
+            _ => Serial::Unavailable,
+        },
+    }
+}
+
+fn is_protected(dev: &str, label: &str, serial: &Serial) -> bool {
+    let serial = match serial {
+        Serial::Known(s) => s.clone(),
+        _ => String::new(),
+    };
+    crate::check_not_protected(dev, &crate::Identity { label: label.to_string(), serial }).is_err()
+}
+
+fn list_mac() -> BoxResult<Vec<Entry>> {
+    let list = diskutil_plist(&["list", "-plist"])?;
+    let mut out = Vec::new();
+    for part in parse_disk_list(&list) {
+        let info = diskutil_plist(&["info", "-plist", &part.device]).map(|r| parse_disk_info(&r)).unwrap_or_default();
+        let Some(verdict) = classify(&part, &info) else { continue };
+        let label = info.volume_name.clone().or(part.label.clone()).unwrap_or_default();
+        let serial = serial_of(&part.device);
+        let size = info.size.or(Some(part.size).filter(|s| *s > 0));
+        out.push(Entry {
+            protected: is_protected(&part.device, &label, &serial),
+            device: part.device,
+            size_bytes: size,
+            size_text: size.map(human).unwrap_or_default(),
+            fs: if verdict == FsVerdict::Ntfs { "ntfs" } else { "unverified" },
+            mounted_at: info.mount_point.or(part.mount_point),
+            read_only: info.writable.map(|w| !w),
+            uuid: info.uuid,
+            label,
+            serial,
+        });
+    }
+    Ok(out)
+}
+
+fn list_linux() -> BoxResult<Vec<Entry>> {
+    let json = capture("lsblk", &["-J", "-p", "-o", "NAME,FSTYPE,LABEL,SIZE,MOUNTPOINT"])?;
+    let mut out = Vec::new();
+    for p in parse_lsblk(&json)? {
+        let label = p.label.clone().unwrap_or_default();
+        let serial = serial_of(&p.device);
+        out.push(Entry {
+            protected: is_protected(&p.device, &label, &serial),
+            device: p.device,
+            size_bytes: None,
+            size_text: p.size,
+            fs: "ntfs",
+            mounted_at: p.mount_point,
+            read_only: None,
+            uuid: None,
+            label,
+            serial,
+        });
+    }
+    Ok(out)
+}
+
+fn list_drives() -> BoxResult<Vec<Entry>> {
+    if cfg!(target_os = "macos") { list_mac() } else { list_linux() }
+}
+
+fn opt_json(v: &Option<String>) -> String {
+    v.as_deref().map_or("null".into(), json_str)
+}
+
+fn drives() -> BoxResult<()> {
+    let entries = list_drives()?;
+    if entries.is_empty() {
+        out!("no NTFS partitions found");
+    }
+    for e in &entries {
+        let (serial_txt, serial_json) = match &e.serial {
+            Serial::Known(s) => (s.clone(), json_str(s)),
+            Serial::NeedsSudo => ("needs sudo".to_string(), "null".to_string()),
+            Serial::Unavailable => ("unreadable".to_string(), "null".to_string()),
+        };
+        let mounted = match (&e.mounted_at, e.read_only) {
+            (Some(mp), Some(true)) => format!("mounted read-only at {mp}"),
+            (Some(mp), Some(false)) => format!("mounted read-write at {mp}"),
+            (Some(mp), None) => format!("mounted at {mp}"),
+            (None, _) => "not mounted".to_string(),
+        };
+        let fs_note = if e.fs == "unverified" { " (type unverified: not mounted; NTFS or exFAT)" } else { "" };
+        out!("{}  \"{}\"  {}{}", e.device, e.label, e.size_text, fs_note);
+        out!("    {mounted}");
+        out!("    serial: {serial_txt}");
+        out!("    protected: {}", if e.protected { "yes (ntfsw will not open or write it)" } else { "no" });
+        crate::emit_entry(format!(
+            "{{\"device\":{},\"label\":{},\"size_bytes\":{},\"size\":{},\"fs\":{},\"mounted_at\":{},\"read_only\":{},\"uuid\":{},\"serial\":{serial_json},\"serial_status\":{},\"protected\":{}}}",
+            json_str(&e.device),
+            json_str(&e.label),
+            e.size_bytes.map_or("null".into(), |b| b.to_string()),
+            json_str(&e.size_text),
+            json_str(e.fs),
+            opt_json(&e.mounted_at),
+            e.read_only.map_or("null".to_string(), |b| b.to_string()),
+            opt_json(&e.uuid),
+            json_str(match e.serial {
+                Serial::Known(_) => "known",
+                Serial::NeedsSudo => "needs_sudo",
+                Serial::Unavailable => "unavailable",
+            }),
+            e.protected
+        ));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// open
+
+struct User {
+    name: String,
+    uid: u32,
+    gid: u32,
+    home: String,
+}
+
+fn user_from_uid(uid: u32) -> BoxResult<User> {
+    let pw = unsafe { libc::getpwuid(uid) };
+    if pw.is_null() {
+        return Err(format!("no user with uid {uid}").into());
+    }
+    unsafe {
+        Ok(User {
+            name: std::ffi::CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned(),
+            uid,
+            gid: (*pw).pw_gid,
+            home: std::ffi::CStr::from_ptr((*pw).pw_dir).to_string_lossy().into_owned(),
+        })
+    }
+}
+
+fn open(args: &[String], write: bool) -> BoxResult<()> {
+    if !cfg!(target_os = "macos") {
+        return Err("open is for macOS; on Linux the kernel mounts NTFS itself (use `ntfsw mount`)".into());
+    }
+    if args.first().map(String::as_str) == Some("--root-helper") {
+        return root_helper(&args[1..], write);
+    }
+    let [dev_arg] = args else { return Err("usage: ntfsw open <device> [--write], for example ntfsw open /dev/disk4s1".into()) };
+    if dev_arg.starts_with("--") {
+        return Err(format!("unknown option {dev_arg}; see --help").into());
+    }
+    if unsafe { libc::geteuid() } == 0 {
+        return Err("run `ntfsw open` as your normal user, not with sudo: it shows the password dialog itself".into());
+    }
+    let dev = normalize_partition(dev_arg);
+    if !valid_partition(&dev) {
+        return Err(format!("{dev_arg} is not a partition like /dev/disk4s1 (see `ntfsw drives`)").into());
+    }
+    let info = diskutil_plist(&["info", "-plist", &dev]).map(|r| parse_disk_info(&r)).map_err(|_| format!("{dev}: diskutil does not know this device (see `ntfsw drives`)"))?;
+    if let Some(fs) = info.fs_type.as_deref().filter(|f| *f != "ntfs") {
+        return Err(format!("{dev} is {fs}, not NTFS").into());
+    }
+    let label = info.volume_name.clone().unwrap_or_default();
+    // Refuse before any prompt. The serial is root-only, so serial entries are checked again
+    // by the root step.
+    crate::check_not_protected(&dev, &crate::Identity { label: label.clone(), serial: String::new() })?;
+
+    let user = user_from_uid(unsafe { libc::getuid() })?;
+    let exe = std::env::current_exe()?.canonicalize()?.to_string_lossy().into_owned();
+    let shell = helper_command(&HelperArgs { exe: &exe, dev: &dev, user: &user.name, uid: user.uid, gid: user.gid, home: &user.home, write })?;
+    let what = if label.is_empty() { dev.clone() } else { label.clone() };
+    let prompt = format!("ntfsw needs your password to open the Windows drive \"{what}\" in Finder.");
+    out!("{dev}: asking for your password (macOS dialog)...");
+    let res = Command::new("/usr/bin/osascript").arg("-e").arg(admin_osascript(&shell, &prompt)).stdin(Stdio::null()).output()?;
+    let stdout = String::from_utf8_lossy(&res.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&res.stderr).into_owned();
+    if !res.status.success() {
+        if stderr.contains("-128") || stderr.contains("User canceled") {
+            return Err("Cancelled; the drive was not opened".into());
+        }
+        return Err(format!("could not open {dev}: {}", stderr.trim()).into());
+    }
+    let Some(mp) = parse_helper_output(&format!("{stdout}\n{stderr}")) else {
+        return Err(format!("the mount step finished without reporting a mount point: {}", stdout.trim()).into());
+    };
+    let shown = Command::new("/usr/bin/open").arg(&mp).status();
+    out!("{what} is mounted {} at {mp}; eject it in Finder when done", if write { "read-write (preview)" } else { "read-only" });
+    if !shown.is_ok_and(|s| s.success()) {
+        return Err(format!("mounted at {mp} but `open` could not show it in Finder").into());
+    }
+    Ok(())
+}
+
+fn flag_value(args: &[String], flag: &str) -> BoxResult<String> {
+    let i = args.iter().position(|a| a == flag).ok_or_else(|| format!("missing {flag}"))?;
+    args.get(i + 1).cloned().ok_or_else(|| format!("{flag} needs a value").into())
+}
+
+fn mount_table() -> String {
+    capture("/sbin/mount", &[]).unwrap_or_default()
+}
+
+/// Runs as root, started by the password dialog. Hidden: the arguments are our own.
+fn root_helper(args: &[String], write: bool) -> BoxResult<()> {
+    use std::os::unix::process::CommandExt;
+    if unsafe { libc::geteuid() } != 0 {
+        return Err("--root-helper must run as root".into());
+    }
+    let dev = args.first().cloned().ok_or("missing device")?;
+    if !valid_partition(&dev) {
+        return Err(format!("{dev} is not a /dev/diskNsM partition").into());
+    }
+    let user = flag_value(args, "--user")?;
+    if !valid_user(&user) {
+        return Err("bad --user".into());
+    }
+    let uid: u32 = flag_value(args, "--uid")?.parse().map_err(|_| "bad --uid")?;
+    let gid: u32 = flag_value(args, "--gid")?.parse().map_err(|_| "bad --gid")?;
+    let home = flag_value(args, "--home")?;
+    // The same variables sudo sets: they point the protected list and file ownership at the user.
+    std::env::set_var("SUDO_USER", &user);
+    std::env::set_var("SUDO_UID", uid.to_string());
+    std::env::set_var("SUDO_GID", gid.to_string());
+
+    let id = crate::identity(&dev)?;
+    crate::check_not_protected(&dev, &id)?;
+    let mp = format!("/Volumes/{}", volume_dir_name(&id.label));
+    if mount_table_has(&mount_table(), &mp) && crate::mounted_at(&dev)?.as_deref() != Some(mp.as_str()) {
+        return Err(format!("{mp} is already in use; eject it first").into());
+    }
+
+    // Take macOS's own read-only mount away, then serve the volume ourselves.
+    if let Some(old) = crate::mounted_at(&dev)? {
+        capture(DISKUTIL, &["unmount", &dev]).map_err(|e| format!("could not unmount {old}: {e}"))?;
+    }
+    let restore = |why: String| -> Box<dyn std::error::Error> {
+        let back = Command::new(DISKUTIL).args(["mount", &dev]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        let note = if back.is_ok_and(|s| s.success()) { " (macOS's own mount was put back)" } else { " (could not put macOS's own mount back: run `diskutil mount`)" };
+        format!("{why}{note}").into()
+    };
+
+    let log_path = PathBuf::from(&home).join("Library/Logs").join(format!("ntfsw-{}.log", id.serial));
+    let opened = std::fs::create_dir_all(log_path.parent().unwrap())
+        .and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(&log_path));
+    let log = match opened {
+        Ok(f) => f,
+        Err(e) => return Err(restore(format!("{}: {e}", log_path.display()))),
+    };
+    if let Ok(c) = std::ffi::CString::new(log_path.as_os_str().as_encoded_bytes()) {
+        unsafe { libc::chown(c.as_ptr(), uid, gid) };
+    }
+
+    let exe = std::env::current_exe()?;
+    let mut cmd = Command::new(exe);
+    if write {
+        cmd.args(["--allow-device", "--expect-serial", &id.serial, "--write"]);
+    }
+    cmd.args(["mount", &dev, &mp]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    // Its own session, so it keeps running after this helper and the dialog's shell exit.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return Err(restore(format!("could not start the mount: {e}"))),
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        if mount_table_has(&mount_table(), &mp) {
+            out!("MOUNTED {mp}");
+            return Ok(());
+        }
+        if let Ok(Some(st)) = child.try_wait() {
+            return Err(restore(format!("the mount exited ({st}); see {}", log_path.display())));
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(restore(format!("{mp} did not appear within 30 seconds; see {}", log_path.display())));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// autostart
+
+fn home() -> BoxResult<PathBuf> {
+    Ok(PathBuf::from(std::env::var("HOME").map_err(|_| "HOME is not set")?))
+}
+
+/// Tests point this at a temp dir; it also makes install/uninstall skip launchctl.
+const AGENTS_ENV: &str = "NTFSW_LAUNCHAGENTS_DIR";
+const STATE_ENV: &str = "NTFSW_STATE_DIR";
+
+fn agents_override() -> Option<PathBuf> {
+    std::env::var_os(AGENTS_ENV).map(PathBuf::from)
+}
+
+fn agent_path() -> BoxResult<PathBuf> {
+    let dir = match agents_override() {
+        Some(d) => d,
+        None => home()?.join("Library/LaunchAgents"),
+    };
+    Ok(dir.join(format!("{AUTOSTART_LABEL}.plist")))
+}
+
+fn launchctl(args: &[&str]) -> bool {
+    Command::new("/bin/launchctl").args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+fn gui_domain() -> String {
+    format!("gui/{}", unsafe { libc::getuid() })
+}
+
+fn autostart(args: &[String]) -> BoxResult<()> {
+    if !cfg!(target_os = "macos") {
+        return Err("autostart is for macOS".into());
+    }
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["install"] => autostart_install(),
+        ["uninstall"] => autostart_uninstall(),
+        ["status"] => autostart_status(),
+        ["run"] => autostart_run(),
+        _ => Err("usage: ntfsw autostart install|uninstall|status".into()),
+    }
+}
+
+fn autostart_install() -> BoxResult<()> {
+    let path = agent_path()?;
+    let exe = std::env::current_exe()?.canonicalize()?.to_string_lossy().into_owned();
+    let log = home()?.join("Library/Logs/ntfsw-autostart.log");
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    std::fs::write(&path, launch_agent_plist(&exe, &log.to_string_lossy()))?;
+    if agents_override().is_some() {
+        out!("wrote {} (launchctl skipped: {AGENTS_ENV} is set)", path.display());
+        return Ok(());
+    }
+    let domain = gui_domain();
+    let target = format!("{domain}/{AUTOSTART_LABEL}");
+    launchctl(&["bootout", &target]); // a stale copy, if any
+    if !launchctl(&["bootstrap", &domain, &path.to_string_lossy()]) {
+        return Err(format!("wrote {} but launchctl could not load it; log out and in, or run: launchctl bootstrap {domain} {}", path.display(), path.display()).into());
+    }
+    out!("installed {}: when an NTFS drive appears, a notification offers `ntfsw open <device>`", path.display());
+    out!("it never mounts or asks for a password by itself, and nothing stays running");
+    Ok(())
+}
+
+fn autostart_uninstall() -> BoxResult<()> {
+    let path = agent_path()?;
+    if agents_override().is_none() {
+        launchctl(&["bootout", &format!("{}/{AUTOSTART_LABEL}", gui_domain())]);
+    }
+    match std::fs::remove_file(&path) {
+        Ok(()) => out!("removed {}", path.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => out!("not installed ({} does not exist)", path.display()),
+        Err(e) => return Err(format!("{}: {e}", path.display()).into()),
+    }
+    Ok(())
+}
+
+fn autostart_status() -> BoxResult<()> {
+    let path = agent_path()?;
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        out!("autostart: not installed ({} does not exist)", path.display());
+        return Ok(());
+    };
+    let exe = parse_plist(&text)
+        .ok()
+        .and_then(|p| match p.array("ProgramArguments").first() {
+            Some(Pv::Str(s)) => Some(s.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "unknown".into());
+    out!("autostart: installed at {}", path.display());
+    out!("runs: {exe} autostart run");
+    if !std::path::Path::new(&exe).exists() {
+        out!("warning: {exe} no longer exists; run `ntfsw autostart install` again from the current binary");
+    }
+    if agents_override().is_some() {
+        out!("loaded: not checked ({AGENTS_ENV} is set)");
+    } else {
+        let loaded = launchctl(&["print", &format!("{}/{AUTOSTART_LABEL}", gui_domain())]);
+        out!("loaded: {}", if loaded { "yes" } else { "no (log out and in, or run `ntfsw autostart install`)" });
+    }
+    Ok(())
+}
+
+fn state_file() -> BoxResult<PathBuf> {
+    let dir = match std::env::var_os(STATE_ENV) {
+        Some(d) => PathBuf::from(d),
+        None => home()?.join("Library/Caches/ntfsw"),
+    };
+    Ok(dir.join("autostart-notified"))
+}
+
+fn boot_time() -> u64 {
+    capture("/usr/sbin/sysctl", &["-n", "kern.boottime"]).ok().and_then(|s| parse_boottime(&s)).unwrap_or(0)
+}
+
+/// Started by launchd on every mount. Posts a notification for each NTFS partition macOS has
+/// mounted read-only that it has not announced since boot, then exits. It mounts nothing,
+/// asks for no password, and skips protected volumes.
+fn autostart_run() -> BoxResult<()> {
+    let boot = boot_time();
+    let path = state_file()?;
+    let mut seen = parse_notified(&std::fs::read_to_string(&path).unwrap_or_default(), boot);
+    let mut changed = false;
+    for e in list_mac()? {
+        if e.fs != "ntfs" || e.mounted_at.is_none() || e.read_only != Some(true) || e.protected {
+            continue;
+        }
+        let key = e.uuid.clone().unwrap_or_else(|| format!("{} {}", e.device, e.label));
+        if seen.contains(&key) {
+            continue;
+        }
+        let name = if e.label.is_empty() { e.device.clone() } else { e.label.clone() };
+        let msg = format!("{name}: Open with ntfsw: run `ntfsw open {}`", e.device);
+        let _ = Command::new("/usr/bin/osascript").arg("-e").arg(notification_script("ntfsw", &msg)).stdin(Stdio::null()).status();
+        out!("notified: {msg}");
+        seen.push(key);
+        changed = true;
+    }
+    if changed {
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, format_notified(boot, &seen))?;
+        std::fs::rename(&tmp, &path)?;
+    }
+    Ok(())
+}
