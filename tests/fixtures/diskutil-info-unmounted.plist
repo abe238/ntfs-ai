@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Content</key>
+	<string>Windows_NTFS</string>
+	<key>DeviceIdentifier</key>
+	<string>disk6s1</string>
+	<key>DeviceNode</key>
+	<string>/dev/disk6s1</string>
+	<key>Size</key>
+	<integer>500107862016</integer>
+	<key>VolumeName</key>
+	<string></string>
+	<key>Writable</key>
+	<false/>
+</dict>
+</plist>

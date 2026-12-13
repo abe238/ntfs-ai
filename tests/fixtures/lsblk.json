@@ -1,0 +1,16 @@
+{
+   "blockdevices": [
+      {"name": "/dev/sda", "fstype": null, "label": null, "size": "931.5G", "mountpoint": null,
+         "children": [
+            {"name": "/dev/sda1", "fstype": "ntfs", "label": "Data \"Old\"", "size": "500G", "mountpoint": "/mnt/data"},
+            {"name": "/dev/sda2", "fstype": "ext4", "label": null, "size": "431.5G", "mountpoint": "/"}
+         ]
+      },
+      {"name": "/dev/sdb", "fstype": null, "label": null, "size": "1.8T", "mountpoint": null,
+         "children": [
+            {"name": "/dev/sdb1", "fstype": "ntfs", "label": null, "size": "1.8T", "mountpoint": null}
+         ]
+      },
+      {"name": "/dev/sdc1", "fstype": "vfat", "label": "BOOT", "size": "512M", "mountpoint": "/boot/efi"}
+   ]
+}

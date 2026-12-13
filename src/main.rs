@@ -5,6 +5,7 @@ macro_rules! out {
     ($($t:tt)*) => { $crate::emit(format!($($t)*)) };
 }
 
+mod drives;
 mod mount;
 mod rust_engine;
 
@@ -32,6 +33,16 @@ write commands:
   mkdir <volume> <ntfs-path>           make one directory
   rm    <volume> <ntfs-path>           remove a file or an empty directory
   mv    <volume> <old> <new>           rename or move (refuses to overwrite)
+
+find and open a drive (macOS):
+  drives                               list attached NTFS partitions: device, label, size, how
+                                       macOS mounted them, protected or not, serial (needs sudo)
+  open <device> [--write]              one step to Finder: asks for your password in the macOS
+                                       dialog, takes macOS's read-only mount away, mounts the
+                                       volume with ntfsw (read-only unless --write), shows it
+  autostart install|uninstall|status   a per-user LaunchAgent that posts a notification when an
+                                       NTFS drive is plugged in, offering `ntfsw open <device>`.
+                                       It mounts nothing and asks for nothing by itself
 
 mount:
   mount <volume> [mountpoint]          show the volume in Finder (default /Volumes/<label> under
@@ -103,7 +114,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if args.len() < 2 || args[0] == "-h" || args[0] == "--help" {
+    let one_word = args.first().is_some_and(|a| a == "drives");
+    if args.is_empty() || (args.len() < 2 && !one_word) || args[0] == "-h" || args[0] == "--help" {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
@@ -116,7 +128,7 @@ fn main() -> ExitCode {
         let messages = MESSAGES.with(|m| list(&m.borrow(), true));
         let entries = ENTRIES.with(|e| list(&e.borrow(), false));
         let mut doc = format!("{{\"ok\":{},\"command\":{},\"messages\":{messages}", result.is_ok(), json_str(&args[0]));
-        if args[0] == "ls" && result.is_ok() {
+        if matches!(args[0].as_str(), "ls" | "drives") && result.is_ok() {
             doc.push_str(&format!(",\"entries\":{entries}"));
         }
         if let Err(e) = &result {
@@ -208,6 +220,9 @@ fn own_volume(dev: &str, cmd: &str) -> BoxResult<File> {
 }
 
 fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mount: bool, expect_serial: Option<&str>, undo: Option<&str>) -> BoxResult<()> {
+    if let Some(done) = drives::dispatch(args, write_mount) {
+        return done;
+    }
     let cmd = args[0].as_str();
     let dev = args[1].as_str();
     let rest = &args[2..];

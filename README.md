@@ -85,6 +85,12 @@ eject, and nothing needs installing: macOS's own network-drive support does the 
 no kernel extension, driver or Apple-signed component. Finder's hidden `._*` and `.DS_Store` files are
 kept off the Windows drive. On Linux, `mount` uses the kernel's own NTFS driver.
 
+Plug-and-go on a Mac: `ntfsw drives` lists attached NTFS partitions, and `ntfsw open /dev/disk4s1`
+asks for your password in the standard macOS dialog, takes macOS's read-only mount away, mounts the
+volume with `ntfsw` (read-only unless `--write`) and shows it in Finder. `ntfsw autostart install` adds a
+per-user LaunchAgent that only posts a notification when an NTFS drive appears, offering that command;
+it mounts nothing and keeps nothing running. Protected volumes are never opened.
+
 Read-write in Finder is a preview until it passes repeated power-cut tests, each followed by a clean
 Windows `chkdsk` and every file's checksum intact. Until then it stays opt-in (`--write`, plus
 `--allow-device --expect-serial <serial>` for a real drive, as for any write), and the verified `put`,

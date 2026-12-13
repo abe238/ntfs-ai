@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Content</key>
+	<string>Windows_NTFS</string>
+	<key>DeviceIdentifier</key>
+	<string>disk4s1</string>
+	<key>DeviceNode</key>
+	<string>/dev/disk4s1</string>
+	<key>FilesystemName</key>
+	<string>NTFS</string>
+	<key>FilesystemType</key>
+	<string>ntfs</string>
+	<key>Internal</key>
+	<false/>
+	<key>MountPoint</key>
+	<string>/Volumes/Test &amp; Backup</string>
+	<key>Size</key>
+	<integer>2000396746752</integer>
+	<key>VolumeName</key>
+	<string>Test &amp; Backup</string>
+	<key>VolumeUUID</key>
+	<string>11111111-2222-3333-4444-555555555555</string>
+	<key>Writable</key>
+	<false/>
+	<key>WritableVolume</key>
+	<false/>
+</dict>
+</plist>
