@@ -141,6 +141,111 @@ fn check_space(fs: &Filesystem, len: u64, target: &str) -> BoxResult<()> {
     Ok(())
 }
 
+/// `put` copies and verifies this much at a time, so memory use does not grow
+/// with the file.
+const PUT_CHUNK: usize = 8 << 20;
+
+/// Fill `buf` from `r` unless the end comes first; returns the bytes read.
+fn read_full(r: &mut impl Read, buf: &mut [u8]) -> BoxResult<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..])? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    Ok(n)
+}
+
+/// Write `len` bytes of `src` into the new, empty file `target`. The first
+/// chunk goes through the engine's whole-file write, which keeps a small file
+/// inside its MFT record and places a fragmented one. A larger file then gets
+/// the rest of its space before any more data is written: one run if a free
+/// run is big enough, else the largest pieces free space offers (the request
+/// halves on a refusal, down to one cluster, and doubles again after each
+/// success), so it lands in few fragments. The data is then written into that
+/// space a chunk at a time.
+fn put_streamed(fs: &Filesystem, dev: &str, mut src: &File, len: u64, target: &str) -> BoxResult<()> {
+    let vol = std::path::Path::new(dev);
+    let cluster = u64::from(fs.volume_info()?.cluster_size).max(1);
+    let mut buf = vec![0u8; PUT_CHUNK];
+    let first = (len as usize).min(PUT_CHUNK);
+    let n = read_full(&mut src, &mut buf[..first])?;
+    fs.write_file_contents(target, &buf[..n])?;
+    let mut off = n as u64;
+    if off < len.min(PUT_CHUNK as u64) {
+        return Ok(()); // the source shrank; the size check after the copy reports it
+    }
+    let (mut size, mut step) = (off, len - off);
+    while size < len {
+        let to = len.min(size + step);
+        match fs_ntfs::write::grow_nonresident(vol, target, to) {
+            Ok(_) => {
+                size = to;
+                step = step.saturating_mul(2);
+            }
+            Err(e) if e.kind() == fs_ntfs::error::Kind::NoSpace && step > cluster => step = (step / 2).max(cluster),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    while off < len {
+        let n = read_full(&mut src, &mut buf)?;
+        if n == 0 {
+            break; // the source shrank; the size check after the copy reports it
+        }
+        let n = n.min((len - off) as usize);
+        fs_ntfs::write::write_at(vol, target, off, &buf[..n])?;
+        off += n as u64;
+    }
+    Ok(())
+}
+
+/// Copy `local` into `part` (an empty file already on the volume), keep the
+/// source's modification time, and read the copy back against the source.
+/// On failure, says whether the partial copy is worth keeping: only a copy
+/// that was fully written but reads back different is kept, to look at.
+fn put_copy(fs: &Filesystem, dev: &str, local: &str, len: u64, part: &str) -> Result<(), (bool, Box<dyn std::error::Error>)> {
+    let lose = |e: Box<dyn std::error::Error>| (false, e);
+    let src = File::open(local).map_err(|e| lose(format!("{local}: {e}").into()))?;
+    put_streamed(fs, dev, &src, len, part).map_err(lose)?;
+    // keep the source's modification time
+    let mtime = std::fs::metadata(local).and_then(|m| m.modified()).map_err(|e| lose(e.into()))?;
+    if let Ok(d) = mtime.duration_since(std::time::UNIX_EPOCH) {
+        let nt = (d.as_secs() + 11_644_473_600) * 10_000_000 + u64::from(d.subsec_nanos() / 100);
+        let times = fs_ntfs::write::FileTimes { modification: Some(nt), ..Default::default() };
+        fs_ntfs::write::set_times(std::path::Path::new(dev), part, times).map_err(|e| lose(e.into()))?;
+    }
+    // read back and compare, a chunk at a time against the source
+    let mut src = File::open(local).map_err(|e| lose(format!("{local}: {e}").into()))?;
+    let (mut want, mut got) = (vec![0u8; PUT_CHUNK], vec![0u8; PUT_CHUNK]);
+    let mut off = 0u64;
+    loop {
+        let n = read_full(&mut src, &mut want).map_err(lose)?;
+        let mut m = 0;
+        while m < n {
+            let k = fs.read_file(part, off + m as u64, &mut got[m..n]).map_err(|e| lose(e.into()))?;
+            if k == 0 {
+                break;
+            }
+            m += k;
+        }
+        if off + (n as u64) > len || fs.stat(part).map_err(|e| lose(e.into()))?.size != len {
+            return Err(lose(format!("{local} changed size while it was copied; nothing kept").into()));
+        }
+        if m != n || got[..n] != want[..n] {
+            return Err((true, format!("VERIFY FAILED: the copy on the volume ({part}) differs from {local}; kept for inspection").into()));
+        }
+        off += n as u64;
+        if n < PUT_CHUNK {
+            break;
+        }
+    }
+    if off != len {
+        return Err(lose(format!("{local} changed size while it was copied; nothing kept").into()));
+    }
+    Ok(())
+}
+
 pub fn run(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()> {
     if matches!(cmd, "put" | "mkdir" | "rm" | "mv") {
         probe_device_flush(dev)?;
@@ -203,38 +308,36 @@ fn run_inner(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()>
             if !src.metadata()?.is_file() {
                 return Err(format!("{local}: not a regular file").into());
             }
-            check_space(&fs, src.metadata()?.len(), target)?;
-            // Known limit: the whole file is held in memory, as the engine's
-            // write call takes one buffer. A streamed write would lift it.
-            let mut data = Vec::new();
-            (&src).read_to_end(&mut data)?;
+            let len = src.metadata()?.len();
+            drop(src);
+            check_space(&fs, len, target)?;
+            // The copy is made under a temporary name and gets its real name
+            // only once it reads back identical, so a copy cut off part way
+            // (Ctrl-C, a pulled cable) is plainly marked as partial. The file
+            // is created under its real name first, so a name the volume
+            // cannot hold is refused before anything is copied.
             let (parent, base) = split(target)?;
+            let part_base = format!(".ntfsw-partial-{}", std::process::id());
+            let part = if parent == "/" { format!("/{part_base}") } else { format!("{parent}/{part_base}") };
+            if exists(&fs, &part) {
+                return Err(format!("{part} already exists; remove it first").into());
+            }
             fs.create_file(parent, base)?;
-            if let Err(e) = fs.write_file_contents(target, &data) {
-                let _ = fs.unlink(target); // do not leave a partial file
+            if let Err(e) = fs.rename(target, &part_base) {
+                let _ = fs.unlink(target);
                 return Err(e.into());
             }
-            // keep the source's modification time
-            let mtime = std::fs::metadata(local)?.modified()?;
-            if let Ok(d) = mtime.duration_since(std::time::UNIX_EPOCH) {
-                let nt = (d.as_secs() + 11_644_473_600) * 10_000_000 + u64::from(d.subsec_nanos() / 100);
-                let times = fs_ntfs::write::FileTimes { modification: Some(nt), ..Default::default() };
-                fs_ntfs::write::set_times(std::path::Path::new(dev), target, times)?;
-            }
-            // read back and compare
-            let mut back = vec![0u8; data.len()];
-            let mut off = 0usize;
-            while off < data.len() {
-                let n = fs.read_file(target, off as u64, &mut back[off..])?;
-                if n == 0 {
-                    break;
+            if let Err((keep, e)) = put_copy(&fs, dev, local, len, &part) {
+                if !keep {
+                    let _ = fs.unlink(&part); // do not leave a partial file
                 }
-                off += n;
+                return Err(format!("{target}: {e}").into());
             }
-            if off != data.len() || back != data {
-                return Err(format!("{target}: VERIFY FAILED, the copy on the volume differs from {local}").into());
+            if let Err(e) = fs.rename(&part, base) {
+                let _ = fs.unlink(&part);
+                return Err(format!("{target}: copied and verified, but naming it failed ({e}); nothing kept").into());
             }
-            println!("copied and verified {} bytes to {target}", data.len());
+            println!("copied and verified {len} bytes to {target}");
         }
         "mkdir" => {
             if exists(&fs, &rest[0]) {

@@ -45,6 +45,14 @@ label:<volume label>, serial:<NTFS serial>, or a volume UUID as `diskutil info` 
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(args.first().map(String::as_str), Some("--version" | "-V")) {
+        println!("ntfsw {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     let dry_run = take_flag(&mut args, "--dry-run");
     let allow_device = take_flag(&mut args, "--allow-device");
     let long = take_flag(&mut args, "-l");

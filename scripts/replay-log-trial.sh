@@ -50,6 +50,7 @@ exec > >(tee -a "$log") 2>&1
 echo "== ntfsw journal replay $stamp"
 echo "target: $target"
 step() { echo; echo "== $*"; }
+. "$(dirname "$0")/disk-room.sh"
 
 dev="$target"
 dev_flags=()
@@ -99,14 +100,20 @@ used=$(( size - free ))
 backup="none"
 if [ "$is_device" = 0 ]; then
     backup="$out_dir/image-$stamp.img"
+    # a copy can fill the image's holes, so count its full length
+    disk_room "$out_dir" "$(wc -c < "$dev" | tr -d ' ')" "copying the image" || { echo "stopping; nothing written"; exit 1; }
     cp "$dev" "$backup"
 elif [ "$used" -lt $(( 4 * 1024 * 1024 * 1024 )) ]; then
-    echo "$(( used / 1048576 )) MB in use: trying a full ntfsclone image of every used cluster"
-    if "$tools/ntfsclone" --force --save-image --output "$out_dir/full-$stamp.ntfsclone" "$dev"; then
-        backup="$out_dir/full-$stamp.ntfsclone"
+    if disk_room "$out_dir" "$used" "a full backup image"; then
+        echo "$(( used / 1048576 )) MB in use: trying a full ntfsclone image of every used cluster"
+        if "$tools/ntfsclone" --force --save-image --output "$out_dir/full-$stamp.ntfsclone" "$dev"; then
+            backup="$out_dir/full-$stamp.ntfsclone"
+        else
+            rm -f "$out_dir/full-$stamp.ntfsclone"
+            echo "ntfsclone could not read the volume mid-journal; going on with the undo file alone"
+        fi
     else
-        rm -f "$out_dir/full-$stamp.ntfsclone"
-        echo "ntfsclone could not read the volume mid-journal; going on with the undo file alone"
+        echo "skipping the full backup; going on with the undo file alone"
     fi
 fi
 echo "extra backup: $backup"

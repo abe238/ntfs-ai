@@ -56,6 +56,7 @@ echo "== ntfsw real-drive trial $stamp"
 echo "target: $target"
 
 step() { echo; echo "== $*"; }
+. "$(dirname "$0")/disk-room.sh"
 fsck() {
     local out
     out=$("$tools/ntfsfix" -n "$1" 2>&1) || { echo "$out"; echo "ntfsfix -n FAILED on $1"; exit 1; }
@@ -116,7 +117,7 @@ new_files() {
 
 step "3. rehearsal on a copy of the real metadata"
 clone="$work/clone.img"
-"$tools/ntfsclone" --restore-image --overwrite "$clone" "$backup" >/dev/null
+guarded_restore "$clone" "$backup" || { echo "nothing written to the drive"; exit 1; }
 # the metadata backup does not keep $LogFile's contents: empty it on the copy
 "$prep_clone" "$clone"
 fsck "$clone"

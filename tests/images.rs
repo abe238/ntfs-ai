@@ -46,17 +46,22 @@ enum DiskTurn {
 }
 
 /// Free space the tests always leave on the disk that holds their scratch
-/// folder. A full system disk can stall macOS until its watchdog panics, so
-/// no test starts below this and the corpus restores stop if they reach it.
-const FREE_FLOOR: u64 = 100 << 30;
+/// folder: 5% of that disk, or `NTFSW_TEST_FREE_PCT` percent (0 turns the
+/// floor off). A full system disk can stall macOS until its watchdog panics,
+/// so no test starts below this and the corpus restores stop if they reach it.
+fn free_floor(p: &Path) -> u64 {
+    let pct = std::env::var("NTFSW_TEST_FREE_PCT").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(5);
+    disk_bytes(p).1 / 100 * pct.min(100)
+}
 
-/// Bytes free to an ordinary user on the file system holding `p`.
-fn free_bytes(p: &Path) -> u64 {
+/// (bytes free to an ordinary user, total bytes) on the file system holding `p`.
+fn disk_bytes(p: &Path) -> (u64, u64) {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
     assert_eq!(unsafe { libc::statvfs(c.as_ptr(), &mut st) }, 0, "statvfs {}", p.display());
-    st.f_bavail as u64 * st.f_frsize as u64
+    let f = st.f_frsize as u64;
+    (st.f_bavail as u64 * f, st.f_blocks as u64 * f)
 }
 
 impl Scratch {
@@ -70,11 +75,11 @@ impl Scratch {
         let p = std::env::temp_dir().join(format!("ntfsw-test-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
-        let free = free_bytes(&p);
+        let (free, floor) = (disk_bytes(&p).0, free_floor(&p));
         assert!(
-            free >= FREE_FLOOR,
-            "only {} GB free under {}: the tests need {} GB left free",
-            free >> 30, p.display(), FREE_FLOOR >> 30
+            free >= floor,
+            "only {} GB free under {}: the tests keep {} GB free (NTFSW_TEST_FREE_PCT, default 5%)",
+            free >> 30, p.display(), floor >> 30
         );
         Scratch(p, turn)
     }
@@ -495,6 +500,56 @@ fn full_volume_and_fragmentation() {
     check(&img, &m);
 }
 
+/// Past its first 8 MB chunk a copy grows in pieces, halving its request
+/// until the holes fit: here free space is only 256 KB holes.
+#[test]
+fn large_copy_into_small_holes() {
+    let s = Scratch::new("holes");
+    let img = make_image(&s, 48, 4096);
+    let v = img.to_str().unwrap();
+    let mut m = Model::new();
+    let src = s.path("piece.bin");
+    let mut i = 0u64;
+    loop {
+        let data = pseudo_random(256 << 10, 300 + i);
+        fs::write(&src, &data).unwrap();
+        let target = format!("/p{i:03}.bin");
+        if !ntfsw(&["put", v, src.to_str().unwrap(), &target]).ok {
+            break;
+        }
+        m.insert(target, Some(data));
+        i += 1;
+    }
+    let names: Vec<String> = m.keys().cloned().collect();
+    for (j, k) in names.iter().enumerate() {
+        if j % 2 == 0 {
+            ok(&["rm", v, k]);
+            m.remove(k);
+        }
+    }
+    put_bytes(&s, &img, &pseudo_random(12 << 20, 9), "/big-in-holes.bin", &mut m);
+    check(&img, &m);
+}
+
+/// The longest name NTFS holds still copies, and a name Windows cannot use is
+/// refused before anything is copied, leaving nothing behind.
+#[test]
+fn put_names_at_the_limits() {
+    let s = Scratch::new("names");
+    let img = make_image(&s, 64, 4096);
+    let v = img.to_str().unwrap();
+    let mut m = Model::new();
+    let long = format!("/{}", "n".repeat(255));
+    put_bytes(&s, &img, &pseudo_random(10 << 20, 21), &long, &mut m);
+    let src = s.path("src.bin");
+    fs::write(&src, pseudo_random(10 << 20, 22)).unwrap();
+    for bad in ["/report.", "/trailing ", "/NUL"] {
+        let r = ntfsw(&["put", v, src.to_str().unwrap(), bad]);
+        assert!(!r.ok, "put to {bad:?} should be refused");
+    }
+    check(&img, &m); // no partial copy, no clusters kept
+}
+
 #[test]
 fn extreme_fragmentation() {
     // Free space in single clusters: a file needing hundreds of runs. Its run
@@ -853,7 +908,7 @@ fn set_dos_name(img: &Path, path: &str, dos: &str) {
 }
 
 /// Runs `cmd` while watching the disk: if `file` takes more than `cap` bytes
-/// of real disk space, or free space falls under FREE_FLOOR, the command is
+/// of real disk space, or free space falls under the floor, the command is
 /// killed, `file` is deleted and the test fails. The command's output goes to
 /// `file` + ".log". Returns whether `cmd` succeeded.
 /// Polls every 200 ms, so a writer can overshoot by one poll's worth of
@@ -868,18 +923,51 @@ fn guarded(mut cmd: Command, file: &Path, cap: u64) -> bool {
             return status.success();
         }
         let used = fs::metadata(file).map(|m| m.blocks() * 512).unwrap_or(0);
-        let free = free_bytes(dir);
-        if used > cap || free < FREE_FLOOR {
+        let (free, floor) = (disk_bytes(dir).0, free_floor(dir));
+        if used > cap || free < floor {
             let _ = child.kill();
             let _ = child.wait();
             let _ = fs::remove_file(file);
             panic!(
                 "stopped {:?}: {} took {} MB on disk (limit {} MB), {} GB free (floor {} GB)",
-                cmd.get_program(), file.display(), used >> 20, cap >> 20, free >> 30, FREE_FLOOR >> 30
+                cmd.get_program(), file.display(), used >> 20, cap >> 20, free >> 30, floor >> 30
             );
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
+}
+
+/// `put` streams: a file many times its copy buffer is copied and verified
+/// with memory use that does not grow with the file, and reads back intact
+/// across every chunk boundary.
+#[test]
+fn put_streams_large_files() {
+    let s = Scratch::new("stream");
+    let img = make_image(&s, 512, 4096);
+    let v = img.to_str().unwrap();
+    let mut m = Model::new();
+    let data = pseudo_random((300 << 20) + 12_345, 11);
+    let src = s.path("src.bin");
+    fs::write(&src, &data).unwrap();
+    // macOS /usr/bin/time -l reports peak memory in bytes, GNU time -v in KB
+    let mac = cfg!(target_os = "macos");
+    let out = Command::new("/usr/bin/time")
+        .arg(if mac { "-l" } else { "-v" })
+        .arg(env!("CARGO_BIN_EXE_ntfsw"))
+        .args(["put", v, src.to_str().unwrap(), "/big.bin"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "put failed: {err}");
+    let peak = err
+        .lines()
+        .find(|l| l.contains("maximum resident set size") || l.contains("Maximum resident set size"))
+        .and_then(|l| l.split_whitespace().find_map(|w| w.parse::<u64>().ok()))
+        .expect("no peak memory in time's output");
+    let peak = if mac { peak } else { peak << 10 };
+    assert!(peak < 128 << 20, "put of a 300 MB file peaked at {} MB of memory", peak >> 20);
+    m.insert("/big.bin".to_string(), Some(data));
+    check(&img, &m);
 }
 
 /// The guard stops a writer that outgrows its limit and deletes what it wrote.
