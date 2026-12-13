@@ -829,7 +829,18 @@ fn replay_log_matches_windows_recovery() {
     assert!(ok(&["--dry-run", "replay-log", v]).contains("replay would make"));
     assert!(fs::read(&img).unwrap() == before, "--dry-run replay-log changed the image");
 
-    let r = ok(&["replay-log", v]);
+    // A real replay needs an undo file; undo-replay puts back every byte.
+    fails(&["replay-log", v], "needs --undo");
+    let undo = s.path("replay.undo");
+    let u = undo.to_str().unwrap();
+    let r = ok(&["replay-log", v, "--undo", u]);
+    assert!(r.contains("verified: the volume holds every planned write"), "{r}");
+    fails(&["replay-log", v, "--undo", u], "must not exist yet");
+    ok(&["undo-replay", v, u]);
+    assert!(fs::read(&img).unwrap() == before, "undo-replay did not restore the image exactly");
+    fs::remove_file(&undo).unwrap();
+
+    let r = ok(&["replay-log", v, "--undo", u]);
     assert!(r.contains("journal now: $LogFile's restart area marks the volume clean"), "{r}");
     let c = ok(&["check", v]);
     assert!(c.contains("problems found: 0") && c.contains("clusters checked"), "{c}");

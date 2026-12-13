@@ -296,20 +296,28 @@ pub fn check(dev: &str) -> BoxResult<bool> {
 /// `replay-log`: redo what the journal ($LogFile) holds, as Windows does when
 /// it mounts the volume, then leave the journal clean. The dirty flag is not
 /// touched. With `dry_run`, plan the replay and write nothing.
-pub fn replay_log(dev: &str, dry_run: bool) -> BoxResult<()> {
+///
+/// A real replay first plans every write (reading only), saves the bytes each
+/// write will replace to `undo` (`undo-replay` puts them back), then replays
+/// and checks that the volume holds exactly what the plan said.
+pub fn replay_log(dev: &str, dry_run: bool, serial: &str, undo: Option<&str>) -> BoxResult<()> {
     let path = std::path::Path::new(dev);
+    let mut io = fs_ntfs::block_io::PathIo::open_ro(path)?;
+    println!("journal now: {}", fs_ntfs::fsck::logfile_state_io(&mut io)?.describe());
+    let plan = fs_ntfs::repair_plan::plan_fsck_io(&mut io, Default::default())?;
+    let writes: Vec<&fs_ntfs::repair_plan::PlannedWrite> = plan.units.iter().flat_map(|u| &u.writes).collect();
+    let bytes: usize = writes.iter().map(|w| w.after.len()).sum();
+    println!("replay {} {} writes ({bytes} bytes) in {} flush steps", if dry_run { "would make" } else { "makes" }, writes.len(), plan.units.len());
     if dry_run {
-        let mut io = fs_ntfs::block_io::PathIo::open_ro(path)?;
-        let state = fs_ntfs::fsck::logfile_state_io(&mut io)?;
-        println!("journal now: {}", state.describe());
-        let plan = fs_ntfs::repair_plan::plan_fsck_io(&mut io, Default::default())?;
-        let writes: usize = plan.units.iter().map(|u| u.writes.len()).sum();
-        let bytes: usize = plan.units.iter().flat_map(|u| &u.writes).map(|w| w.after.len()).sum();
-        println!("replay would make {writes} writes ({bytes} bytes) in {} flush steps", plan.units.len());
         println!("journal after: {}", plan.report.logfile.describe());
         println!("dirty flag after: {} (never changed by replay-log)", if plan.report.dirty { "set" } else { "clear" });
         return Ok(());
     }
+    drop(io);
+    let undo = undo.ok_or("replay-log needs --undo <new file> to save what it overwrites; nothing written")?;
+    save_undo(undo, serial, &writes)?;
+    println!("undo saved: {undo} (restore with: ntfsw undo-replay <volume> {undo})");
+
     probe_device_flush(dev)?;
     let r = fs_ntfs::fsck::replay_logfile(path)?;
     println!(
@@ -317,6 +325,90 @@ pub fn replay_log(dev: &str, dry_run: bool) -> BoxResult<()> {
         r.records, r.applied, r.blocks_written
     );
     let mut io = fs_ntfs::block_io::PathIo::open_ro(path)?;
+    // The last planned write to each offset is what must be there now.
+    let mut last = std::collections::BTreeMap::new();
+    for w in &writes {
+        last.insert(w.offset, &w.after);
+    }
+    for (off, want) in &last {
+        let mut got = vec![0u8; want.len()];
+        fs_ntfs::block_io::BlockIo::read_exact_at(&mut io, *off, &mut got)?;
+        if &got != *want {
+            return Err(format!("after the replay, offset {off} does not hold what the plan wrote; restore with undo-replay").into());
+        }
+    }
+    println!("verified: the volume holds every planned write ({} ranges)", last.len());
     println!("journal now: {}", fs_ntfs::fsck::logfile_state_io(&mut io)?.describe());
+    Ok(())
+}
+
+const UNDO_MAGIC: &[u8] = b"NTFSW-UNDO-1\n";
+
+/// Undo file: magic, the volume serial (16 hex digits), the write count (u64
+/// LE), then each planned write in order: offset (u64 LE), length (u32 LE),
+/// the bytes it replaces, the bytes it leaves.
+fn save_undo(file: &str, serial: &str, writes: &[&fs_ntfs::repair_plan::PlannedWrite]) -> BoxResult<()> {
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(file)
+        .map_err(|e| format!("undo file {file}: {e} (it must not exist yet); nothing written"))?;
+    let mut buf = Vec::new();
+    buf.extend_from_slice(UNDO_MAGIC);
+    buf.extend_from_slice(serial.to_ascii_uppercase().as_bytes());
+    buf.extend_from_slice(&(writes.len() as u64).to_le_bytes());
+    for w in writes {
+        buf.extend_from_slice(&w.offset.to_le_bytes());
+        buf.extend_from_slice(&(w.before.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&w.before);
+        buf.extend_from_slice(&w.after);
+    }
+    f.write_all(&buf)?;
+    f.sync_all()?;
+    Ok(())
+}
+
+/// `undo-replay`: put back what a replay-log overwrote. Refused unless every
+/// range still holds what the replay left there (so nothing written since is
+/// clobbered) and the serial matches.
+pub fn undo_replay(dev: &str, serial: &str, file: &str) -> BoxResult<()> {
+    let data = std::fs::read(file)?;
+    let bad = || -> Box<dyn std::error::Error> { format!("{file} is not an ntfsw undo file").into() };
+    let mut p = data.strip_prefix(UNDO_MAGIC).ok_or_else(bad)?;
+    let mut take = |n: usize| -> BoxResult<&[u8]> {
+        if p.len() < n { return Err(bad()); }
+        let (a, b) = p.split_at(n);
+        p = b;
+        Ok(a)
+    };
+    let s = String::from_utf8_lossy(take(16)?).to_string();
+    if !s.eq_ignore_ascii_case(serial) {
+        return Err(format!("{file} was saved from volume {s}, not this one ({serial}); nothing written").into());
+    }
+    let n = u64::from_le_bytes(take(8)?.try_into()?);
+    let mut writes = Vec::new();
+    for _ in 0..n {
+        let off = u64::from_le_bytes(take(8)?.try_into()?);
+        let len = u32::from_le_bytes(take(4)?.try_into()?) as usize;
+        let before = take(len)?.to_vec();
+        let after = take(len)?.to_vec();
+        writes.push((off, before, after));
+    }
+    let path = std::path::Path::new(dev);
+    let mut io = fs_ntfs::block_io::PathIo::open_rw(path)?;
+    let mut last = std::collections::BTreeMap::new();
+    for (off, _, after) in &writes {
+        last.insert(*off, after);
+    }
+    for (off, want) in &last {
+        let mut got = vec![0u8; want.len()];
+        fs_ntfs::block_io::BlockIo::read_exact_at(&mut io, *off, &mut got)?;
+        if &got != *want {
+            return Err(format!("offset {off} changed since the replay; nothing written").into());
+        }
+    }
+    probe_device_flush(dev)?;
+    for (off, before, _) in writes.iter().rev() {
+        fs_ntfs::block_io::BlockIo::write_all_at(&mut io, *off, before)?;
+    }
+    fs_ntfs::block_io::BlockIo::sync(&mut io)?;
+    println!("restored {} writes; the volume is as it was before the replay", writes.len());
     Ok(())
 }

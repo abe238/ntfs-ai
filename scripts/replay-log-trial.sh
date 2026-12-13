@@ -15,13 +15,13 @@
 #
 # 1. Read-only: the identity and safety checks, `ntfsw check`, and a dry run
 #    of the replay that lists how much it would write. Then asks you to type YES.
-# 2. Backup (reads the volume only). A volume with under 4 GB in use gets a
-#    full ntfsclone image of every used cluster, which can restore it exactly.
-#    A fuller volume gets a metadata-only record, which is not a rollback.
-#    If ntfsclone cannot read the volume, the script stops before writing.
-#    (A rehearsal on an image file copies the file.)
-# 3. Replays the journal, then checks the volume: `ntfsw check`, ntfsfix -n,
-#    ntfsresize --info, and the file counts.
+# 2. Extra backup, reading only: a volume with under 4 GB in use gets a full
+#    ntfsclone image when ntfsclone can read it mid-journal (a rehearsal on an
+#    image file copies the file).
+# 3. Replays the journal. replay-log first saves every byte it will overwrite
+#    to an undo file (`ntfsw undo-replay` puts the volume back exactly), and
+#    afterwards verifies the volume holds what it planned. Then checks the
+#    volume: `ntfsw check`, ntfsfix -n, ntfsresize --info, and the file counts.
 # 4. Runs scripts/real-drive-trial.sh on the volume (it asks nothing more).
 #
 # Logged to ~/ntfsw-trials/replay-<time>.log.
@@ -81,32 +81,34 @@ if [ "$is_device" = 1 ]; then
     [ "$answer" = "YES" ] || { echo "stopped, nothing written"; exit 1; }
 fi
 
-step "2. backup (reads the volume only)"
+step "2. extra backup (reads the volume only; the replay saves its own undo file)"
 size=$("$ntfsw" info "$dev" | awk '/^size/{print $2}')
 free=$("$ntfsw" info "$dev" | awk '/^free/{print $2}')
 used=$(( size - free ))
+backup="none"
 if [ "$is_device" = 0 ]; then
     backup="$out_dir/image-$stamp.img"
     cp "$dev" "$backup"
 elif [ "$used" -lt $(( 4 * 1024 * 1024 * 1024 )) ]; then
-    backup="$out_dir/full-$stamp.ntfsclone"
-    echo "$(( used / 1048576 )) MB in use: saving a full image of every used cluster"
-    "$tools/ntfsclone" --force --save-image --output "$backup" "$dev"
-    echo "restore with: sudo $tools/ntfsclone --restore-image --overwrite $dev $backup"
-else
-    backup="$out_dir/metadata-$stamp.ntfsclone"
-    echo "$(( used / 1073741824 )) GB in use: saving a metadata record (not a rollback)"
-    "$tools/ntfsclone" --force --metadata --save-image --output "$backup" "$dev"
+    echo "$(( used / 1048576 )) MB in use: trying a full ntfsclone image of every used cluster"
+    if "$tools/ntfsclone" --force --save-image --output "$out_dir/full-$stamp.ntfsclone" "$dev"; then
+        backup="$out_dir/full-$stamp.ntfsclone"
+    else
+        rm -f "$out_dir/full-$stamp.ntfsclone"
+        echo "ntfsclone could not read the volume mid-journal; going on with the undo file alone"
+    fi
 fi
-ls -l "$backup"
+echo "extra backup: $backup"
 
 step "3. replay the journal"
-"$ntfsw" ${dev_flags[@]+"${dev_flags[@]}"} replay-log "$dev"
-"$ntfsw" check "$dev" || { echo "CHECK FAILED AFTER THE REPLAY. Backup: $backup"; exit 1; }
+undo="$out_dir/replay-$stamp.undo"
+"$ntfsw" ${dev_flags[@]+"${dev_flags[@]}"} replay-log "$dev" --undo "$undo"
+echo "to put the volume back as it was: sudo $ntfsw ${dev_flags[*]:-} undo-replay $dev $undo"
+"$ntfsw" check "$dev" || { echo "CHECK FAILED AFTER THE REPLAY. Undo file: $undo"; exit 1; }
 out=$("$tools/ntfsfix" -n "$dev" 2>&1) && echo "$out" | grep -q "processed successfully" \
-    || { echo "$out"; echo "ntfsfix -n FAILED AFTER THE REPLAY. Backup: $backup"; exit 1; }
+    || { echo "$out"; echo "ntfsfix -n FAILED AFTER THE REPLAY. Undo file: $undo"; exit 1; }
 out=$("$tools/ntfsresize" --info --no-progress-bar "$dev" 2>&1) && ! echo "$out" | grep -q "accounting failed" \
-    || { echo "$out"; echo "cluster allocation check FAILED AFTER THE REPLAY. Backup: $backup"; exit 1; }
+    || { echo "$out"; echo "cluster allocation check FAILED AFTER THE REPLAY. Undo file: $undo"; exit 1; }
 after=$("$walk" --no-data "$dev" | head -1)
 echo "$after"
 echo "ntfsfix -n: clean; cluster allocation: consistent"
@@ -119,4 +121,4 @@ else
     "$root/scripts/real-drive-trial.sh" "$dev"
 fi
 echo
-echo "== replay and trial passed. log: $log  backup: $backup"
+echo "== replay and trial passed. log: $log  undo file: $undo  extra backup: $backup"

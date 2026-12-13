@@ -41,7 +41,8 @@ ntfsw rm    vol.img /Pictures/old.jpg
 ntfsw --dry-run rm vol.img /Pictures/old.jpg         # opens read-only, says what it would do
 ntfsw check vol.img                                  # read-only check of the volume's structures
 ntfsw --dry-run replay-log vol.img                   # what finishing the Windows journal would write
-ntfsw replay-log vol.img                             # finish it, as Windows does when it mounts the volume
+ntfsw replay-log vol.img --undo replay.undo         # finish it, as Windows does when it mounts the volume
+ntfsw undo-replay vol.img replay.undo                # put back every byte that replay overwrote
 ```
 
 On a drive: unmount the NTFS partition (`diskutil unmount /dev/diskNsM`), read its label and NTFS
@@ -63,7 +64,8 @@ unclean journal. These are checked on a read-only mount before the volume is ope
 An unclean journal alone (the dirty flag clear) can be finished on the Mac: `ntfsw replay-log` redoes what
 the journal holds, as Windows does when it mounts the volume, and leaves it clean. Use it only when no
 Windows PC is asleep or hibernated with the volume attached. The dirty flag is never cleared: that needs
-chkdsk. `scripts/replay-log-trial.sh` backs the volume up first, replays, checks, and then runs the write
+chkdsk. Before writing, the replay saves every byte it will overwrite to the undo file, and afterwards
+verifies the volume holds exactly what it planned. `scripts/replay-log-trial.sh` backs the volume up first, replays, checks, and then runs the write
 trial below.
 
 ## Testing

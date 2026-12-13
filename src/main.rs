@@ -27,8 +27,10 @@ write commands:
 
 repair commands:
   check      <volume>                  read-only check of the volume's structures
-  replay-log <volume>                  redo what the Windows journal holds, as Windows does at
-                                       mount, and leave the journal clean (the dirty flag stays)
+  replay-log <volume> --undo <file>    redo what the Windows journal holds, as Windows does at
+                                       mount, and leave the journal clean (the dirty flag stays);
+                                       saves what it overwrites to <file>, a new file
+  undo-replay <volume> <file>          put back what that replay overwrote
 
 --dry-run       open the volume read-only and report what a write command would do,
                 including whether Windows left the volume unsafe to write
@@ -53,11 +55,18 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let undo = match take_value(&mut args, "--undo") {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("ntfsw: {e}");
+            return ExitCode::from(2);
+        }
+    };
     if args.len() < 2 || args[0] == "-h" || args[0] == "--help" {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
-    match run(&args, dry_run, allow_device, long, expect_serial.as_deref()) {
+    match run(&args, dry_run, allow_device, long, expect_serial.as_deref(), undo.as_deref()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("ntfsw: {e}");
@@ -86,11 +95,11 @@ fn take_value(args: &mut Vec<String>, flag: &str) -> Result<Option<String>, Stri
 
 type BoxResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_serial: Option<&str>) -> BoxResult<()> {
+fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_serial: Option<&str>, undo: Option<&str>) -> BoxResult<()> {
     let cmd = args[0].as_str();
     let dev = args[1].as_str();
     let rest = &args[2..];
-    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv" | "replay-log");
+    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv" | "replay-log" | "undo-replay");
     let need = |n: usize| -> BoxResult<()> {
         if rest.len() != n {
             return Err(format!("{cmd} takes {n} argument(s) after the volume; see --help").into());
@@ -128,7 +137,7 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
     }
     // Refused with nothing written: a dirty volume, Windows hibernated or
     // Fast Startup, a $LogFile that may hold work. Checked read-only.
-    if writes && cmd != "replay-log" {
+    if writes && !matches!(cmd, "replay-log" | "undo-replay") {
         if let Err(e) = rust_engine::check_writable(dev) {
             let verb = if dry_run { "would be" } else { "is" };
             return Err(format!("{cmd} {verb} refused: {e}").into());
@@ -138,7 +147,7 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
         "info" | "check" | "replay-log" => need(0)?,
         "ls" if rest.len() > 1 => need(1)?,
         "get" | "put" | "mv" => need(2)?,
-        "mkdir" | "rm" => need(1)?,
+        "mkdir" | "rm" | "undo-replay" => need(1)?,
         "ls" => {}
         other => return Err(format!("unknown command {other}; see --help").into()),
     }
@@ -152,7 +161,13 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
         };
     }
     if cmd == "replay-log" {
-        return rust_engine::replay_log(dev, dry_run);
+        return rust_engine::replay_log(dev, dry_run, &boot_serial(dev)?, undo);
+    }
+    if cmd == "undo-replay" {
+        if dry_run {
+            return Err("undo-replay has no --dry-run; it checks everything before writing".into());
+        }
+        return rust_engine::undo_replay(dev, &boot_serial(dev)?, &rest[0]);
     }
     if dry_run && writes {
         return rust_engine::dry_run(cmd, dev, rest);
