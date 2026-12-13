@@ -1,17 +1,13 @@
 //! ntfsw: read and write NTFS volumes on macOS from the command line.
 
-mod ffi;
 mod rust_engine;
-mod volume;
 
 use std::fs::File;
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
 use std::process::ExitCode;
-use volume::Volume;
 
 const USAGE: &str = "\
-ntfsw: read and write NTFS volumes on macOS (built on libntfs-3g)
+ntfsw: read and write NTFS volumes on macOS (pure Rust)
 
 usage: ntfsw [--dry-run] [--allow-device --expect-serial <serial>] <command> <volume> [args]
 
@@ -89,7 +85,7 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
     let cmd = args[0].as_str();
     let dev = args[1].as_str();
     let rest = &args[2..];
-    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv" | "set-dos-name");
+    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv");
     let need = |n: usize| -> BoxResult<()> {
         if rest.len() != n {
             return Err(format!("{cmd} takes {n} argument(s) after the volume; see --help").into());
@@ -98,8 +94,8 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
     };
 
     if dev.starts_with("/dev/rdisk") {
-        // The raw node needs sector-aligned I/O, which libntfs-3g does not do:
-        // every operation fails with EINVAL. The buffered block node works.
+        // The raw node needs sector-aligned I/O; the engine reads and writes
+        // at any offset. The buffered block node takes any offset.
         return Err(format!("use the block device {} instead of the raw {dev}", dev.replacen("/dev/rdisk", "/dev/disk", 1)).into());
     }
     if dev.starts_with("/dev/") {
@@ -125,205 +121,32 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
             }
         }
     }
-    // Both engines refuse these on their own too; checked here once more,
-    // read-only, before any write (and reported by --dry-run).
-    if writes && std::env::var("NTFSW_ENGINE").as_deref() != Ok("ntfs-3g") {
-        // the Rust engine's own mount checks, read-only
+    // Refused with nothing written: a dirty volume, Windows hibernated or
+    // Fast Startup, a $LogFile that may hold work. Checked read-only.
+    if writes {
         if let Err(e) = rust_engine::check_writable(dev) {
             let verb = if dry_run { "would be" } else { "is" };
-            return Err(format!("{cmd} {verb} refused by the Rust engine: {e}").into());
+            return Err(format!("{cmd} {verb} refused: {e}").into());
         }
     }
-    if writes {
-        let blockers = volume::preflight(dev)?;
-        if blockers != 0 {
-            let verb = if dry_run { "would be" } else { "is" };
-            return Err(format!("{cmd} {verb} refused: {}", volume::describe_blockers(blockers)).into());
-        }
-    }
-
-    // The pure-Rust engine (vendored rust-fs-ntfs) does the writes; the
-    // libntfs-3g engine stays available with NTFSW_ENGINE=ntfs-3g.
-    if std::env::var("NTFSW_ENGINE").as_deref() != Ok("ntfs-3g") && cmd != "info" && cmd != "set-dos-name" && !dry_run {
-        match cmd {
-            "get" | "put" | "mv" => need(2)?,
-            "mkdir" | "rm" => need(1)?,
-            _ => {}
-        }
-        return rust_engine::run(cmd, dev, rest, long);
-    }
-
-    let readonly = !writes || dry_run;
-    let vol = Volume::open(dev, readonly)?;
     match cmd {
-        "info" => {
-            need(0)?;
-            let (free, total) = vol.space()?;
-            println!("label \"{}\"", vol.label());
-            println!("serial {}", boot_serial(dev)?);
-            println!("size {total} bytes ({})", human(total));
-            println!("free {free} bytes ({})", human(free));
-            match volume::preflight(dev)? {
-                0 => println!("writable: yes"),
-                b => println!("writable: no, {}", volume::describe_blockers(b)),
-            }
-        }
-        "ls" => {
-            let path = rest.first().map(String::as_str).unwrap_or("/");
-            for e in vol.list(path)? {
-                let full = join(path, &e.name);
-                if long {
-                    let st = vol.stat(&full)?;
-                    let kind = if e.is_dir { 'd' } else { '-' };
-                    println!("{kind} {:>14} {}", st.size, e.name);
-                } else {
-                    println!("{}{}", e.name, if e.is_dir { "/" } else { "" });
-                }
-            }
-        }
-        "get" => {
-            need(2)?;
-            let out = File::options().write(true).create_new(true).open(&rest[1])
-                .map_err(|e| format!("{}: {e}", rest[1]))?;
-            vol.get(&rest[0], &out)?;
-            out.sync_all()?;
-        }
-        "put" => {
-            need(2)?;
-            let (local, target) = (&rest[0], &rest[1]);
-            let src = File::open(local).map_err(|e| format!("{local}: {e}"))?;
-            let meta = src.metadata()?;
-            if !meta.is_file() {
-                return Err(format!("{local}: not a regular file").into());
-            }
-            if vol.exists(target)? {
-                return Err(format!("{target}: already exists").into());
-            }
-            let (free, _) = vol.space()?;
-            if meta.len() > free {
-                return Err(format!("{target}: needs {} but the volume has {} free", human(meta.len()), human(free)).into());
-            }
-            if dry_run {
-                println!("would copy {} ({} bytes) to {target}", local, meta.len());
-                return Ok(vol.close()?);
-            }
-            vol.put(&src, meta.len(), meta.mtime(), target)?;
-            vol.close()?;
-            verify_put(dev, local, target)?;
-            println!("copied and verified {} bytes to {target}", meta.len());
-            return Ok(());
-        }
-        "mkdir" => {
-            need(1)?;
-            if dry_run {
-                check_absent(&vol, &rest[0])?;
-                check_parent_dir(&vol, &rest[0])?;
-                println!("would create directory {}", rest[0]);
-            } else {
-                vol.mkdir(&rest[0])?;
-            }
-        }
-        "rm" => {
-            need(1)?;
-            let st = vol.stat(&rest[0])?;
-            if st.is_dir != 0 && !vol.list(&rest[0])?.is_empty() {
-                return Err(format!("{}: directory not empty", rest[0]).into());
-            }
-            if dry_run {
-                let what = if st.is_dir != 0 { "empty directory".to_string() } else { format!("file of {} bytes", st.size) };
-                println!("would remove {} ({what})", rest[0]);
-            } else {
-                vol.rm(&rest[0])?;
-            }
-        }
-        "mv" => {
-            need(2)?;
-            if dry_run {
-                vol.stat(&rest[0])?;
-                check_absent(&vol, &rest[1])?;
-                check_parent_dir(&vol, &rest[1])?;
-                println!("would move {} to {}", rest[0], rest[1]);
-            } else {
-                vol.rename(&rest[0], &rest[1])?;
-            }
-        }
-        // Undocumented, for building test images: give a name a DOS 8.3 alias.
-        "set-dos-name" => {
-            need(2)?;
-            if !dry_run {
-                vol.set_dos_name(&rest[0], &rest[1])?;
-            }
-        }
+        "info" => need(0)?,
+        "ls" if rest.len() > 1 => need(1)?,
+        "get" | "put" | "mv" => need(2)?,
+        "mkdir" | "rm" => need(1)?,
+        "ls" => {}
         other => return Err(format!("unknown command {other}; see --help").into()),
     }
-    vol.close()?;
-    Ok(())
+    if cmd == "info" {
+        return rust_engine::info(dev, boot_serial(dev)?);
+    }
+    if dry_run && writes {
+        return rust_engine::dry_run(cmd, dev, rest);
+    }
+    rust_engine::run(cmd, dev, rest, long)
 }
 
-fn check_absent(vol: &Volume, path: &str) -> BoxResult<()> {
-    if vol.exists(path)? {
-        return Err(format!("{path}: already exists").into());
-    }
-    Ok(())
-}
 
-fn check_parent_dir(vol: &Volume, path: &str) -> BoxResult<()> {
-    let parent = match path.rfind('/') {
-        Some(0) => "/",
-        Some(i) => &path[..i],
-        None => return Err(format!("{path}: NTFS paths start with /").into()),
-    };
-    if vol.stat(parent)?.is_dir == 0 {
-        return Err(format!("{parent}: not a directory").into());
-    }
-    Ok(())
-}
-
-/// Reopen the volume read-only and compare the new file with the source, byte for byte.
-fn verify_put(dev: &str, local: &str, target: &str) -> BoxResult<()> {
-    let vol = Volume::open(dev, true)?;
-    let tmp = std::env::temp_dir().join(format!("ntfsw-verify-{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
-    let out = File::options().read(true).write(true).create_new(true).open(&tmp)?;
-    let res = vol.get(target, &out);
-    vol.close()?;
-    res?;
-    let same = files_equal(local, tmp.to_str().unwrap_or_default());
-    let _ = std::fs::remove_file(&tmp);
-    if !same? {
-        return Err(format!("{target}: VERIFY FAILED, the copy on the volume differs from {local}").into());
-    }
-    Ok(())
-}
-
-fn files_equal(a: &str, b: &str) -> BoxResult<bool> {
-    let (mut fa, mut fb) = (File::open(a)?, File::open(b)?);
-    if fa.metadata()?.len() != fb.metadata()?.len() {
-        return Ok(false);
-    }
-    let (mut ba, mut bb) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
-    loop {
-        let n = read_full(&mut fa, &mut ba)?;
-        let m = read_full(&mut fb, &mut bb)?;
-        if n != m || ba[..n] != bb[..m] {
-            return Ok(false);
-        }
-        if n == 0 {
-            return Ok(true);
-        }
-    }
-}
-
-fn read_full(f: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
-    let mut n = 0;
-    while n < buf.len() {
-        match f.read(&mut buf[n..])? {
-            0 => break,
-            k => n += k,
-        }
-    }
-    Ok(n)
-}
 
 struct Identity {
     label: String,
@@ -342,9 +165,7 @@ fn boot_serial(dev: &str) -> BoxResult<String> {
 
 fn identity(dev: &str) -> BoxResult<Identity> {
     let serial = boot_serial(dev)?;
-    let vol = Volume::open(dev, true)?;
-    let label = vol.label();
-    vol.close()?;
+    let label = rust_engine::label(dev)?;
     Ok(Identity { label, serial })
 }
 
@@ -413,11 +234,7 @@ fn mounted_at(dev: &str) -> BoxResult<Option<String>> {
     Ok(None)
 }
 
-fn join(dir: &str, name: &str) -> String {
-    if dir.ends_with('/') { format!("{dir}{name}") } else { format!("{dir}/{name}") }
-}
-
-fn human(n: u64) -> String {
+pub(crate) fn human(n: u64) -> String {
     let units = ["B", "KB", "MB", "GB", "TB"];
     let mut v = n as f64;
     let mut i = 0;

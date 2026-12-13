@@ -552,7 +552,8 @@ fn refuses_hibernated_windows_volume() {
     fails(&["rm", v, "/keep.txt"], "hibernated");
     fails(&["--dry-run", "rm", v, "/keep.txt"], "hibernated");
     assert!(fs::read(&img).unwrap() == before, "a refused write changed the image");
-    assert!(ok(&["info", v]).contains("writable: no, Windows is hibernated"));
+    let info = ok(&["info", v]);
+    assert!(info.contains("writable: no,") && info.contains("hibernated"), "{info}");
     // reading still works
     assert!(ok(&["ls", v, "/"]).contains("keep.txt"));
     check(&img, &m);
@@ -709,13 +710,13 @@ fn windows_style_short_names() {
     let dirs = [("/Documents and Settings", "DOCUME~1"), ("/Documents and Settings/My Pictures", "MYPICT~1"), ("/Archive Folder", "ARCHIV~1")];
     for (d, dos) in dirs {
         ok(&["mkdir", v, d]);
-        ok(&["set-dos-name", v, d, dos]);
+        set_dos_name(&img, d, dos);
         m.insert(d.to_string(), None);
     }
     for i in 0..40 {
         let p = format!("/Documents and Settings/My Pictures/Holiday picture number {i:02}.jpeg");
         put_bytes(&s, &img, &pseudo_random(5000 + i, i as u64), &p, &mut m);
-        ok(&["set-dos-name", v, &p, &format!("HOL{i:03}~1.JPE")]);
+        set_dos_name(&img, &p, &format!("HOL{i:03}~1.JPE"));
     }
     check(&img, &m);
 
@@ -751,7 +752,7 @@ fn windows_style_short_names() {
     }
     check(&img, &m);
     ok(&["mkdir", v, "/Empty Folder Here"]);
-    ok(&["set-dos-name", v, "/Empty Folder Here", "EMPTYF~1"]);
+    set_dos_name(&img, "/Empty Folder Here", "EMPTYF~1");
     m.insert("/Empty Folder Here".into(), None);
     check(&img, &m);
     ok(&["rm", v, "/Empty Folder Here"]);
@@ -799,4 +800,10 @@ fn keeps_mtime_and_gives_space_back() {
     cycle(3);
     check(&img, &Model::new());
     assert_eq!(free(), start, "clusters not given back after create and delete");
+}
+
+/// Give an item a DOS 8.3 name with the ntfs-3g based test helper.
+fn set_dos_name(img: &Path, path: &str, dos: &str) {
+    let out = Command::new(tools().join("ntfs-set-dosname")).arg(img).args([path, dos]).output().unwrap();
+    assert!(out.status.success(), "ntfs-set-dosname {path} {dos}: {}", String::from_utf8_lossy(&out.stderr));
 }

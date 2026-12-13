@@ -68,13 +68,13 @@ dev="$target"
 dev_flags=()
 if [[ "$target" == /dev/* ]]; then
     is_device=1
-    dev="${target/\/dev\/rdisk//dev/disk}"   # libntfs-3g needs the buffered block node
+    dev="${target/\/dev\/rdisk//dev/disk}"   # ntfsw uses the buffered block node
     [ -n "$serial" ] || { echo "give the NTFS serial from 'ntfsw info $dev' as the second argument"; exit 1; }
     dev_flags=(--allow-device --expect-serial "$serial")
 fi
 
 step "1. read-only checks"
-echo "engine: ${NTFSW_ENGINE:-rust}"
+echo "engine: rust-fs-ntfs (pure Rust)"
 "$ntfsw" info "$dev"
 # a dry run applies every refusal a real write would: mount, protected list,
 # Windows hibernation, dirty flag, journal

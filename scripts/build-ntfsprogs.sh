@@ -1,5 +1,6 @@
 #!/bin/sh
 # Build the ntfsprogs reference tools (mkntfs, ntfsfix, ntfsls, ntfscat, ...)
+# and the ntfs-set-dosname test helper
 # from the vendored ntfs-3g sources into target/ntfsprogs. The tests use them
 # to create NTFS images and to check images after writes.
 # Needs: autoconf automake libtool pkg-config (brew install autoconf automake libtool pkg-config)
@@ -7,7 +8,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 src="$root/target/ntfsprogs-src"
 out="$root/target/ntfsprogs"
-if [ -x "$out/mkntfs" ] && [ -x "$out/ntfsfix" ] && [ -x "$out/ntfsresize" ]; then
+if [ -x "$out/mkntfs" ] && [ -x "$out/ntfsfix" ] && [ -x "$out/ntfsresize" ] && [ -x "$out/ntfs-set-dosname" ]; then
     echo "ntfsprogs already built in $out"
     exit 0
 fi
@@ -22,4 +23,7 @@ make -j"$(sysctl -n hw.ncpu)" >>build.log 2>&1
 for t in mkntfs ntfsfix ntfsls ntfscat ntfsinfo ntfscp ntfsclone ntfscmp ntfsresize; do
     cp "ntfsprogs/$t" "$out/$t"
 done
+# test helper for DOS 8.3 names (tests/tools), linked with the same libntfs-3g
+cc -O2 -DHAVE_CONFIG_H -I. -Iinclude/ntfs-3g -o "$out/ntfs-set-dosname" \
+    "$root/tests/tools/ntfs-set-dosname.c" libntfs-3g/.libs/libntfs-3g.a -framework CoreFoundation
 echo "built ntfsprogs into $out"

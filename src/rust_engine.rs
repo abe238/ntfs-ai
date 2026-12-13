@@ -1,8 +1,7 @@
-//! The pure-Rust engine (rust-fs-ntfs), selected with NTFSW_ENGINE=rust.
+//! The NTFS engine: the vendored rust-fs-ntfs (vendor/rust-fs-ntfs).
 //!
-//! Work in progress: it runs the same commands as the libntfs-3g engine so the
-//! test suite can compare the two. The safety checks in main.rs (mount, device
-//! identity, protected list, Windows state) run before either engine.
+//! The safety checks in main.rs (mount, device identity, protected list,
+//! Windows state) run before anything here writes.
 
 use fs_ntfs::facade::{FileType, Filesystem};
 use std::fs::File;
@@ -40,11 +39,113 @@ fn probe_device_flush(dev: &str) -> BoxResult<()> {
     Ok(())
 }
 
+fn nfc_args(cmd: &str, rest: &[String]) -> Vec<String> {
+    // Store and look up names in composed form (NFC), as Windows does: macOS
+    // may hand us decomposed (NFD) names.
+    let nfc = |s: &String| -> String { s.nfc().collect() };
+    match cmd {
+        "put" => vec![rest[0].clone(), nfc(&rest[1])],
+        "get" => vec![nfc(&rest[0]), rest[1].clone()],
+        _ => rest.iter().map(nfc).collect(),
+    }
+}
+
+/// The volume label, read-only.
+pub fn label(dev: &str) -> BoxResult<String> {
+    Ok(Filesystem::mount(dev)?.volume_info()?.volume_name)
+}
+
+/// Label, serial, size, free space, and whether a write would be refused.
+pub fn info(dev: &str, serial: String) -> BoxResult<()> {
+    let fs = Filesystem::mount(dev)?;
+    let vi = fs.volume_info()?;
+    let st = fs.volume_stats()?;
+    let total = vi.total_clusters * u64::from(vi.cluster_size);
+    let free = st.free_clusters * u64::from(vi.cluster_size);
+    println!("label \"{}\"", vi.volume_name);
+    println!("serial {serial}");
+    println!("size {total} bytes ({})", crate::human(total));
+    println!("free {free} bytes ({})", crate::human(free));
+    match check_writable(dev) {
+        Ok(()) => println!("writable: yes"),
+        Err(e) => println!("writable: no, {e}"),
+    }
+    Ok(())
+}
+
+/// What a write command would do, on a read-only mount.
+pub fn dry_run(cmd: &str, dev: &str, rest: &[String]) -> BoxResult<()> {
+    let rest = nfc_args(cmd, rest);
+    let fs = Filesystem::mount(dev)?;
+    let absent = |p: &str| -> BoxResult<()> {
+        if exists(&fs, p) {
+            return Err(format!("{p}: already exists").into());
+        }
+        let (parent, _) = split(p)?;
+        if fs.stat(parent).map_err(not_found)?.file_type != FileType::Directory {
+            return Err(format!("{parent}: not a directory").into());
+        }
+        Ok(())
+    };
+    match cmd {
+        "put" => {
+            let meta = std::fs::metadata(&rest[0]).map_err(|e| format!("{}: {e}", rest[0]))?;
+            absent(&rest[1])?;
+            check_space(&fs, meta.len(), &rest[1])?;
+            println!("would copy {} ({} bytes) to {}", rest[0], meta.len(), rest[1]);
+        }
+        "mkdir" => {
+            absent(&rest[0])?;
+            println!("would create directory {}", rest[0]);
+        }
+        "rm" => {
+            let st = fs.stat(&rest[0]).map_err(not_found)?;
+            if st.file_type == FileType::Directory {
+                if dir_len(&fs, &rest[0])? > 0 {
+                    return Err(format!("{}: directory not empty", rest[0]).into());
+                }
+                println!("would remove {} (empty directory)", rest[0]);
+            } else {
+                println!("would remove {} (file of {} bytes)", rest[0], st.size);
+            }
+        }
+        "mv" => {
+            fs.stat(&rest[0]).map_err(not_found)?;
+            absent(&rest[1])?;
+            println!("would move {} to {}", rest[0], rest[1]);
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+fn not_found(e: fs_ntfs::facade::Error) -> Box<dyn std::error::Error> {
+    let m = e.to_string();
+    if m.contains("not found") && !m.contains("No such file") {
+        format!("{m}: No such file or directory").into()
+    } else {
+        m.into()
+    }
+}
+
+fn dir_len(fs: &Filesystem, path: &str) -> BoxResult<usize> {
+    Ok(fs.read_dir(path)?.iter().filter(|e| e.name != "." && e.name != "..").count())
+}
+
+fn check_space(fs: &Filesystem, len: u64, target: &str) -> BoxResult<()> {
+    let vi = fs.volume_info()?;
+    let free = fs.volume_stats()?.free_clusters * u64::from(vi.cluster_size);
+    if len > free {
+        return Err(format!("{target}: needs {} but the volume has {} free", crate::human(len), crate::human(free)).into());
+    }
+    Ok(())
+}
+
 pub fn run(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()> {
     if matches!(cmd, "put" | "mkdir" | "rm" | "mv") {
         probe_device_flush(dev)?;
     }
-    // Same wording as the libntfs-3g engine for the common errors.
+    // "No such file or directory" for a missing name, as elsewhere on macOS.
     run_inner(cmd, dev, rest, long).map_err(|e| {
         let m = e.to_string();
         if m.contains("not found") && !m.contains("No such file") {
@@ -56,14 +157,7 @@ pub fn run(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()> {
 }
 
 fn run_inner(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()> {
-    // Store and look up names in composed form (NFC), as Windows and ntfs-3g
-    // do: macOS may hand us decomposed (NFD) names.
-    let nfc = |s: &String| -> String { s.nfc().collect() };
-    let rest: Vec<String> = match cmd {
-        "put" => vec![rest[0].clone(), nfc(&rest[1])],
-        "get" => vec![nfc(&rest[0]), rest[1].clone()],
-        _ => rest.iter().map(nfc).collect(),
-    };
+    let rest = nfc_args(cmd, rest);
     let rest = &rest[..];
     let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv");
     let fs = if writes { Filesystem::mount_rw(dev)? } else { Filesystem::mount(dev)? };
@@ -85,7 +179,8 @@ fn run_inner(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()>
             }
         }
         "get" => {
-            let mut out = File::options().write(true).create_new(true).open(&rest[1])?;
+            let mut out = File::options().write(true).create_new(true).open(&rest[1])
+                .map_err(|e| format!("{}: {e}", rest[1]))?;
             let size = fs.stat(&rest[0])?.size;
             let mut buf = vec![0u8; 1 << 20];
             let mut off = 0u64;
@@ -104,15 +199,22 @@ fn run_inner(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()>
             if exists(&fs, target) {
                 return Err(format!("{target}: already exists").into());
             }
+            let src = File::open(local).map_err(|e| format!("{local}: {e}"))?;
+            if !src.metadata()?.is_file() {
+                return Err(format!("{local}: not a regular file").into());
+            }
+            check_space(&fs, src.metadata()?.len(), target)?;
+            // Known limit: the whole file is held in memory, as the engine's
+            // write call takes one buffer. A streamed write would lift it.
             let mut data = Vec::new();
-            File::open(local)?.read_to_end(&mut data)?;
+            (&src).read_to_end(&mut data)?;
             let (parent, base) = split(target)?;
             fs.create_file(parent, base)?;
             if let Err(e) = fs.write_file_contents(target, &data) {
                 let _ = fs.unlink(target); // do not leave a partial file
                 return Err(e.into());
             }
-            // keep the source's modification time, as the libntfs-3g engine does
+            // keep the source's modification time
             let mtime = std::fs::metadata(local)?.modified()?;
             if let Ok(d) = mtime.duration_since(std::time::UNIX_EPOCH) {
                 let nt = (d.as_secs() + 11_644_473_600) * 10_000_000 + u64::from(d.subsec_nanos() / 100);
@@ -144,8 +246,7 @@ fn run_inner(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()>
         "rm" => {
             let st = fs.stat(&rest[0])?;
             if st.file_type == FileType::Directory {
-                let n = fs.read_dir(&rest[0])?.iter().filter(|e| e.name != "." && e.name != "..").count();
-                if n > 0 {
+                if dir_len(&fs, &rest[0])? > 0 {
                     return Err(format!("{}: directory not empty", rest[0]).into());
                 }
                 fs.rmdir(&rest[0])?;
