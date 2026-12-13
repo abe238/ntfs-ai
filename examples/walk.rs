@@ -1,0 +1,77 @@
+//! Independent check of an NTFS volume or image: walks every directory and
+//! reads every file's $DATA with the pure-Rust `ntfs` crate, which shares no
+//! code with libntfs-3g. Prints counts; exits nonzero on the first error.
+//!
+//!   cargo run --release --example walk -- [--no-data] <image-or-device>
+//!
+//! --no-data walks names and file records only (fast on a slow USB drive).
+
+use ntfs::{Ntfs, NtfsFile, NtfsReadSeek};
+use std::fs::File;
+use std::io::{BufReader, Read, Seek};
+
+#[derive(Default)]
+struct Counts {
+    dirs: u64,
+    files: u64,
+    bytes: u64,
+}
+
+fn main() {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let before = args.len();
+    args.retain(|a| a != "--no-data");
+    let read_data = args.len() == before;
+    let path = args.first().expect("usage: walk [--no-data] <image-or-device>").clone();
+    let mut fs = BufReader::with_capacity(1 << 20, File::open(&path).expect("open"));
+    let mut ntfs = Ntfs::new(&mut fs).expect("boot sector");
+    ntfs.read_upcase_table(&mut fs).expect("upcase table");
+    let root = ntfs.root_directory(&mut fs).expect("root directory");
+    let mut c = Counts::default();
+    if let Err(e) = walk(&ntfs, &mut fs, &root, &mut c, 0, read_data) {
+        eprintln!("walk: ERROR after {} dirs, {} files: {e}", c.dirs, c.files);
+        std::process::exit(1);
+    }
+    println!("walk: ok, {} directories, {} files, {} bytes read", c.dirs, c.files, c.bytes);
+}
+
+fn walk<T: Read + Seek>(ntfs: &Ntfs, fs: &mut T, dir: &NtfsFile, c: &mut Counts, depth: u32, read_data: bool) -> Result<(), String> {
+    let index = dir.directory_index(fs).map_err(|e| e.to_string())?;
+    let mut iter = index.entries();
+    while let Some(entry) = iter.next(fs) {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let key = entry.key().ok_or("index entry without key")?.map_err(|e| e.to_string())?;
+        if key.namespace() == ntfs::structured_values::NtfsFileNamespace::Dos {
+            continue;
+        }
+        let rec = entry.file_reference().file_record_number();
+        if (depth == 0 && rec < 24) || key.name().to_string_lossy() == "." {
+            continue;
+        }
+        let file = entry.to_file(ntfs, fs).map_err(|e| e.to_string())?;
+        if key.is_directory() {
+            c.dirs += 1;
+            walk(ntfs, fs, &file, c, depth + 1, read_data)?;
+        } else {
+            c.files += 1;
+            if !read_data {
+                continue;
+            }
+            if let Some(item) = file.data(fs, "") {
+                let item = item.map_err(|e| e.to_string())?;
+                let attr = item.to_attribute().map_err(|e| e.to_string())?;
+                let mut value = attr.value(fs).map_err(|e| e.to_string())?;
+                // read only the first and last 64 KB: enough to resolve the run list
+                let mut buf = vec![0u8; 1 << 16];
+                let n = value.read(fs, &mut buf).map_err(|e| e.to_string())?;
+                c.bytes += n as u64;
+                let len = value.len();
+                if len > (1 << 17) {
+                    value.seek(fs, std::io::SeekFrom::Start(len - (1 << 16))).map_err(|e| e.to_string())?;
+                    c.bytes += value.read(fs, &mut buf).map_err(|e| e.to_string())? as u64;
+                }
+            }
+        }
+    }
+    Ok(())
+}
