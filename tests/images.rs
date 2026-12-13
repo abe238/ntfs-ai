@@ -613,8 +613,17 @@ fn json_output_for_agents() {
     assert!(r.ok, "{}", r.stderr);
     assert!(r.stdout.starts_with(r#"{"ok":true,"command":"put","messages":["copied and verified 5 bytes"#), "{}", r.stdout);
     let out = ok(&["--json", "ls", v, "/", "-l"]);
-    assert!(out.contains(r#"{"name":"a.txt","dir":false,"size":5}"#), "{out}");
-    assert!(out.contains(r#"{"name":"Mamá's 2024","dir":true}"#), "{out}");
+    assert!(out.contains(r#"{"name":"a.txt","dir":false,"size":5,"mtime":"#), "{out}");
+    assert!(out.contains(r#"{"name":"Mamá's 2024","dir":true,"mtime":"#), "{out}");
+    // put keeps the source's modification time, and ls -l shows it
+    let t = fs::metadata(&src).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    assert!(out.contains(&format!(r#""size":5,"mtime":{t}}}"#)), "{out}");
+    let touched = s.path("old.jpg");
+    fs::write(&touched, b"x").unwrap();
+    assert!(Command::new("touch").args(["-t", "200904121403.00"]).arg(&touched).env("TZ", "UTC").status().unwrap().success());
+    ok(&["put", v, touched.to_str().unwrap(), "/old.jpg"]);
+    let text = ok(&["ls", v, "/", "-l"]);
+    assert!(text.contains("2009-04-12 14:03 old.jpg"), "{text}");
     assert_eq!(out.lines().count(), 1, "one JSON document: {out}");
     let r = ntfsw(&["--json", "put", v, src.to_str().unwrap(), "/a.txt"]);
     assert!(!r.ok);
