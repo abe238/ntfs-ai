@@ -9242,6 +9242,14 @@ pub fn move_to_io<T: BlockIo + ?Sized>(
              another directory"
         )));
     }
+    if find_existing_entry_record_io(io, new_parent, new_basename)?.is_some_and(|r| r != file_rec) {
+        return Err(Error::exists(format!(
+            "'{new_basename}' already exists in '{new_parent_path}'"
+        )));
+    }
+    // The alias goes; the long name moves alone. [patch 2]
+    drop_name_partner_io(io, old_parent, file_rec, &old_basename)?;
+    let (_, file_record_bytes) = read_mft_record_io(io, file_rec)?;
     // A long name Windows gave an 8.3 alias is two $FILE_NAMEs, WIN32 and
     // DOS, both indexed in the old directory. Moving one would leave the
     // other behind there. A WIN32 name with no alias, which Windows writes
@@ -9302,6 +9310,53 @@ pub fn move_to_io<T: BlockIo + ?Sized>(
 
 /// `$FILE_NAME.namespace` of a DOS 8.3 alias kept beside a WIN32 name.
 const DOS_NAMESPACE: u8 = 2;
+/// `$FILE_NAME.namespace` of a long name that has a separate DOS alias.
+const WIN32_NAMESPACE: u8 = 1;
+
+/// When `basename` in `parent_rec` is half of a WIN32 + DOS pair, drop the
+/// other half (index entry and `$FILE_NAME`), so the caller then removes,
+/// renames or moves a file with one name. As ntfs-3g does: deleting or
+/// renaming the long name takes its 8.3 alias with it. Without this, an
+/// unlink of the long name dropped only that name and left the file, its
+/// clusters and its alias in place. [MacOS-NTFS-Writer patch 2]
+///
+/// Refuses, writing nothing, when the record's link count does not cover
+/// both names, since dropping one name would then free the file.
+fn drop_name_partner_io<T: BlockIo + ?Sized>(
+    io: &mut T,
+    parent_rec: u64,
+    file_rec: u64,
+    basename: &str,
+) -> Result<(), Error> {
+    let (_, record) = read_mft_record_io(io, file_rec)?;
+    let names = file_names_io(io, file_rec, &record)?;
+    let in_parent = |n: &&FileNameRecord| n.parent_reference & 0x0000_FFFF_FFFF_FFFF == parent_rec;
+    let Some(this) = names.iter().filter(in_parent).find(|n| n.name == basename) else {
+        return Ok(());
+    };
+    let partner_ns = match this.namespace {
+        WIN32_NAMESPACE => DOS_NAMESPACE,
+        DOS_NAMESPACE => WIN32_NAMESPACE,
+        _ => return Ok(()),
+    };
+    let Some(partner) = names
+        .iter()
+        .filter(in_parent)
+        .find(|n| n.namespace == partner_ns && n.name != basename)
+    else {
+        return Ok(());
+    };
+    let links = u16::from_le_bytes([record[0x12], record[0x13]]);
+    if links < 2 {
+        return Err(Error::refused(format!(
+            "'{basename}' has a second name '{}' but a link count of {links}; not changed",
+            partner.name
+        )));
+    }
+    let partner = partner.name.clone();
+    remove_file_record_io(io, parent_rec, file_rec, &partner)
+        .map_err(|e| e.context(format!("drop the other name '{partner}' of '{basename}'")))
+}
 
 /// Whether the file holds a DOS 8.3 name in directory `parent_rec`, in its
 /// base record or, through its `$ATTRIBUTE_LIST`, an extension record.
@@ -9353,6 +9408,9 @@ fn rename_replace_unstamped_io<T: BlockIo + ?Sized>(
     {
         return Ok(());
     }
+
+    // The 8.3 alias of the old long name would be stale. [patch 2]
+    drop_name_partner_io(io, parent_rec, file_rec, &old_basename)?;
 
     if same_length {
         return rename_same_length_unstamped_io(io, old_path, new_basename);
@@ -9923,6 +9981,7 @@ fn unlink_unstamped_io<T: BlockIo + ?Sized>(io: &mut T, file_path: &str) -> Resu
         )));
     }
 
+    drop_name_partner_io(io, parent_rec, file_rec, &basename)?;
     remove_file_record_io(io, parent_rec, file_rec, &basename)
 }
 

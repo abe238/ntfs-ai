@@ -8,3 +8,11 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    does), write the data run by run, and map every run. Before, writing a file
    into fragmented free space was refused with "no contiguous free run".
    Covered by tests/images.rs `full_volume_and_fragmentation` with NTFSW_ENGINE=rust.
+
+2. `drop_name_partner_io` (src/write.rs), called by unlink, rename and move: when
+   the named file has a WIN32 + DOS 8.3 name pair, drop the other half first, as
+   ntfs-3g does. Before, deleting the long name of such a file (common on volumes
+   older Windows wrote) dropped only that name: the file, its clusters and its
+   8.3 name stayed, and the delete still reported success. Moving such a file to
+   another folder was refused. Covered by `windows_style_short_names` and the
+   name check (`names_consistent`) in tests/images.rs.

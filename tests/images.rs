@@ -200,9 +200,75 @@ fn independent_find(img: &Path, dir_path: &str, name: &str) -> bool {
     NtfsFileNameIndex::find(&mut finder, &ntfs, &mut fs, name).is_some()
 }
 
+/// (parent record, name, namespace byte, file record)
+type NameKey = (u64, String, u8, u64);
+
+/// Names agree in both directions, through the independent parser: every
+/// directory entry has a matching $FILE_NAME in its file's record, every
+/// $FILE_NAME of those files has a directory entry, each file's link count is
+/// its number of names, and every DOS 8.3 name has a long-name partner in the
+/// same directory. Catches a name left behind by a delete, rename or move.
+fn names_consistent(img: &Path) {
+    use ntfs::structured_values::NtfsFileName;
+    use ntfs::NtfsAttributeType;
+    use std::collections::BTreeSet;
+    let mut fs = BufReader::new(File::open(img).unwrap());
+    let mut ntfs = Ntfs::new(&mut fs).unwrap();
+    ntfs.read_upcase_table(&mut fs).unwrap();
+    let mut indexed = BTreeSet::<NameKey>::new();
+    let mut dirs = vec![5u64];
+    let mut seen = BTreeSet::new();
+    while let Some(d) = dirs.pop() {
+        let dir = ntfs.file(&mut fs, d).unwrap();
+        let index = dir.directory_index(&mut fs).unwrap();
+        let mut iter = index.entries();
+        while let Some(entry) = iter.next(&mut fs) {
+            let entry = entry.unwrap();
+            let key = entry.key().unwrap().unwrap();
+            let rec = entry.file_reference().file_record_number();
+            if rec < 24 {
+                continue; // metadata files and the root's "."
+            }
+            indexed.insert((d, key.name().to_string_lossy(), key.namespace() as u8, rec));
+            if seen.insert(rec) && key.is_directory() {
+                dirs.push(rec);
+            }
+        }
+    }
+    let mut recorded = BTreeSet::<NameKey>::new();
+    for &rec in &seen {
+        let file = ntfs.file(&mut fs, rec).unwrap();
+        let mut names = 0u16;
+        let mut attrs = file.attributes();
+        while let Some(item) = attrs.next(&mut fs) {
+            let item = item.unwrap();
+            let attr = item.to_attribute().unwrap();
+            if attr.ty().unwrap() != NtfsAttributeType::FileName {
+                continue;
+            }
+            let fname = attr.structured_value::<_, NtfsFileName>(&mut fs).unwrap();
+            let parent = fname.parent_directory_reference().file_record_number();
+            recorded.insert((parent, fname.name().to_string_lossy(), fname.namespace() as u8, rec));
+            names += 1;
+        }
+        assert_eq!(file.hard_link_count(), names, "record {rec}: link count {} but {names} names", file.hard_link_count());
+    }
+    let only_indexed: Vec<_> = indexed.difference(&recorded).collect();
+    let only_recorded: Vec<_> = recorded.difference(&indexed).collect();
+    assert!(only_indexed.is_empty() && only_recorded.is_empty(),
+        "names disagree: in an index only {only_indexed:?}; in a record only {only_recorded:?}");
+    for (parent, name, ns, rec) in &recorded {
+        if *ns == 2 {
+            assert!(recorded.iter().any(|(p, _, n, r)| p == parent && *n == 1 && r == rec),
+                "DOS name {name} of record {rec} has no long-name partner");
+        }
+    }
+}
+
 fn check(img: &Path, model: &Model) {
     ntfsfix_clean(img);
     allocation_consistent(img);
+    names_consistent(img);
     let got = independent_tree(img);
     let want_keys: Vec<_> = model.keys().collect();
     let got_keys: Vec<_> = got.keys().collect();
@@ -523,6 +589,38 @@ fn checks_catch_corruption() {
     drop(f);
     let r = std::panic::catch_unwind(|| allocation_consistent(&img2));
     assert!(r.is_err(), "allocation check missed a damaged $Bitmap");
+
+    // 4. a file's record claims one more link than it has names: the name
+    //    check fails (what a delete that drops only one of two names leaves)
+    let img3 = make_image_named(&s, "probe3.img", 64, 4096);
+    let mut m3 = Model::new();
+    put_bytes(&s, &img3, b"link count probe", "/links.txt", &mut m3);
+    names_consistent(&img3);
+    let rec = mft_record_offset(&img3, "/links.txt");
+    let mut f = File::options().read(true).write(true).open(&img3).unwrap();
+    // hard link count at +0x12; the record's update sequence covers bytes
+    // 510-511 of each sector only, so this field can be patched directly
+    f.seek(SeekFrom::Start(rec + 0x12)).unwrap();
+    f.write_all(&2u16.to_le_bytes()).unwrap();
+    drop(f);
+    let r = std::panic::catch_unwind(|| names_consistent(&img3));
+    assert!(r.is_err(), "name check missed a wrong link count");
+}
+
+/// Byte offset in the image of a file's MFT record.
+fn mft_record_offset(img: &Path, path: &str) -> u64 {
+    let out = Command::new(tools().join("ntfsinfo")).args(["-F", path]).arg(img).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    // "Dumping Inode 64 (0x40)"; records this low sit in $MFT's first run
+    let line = text.lines().find(|l| l.starts_with("Dumping Inode")).expect("no record number");
+    let rec: u64 = line.split_whitespace().nth(2).unwrap().parse().unwrap();
+    let mut boot = [0u8; 512];
+    File::open(img).unwrap().read_exact(&mut boot).unwrap();
+    let cluster = u16::from_le_bytes([boot[11], boot[12]]) as u64 * boot[13] as u64;
+    let mft = u64::from_le_bytes(boot[48..56].try_into().unwrap()) * cluster;
+    let per = boot[64] as i8;
+    let rec_size = if per < 0 { 1u64 << (-per) } else { per as u64 * cluster };
+    mft + rec * rec_size
 }
 
 /// First LCN of $Bitmap's data (MFT record 6), from its run list.
@@ -532,33 +630,6 @@ fn find_bitmap_lcn(img: &Path) -> u64 {
     let line = text.lines().skip_while(|l| !l.contains("Runlist:")).nth(1).expect("no runlist");
     let lcn = line.split_whitespace().nth(1).unwrap();
     u64::from_str_radix(lcn.trim_start_matches("0x"), 16).unwrap()
-}
-
-/// Names in a directory as ntfsls lists them, with or without DOS 8.3 names.
-fn ntfsls_names(img: &Path, dir: &str, dos: bool) -> Vec<String> {
-    let mut cmd = Command::new(tools().join("ntfsls"));
-    if dos {
-        cmd.arg("-x");
-    }
-    let out = cmd.args(["-p", dir]).arg(img).output().unwrap();
-    assert!(out.status.success(), "ntfsls {dir}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|l| !l.is_empty() && *l != "." && *l != "..")
-        .map(str::to_string)
-        .collect()
-}
-
-/// Every directory's DOS-name listing has one entry per file: no DOS alias
-/// was left behind in a directory its file moved out of.
-fn no_stray_dos_names(img: &Path, model: &Model) {
-    let mut dirs: Vec<&str> = model.iter().filter(|(_, v)| v.is_none()).map(|(k, _)| k.as_str()).collect();
-    dirs.push("/");
-    for d in dirs {
-        let long = ntfsls_names(img, d, false);
-        let short = ntfsls_names(img, d, true);
-        assert_eq!(long.len(), short.len(), "{d}: {} names but {} DOS-listing entries: {short:?}", long.len(), short.len());
-    }
 }
 
 #[test]
@@ -582,23 +653,22 @@ fn windows_style_short_names() {
         ok(&["set-dos-name", v, &p, &format!("HOL{i:03}~1.JPE")]);
     }
     check(&img, &m);
-    no_stray_dos_names(&img, &m);
-    assert_eq!(ntfsls_names(&img, "/Documents and Settings/My Pictures", true).len(), 40);
 
     let pics = "/Documents and Settings/My Pictures";
     // delete a file that has a DOS name
     ok(&["rm", v, &format!("{pics}/Holiday picture number 00.jpeg")]);
     m.remove(&format!("{pics}/Holiday picture number 00.jpeg"));
+    check(&img, &m);
     // rename one in place
     ok(&["mv", v, &format!("{pics}/Holiday picture number 01.jpeg"), &format!("{pics}/Renamed holiday picture.jpeg")]);
     let b = m.remove(&format!("{pics}/Holiday picture number 01.jpeg")).unwrap();
     m.insert(format!("{pics}/Renamed holiday picture.jpeg"), b);
+    check(&img, &m);
     // move one into another folder
     ok(&["mv", v, &format!("{pics}/Holiday picture number 02.jpeg"), "/Archive Folder/Holiday picture number 02.jpeg"]);
     let b = m.remove(&format!("{pics}/Holiday picture number 02.jpeg")).unwrap();
     m.insert("/Archive Folder/Holiday picture number 02.jpeg".into(), b);
     check(&img, &m);
-    no_stray_dos_names(&img, &m);
 
     // move a whole folder (with a DOS name, holding files with DOS names)
     ok(&["mv", v, pics, "/Archive Folder/My Pictures"]);
@@ -607,5 +677,4 @@ fn windows_style_short_names() {
         m.insert(k.replacen(pics, "/Archive Folder/My Pictures", 1), b);
     }
     check(&img, &m);
-    no_stray_dos_names(&img, &m);
 }
