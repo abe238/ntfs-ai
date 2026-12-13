@@ -178,7 +178,7 @@ fn check_space(fs: &Filesystem, dev: &str, len: u64, target: &str) -> BoxResult<
 }
 
 /// Free and total bytes of the file system holding `path`.
-fn host_space(path: &str) -> Option<(u64, u64)> {
+pub(crate) fn host_space(path: &str) -> Option<(u64, u64)> {
     let c = std::ffi::CString::new(path).ok()?;
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {

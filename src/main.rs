@@ -7,6 +7,7 @@ macro_rules! out {
 
 mod crash;
 mod drives;
+mod extras_read;
 mod mount;
 mod rust_engine;
 
@@ -28,6 +29,18 @@ read-only commands:
   info  <volume>                       volume size and free space
   ls    <volume> [path] [-l]           list a directory (default /)
   get   <volume> <ntfs-path> <local>   copy a file out (refuses to overwrite <local>)
+  streams <volume> <path>              list a file's named data streams (e.g. Zone.Identifier) with sizes
+  stream get <volume> <path> <name> <local>   copy one named stream out (refuses to overwrite)
+  xattrs <volume> <path>               list extended attributes (names, sizes)
+  owner  <volume> <path>               the file's Windows owner, group and permissions
+  changes <volume> [--since <usn>] [--limit N]   the change journal: what changed, when, why
+                                       (default 1000 records; prints the --since to continue)
+  rescue <device-or-image> <out-image> [--map <file>] [--resume]
+                                       copy every readable byte of a failing drive to a new
+                                       image (zeros where unreadable, ranges listed in --map).
+                                       Reads the source only. Needs about twice its size free
+                                       beside <out-image> (an archive, <out-image>.rescue, is
+                                       kept if ranges were unreadable, for --resume)
 
 write commands:
   put   <volume> <local> <ntfs-path>   copy a file in (refuses to overwrite), then verify it
@@ -134,7 +147,7 @@ fn main() -> ExitCode {
         let messages = MESSAGES.with(|m| list(&m.borrow(), true));
         let entries = ENTRIES.with(|e| list(&e.borrow(), false));
         let mut doc = format!("{{\"ok\":{},\"command\":{},\"messages\":{messages}", result.is_ok(), json_str(&args[0]));
-        if matches!(args[0].as_str(), "ls" | "drives") && result.is_ok() {
+        if matches!(args[0].as_str(), "ls" | "drives" | "streams" | "xattrs" | "owner" | "changes" | "rescue") && result.is_ok() {
             doc.push_str(&format!(",\"entries\":{entries}"));
         }
         if let Err(e) = &result {
@@ -278,6 +291,9 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
             let verb = if dry_run { "would be" } else { "is" };
             return Err(format!("{cmd} {verb} refused: {e}").into());
         }
+    }
+    if extras_read::handles(cmd) {
+        return extras_read::run(cmd, dev, rest);
     }
     match cmd {
         "info" | "check" | "replay-log" => need(0)?,
