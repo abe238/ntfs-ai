@@ -5,6 +5,7 @@ macro_rules! out {
     ($($t:tt)*) => { $crate::emit(format!($($t)*)) };
 }
 
+mod crash;
 mod mount;
 mod rust_engine;
 
@@ -96,6 +97,11 @@ fn main() -> ExitCode {
         }
     };
     rust_engine::MIN_FREE_PCT.store(min_free, std::sync::atomic::Ordering::Relaxed);
+    crash::offer_report();
+    crash::install(args.first().map(String::as_str));
+    if std::env::var_os("NTFSW_TEST_PANIC").is_some() {
+        panic!("test crash on \"Mamá's photos\" at /Users/someone/secret.jpg, serial 1A2B3C4D5E6F7081");
+    }
     let undo = match take_value(&mut args, "--undo") {
         Ok(v) => v,
         Err(e) => {

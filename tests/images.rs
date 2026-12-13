@@ -1301,3 +1301,32 @@ fn mount_in_finder() {
     check(&img, &model); // .DS_Store, ._a.txt and gone.txt are not on the volume
     assert!(ok(&["check", v]).contains("dirty flag: clear"));
 }
+
+/// After a crash, the next run offers a GitHub issue link once, with no
+/// names, paths or serial numbers in it.
+#[test]
+fn crash_report_link_has_no_personal_data() {
+    let s = Scratch::new("crash");
+    let home = s.path("home");
+    fs::create_dir(&home).unwrap();
+    let run = |panic: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ntfsw"));
+        c.env("HOME", &home).args(["info", "/nonexistent.img"]);
+        if panic {
+            c.env("NTFSW_TEST_PANIC", "1");
+        }
+        let out = c.output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let (ok, _) = run(true);
+    assert!(!ok);
+    let (_, err) = run(false);
+    assert!(err.contains("github.com/abe238/MacOS-NTFS-Writer/issues/new?title="), "{err}");
+    let link = err.lines().find(|l| l.contains("issues/new")).unwrap();
+    for leak in ["Mam", "photos", "secret", "someone", "Users", "1A2B3C4D", "nonexistent"] {
+        assert!(!link.contains(leak), "link leaks {leak:?}: {link}");
+    }
+    assert!(link.contains("command%3A%20info") && link.contains("src%2Fmain.rs"), "{link}");
+    let (_, err) = run(false);
+    assert!(!err.contains("issues/new"), "the link shows once: {err}");
+}
