@@ -807,3 +807,59 @@ fn set_dos_name(img: &Path, path: &str, dos: &str) {
     let out = Command::new(tools().join("ntfs-set-dosname")).arg(img).args([path, dos]).output().unwrap();
     assert!(out.status.success(), "ntfs-set-dosname {path} {dos}: {}", String::from_utf8_lossy(&out.stderr));
 }
+
+/// A volume Windows was cut off while writing to: its journal holds work.
+/// `replay-log` must make every file read back as Windows' own recovery left
+/// it, and leave a volume the checkers pass and ntfsw can write to.
+#[test]
+fn replay_log_matches_windows_recovery() {
+    let s = Scratch::new("replay");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let img = s.path("interrupted.img");
+    let out = Command::new("gunzip").arg("-c").arg(fixtures.join("windows-interrupted-1.img.gz")).output().unwrap();
+    assert!(out.status.success(), "gunzip failed");
+    fs::write(&img, out.stdout).unwrap();
+    let v = img.to_str().unwrap();
+
+    // Before: writes refused, the check reports pending journal work.
+    fails(&["mkdir", v, "/x"], "$LogFile holds records");
+    assert!(ok(&["check", v]).contains("after its last checkpoint"));
+    // The dry run writes nothing.
+    let before = fs::read(&img).unwrap();
+    assert!(ok(&["--dry-run", "replay-log", v]).contains("replay would make"));
+    assert!(fs::read(&img).unwrap() == before, "--dry-run replay-log changed the image");
+
+    let r = ok(&["replay-log", v]);
+    assert!(r.contains("journal now: $LogFile's restart area marks the volume clean"), "{r}");
+    let c = ok(&["check", v]);
+    assert!(c.contains("problems found: 0") && c.contains("clusters checked"), "{c}");
+    ntfsfix_clean(&img);
+    allocation_consistent(&img);
+    names_consistent(&img);
+
+    // Every file Windows recovered, byte for byte (by SHA-256), read by
+    // ntfs-3g's ntfscat. Not the `ntfs` crate: it reads past a file's
+    // initialized size, which Windows and ntfs-3g read as zeros, and this
+    // volume has such files (data written, size not yet recorded at the cut).
+    let tree = independent_tree(&img);
+    let manifest = fs::read_to_string(fixtures.join("windows-interrupted-1.recovered.manifest")).unwrap();
+    let mut n = 0;
+    for line in manifest.lines().filter(|l| !l.is_empty()) {
+        let f: Vec<&str> = line.split('\t').collect();
+        let key = format!("/{}", f[0]);
+        assert!(tree.contains_key(&key), "{key} missing after replay (independent parser)");
+        let cat = Command::new(tools().join("ntfscat")).arg(&img).arg(&key).output().unwrap();
+        assert!(cat.status.success(), "ntfscat {key} failed");
+        assert_eq!(cat.stdout.len().to_string(), f[1], "{key}: size");
+        let mut sh = Command::new("shasum").args(["-a", "256"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        sh.stdin.take().unwrap().write_all(&cat.stdout).unwrap();
+        let got = String::from_utf8(sh.wait_with_output().unwrap().stdout).unwrap();
+        assert_eq!(got.split_whitespace().next(), Some(f[2]), "{key}: content differs from Windows' recovery");
+        n += 1;
+    }
+    assert!(n > 200, "manifest too short: {n}");
+
+    // And the volume is now writable.
+    ok(&["mkdir", v, "/after-replay"]);
+    ntfsfix_clean(&img);
+}

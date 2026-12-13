@@ -25,6 +25,11 @@ write commands:
   rm    <volume> <ntfs-path>           remove a file or an empty directory
   mv    <volume> <old> <new>           rename or move (refuses to overwrite)
 
+repair commands:
+  check      <volume>                  read-only check of the volume's structures
+  replay-log <volume>                  redo what the Windows journal holds, as Windows does at
+                                       mount, and leave the journal clean (the dirty flag stays)
+
 --dry-run       open the volume read-only and report what a write command would do,
                 including whether Windows left the volume unsafe to write
 --allow-device  required for write commands on a /dev path (images need nothing)
@@ -85,7 +90,7 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
     let cmd = args[0].as_str();
     let dev = args[1].as_str();
     let rest = &args[2..];
-    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv");
+    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv" | "replay-log");
     let need = |n: usize| -> BoxResult<()> {
         if rest.len() != n {
             return Err(format!("{cmd} takes {n} argument(s) after the volume; see --help").into());
@@ -123,14 +128,14 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
     }
     // Refused with nothing written: a dirty volume, Windows hibernated or
     // Fast Startup, a $LogFile that may hold work. Checked read-only.
-    if writes {
+    if writes && cmd != "replay-log" {
         if let Err(e) = rust_engine::check_writable(dev) {
             let verb = if dry_run { "would be" } else { "is" };
             return Err(format!("{cmd} {verb} refused: {e}").into());
         }
     }
     match cmd {
-        "info" => need(0)?,
+        "info" | "check" | "replay-log" => need(0)?,
         "ls" if rest.len() > 1 => need(1)?,
         "get" | "put" | "mv" => need(2)?,
         "mkdir" | "rm" => need(1)?,
@@ -139,6 +144,15 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
     }
     if cmd == "info" {
         return rust_engine::info(dev, boot_serial(dev)?);
+    }
+    if cmd == "check" {
+        return match rust_engine::check(dev)? {
+            true => Ok(()),
+            false => Err("the check found problems (listed above)".into()),
+        };
+    }
+    if cmd == "replay-log" {
+        return rust_engine::replay_log(dev, dry_run);
     }
     if dry_run && writes {
         return rust_engine::dry_run(cmd, dev, rest);

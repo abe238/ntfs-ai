@@ -273,3 +273,50 @@ fn run_inner(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()>
     }
     Ok(())
 }
+
+/// `check`: the library's read-only volume check. Writes nothing.
+pub fn check(dev: &str) -> BoxResult<bool> {
+    let mut io = fs_ntfs::block_io::PathIo::open_ro(std::path::Path::new(dev))?;
+    let r = fs_ntfs::fsck::check_io(&mut io)?;
+    println!("dirty flag: {}", if r.dirty { "set" } else { "clear" });
+    println!("journal: {}", r.logfile.describe());
+    println!("records checked: {}", r.records_scanned);
+    if r.clusters_scanned == 0 {
+        println!("cluster bitmap: not compared (the journal holds work; compared after a replay)");
+    } else {
+        println!("clusters checked: {}", r.clusters_scanned);
+    }
+    println!("problems found: {}", r.findings.len());
+    for f in r.findings.iter().take(20) {
+        println!("  {f:?}");
+    }
+    Ok(r.findings.is_empty())
+}
+
+/// `replay-log`: redo what the journal ($LogFile) holds, as Windows does when
+/// it mounts the volume, then leave the journal clean. The dirty flag is not
+/// touched. With `dry_run`, plan the replay and write nothing.
+pub fn replay_log(dev: &str, dry_run: bool) -> BoxResult<()> {
+    let path = std::path::Path::new(dev);
+    if dry_run {
+        let mut io = fs_ntfs::block_io::PathIo::open_ro(path)?;
+        let state = fs_ntfs::fsck::logfile_state_io(&mut io)?;
+        println!("journal now: {}", state.describe());
+        let plan = fs_ntfs::repair_plan::plan_fsck_io(&mut io, Default::default())?;
+        let writes: usize = plan.units.iter().map(|u| u.writes.len()).sum();
+        let bytes: usize = plan.units.iter().flat_map(|u| &u.writes).map(|w| w.after.len()).sum();
+        println!("replay would make {writes} writes ({bytes} bytes) in {} flush steps", plan.units.len());
+        println!("journal after: {}", plan.report.logfile.describe());
+        println!("dirty flag after: {} (never changed by replay-log)", if plan.report.dirty { "set" } else { "clear" });
+        return Ok(());
+    }
+    probe_device_flush(dev)?;
+    let r = fs_ntfs::fsck::replay_logfile(path)?;
+    println!(
+        "replayed: {} journal records read, {} changes applied, {} blocks written",
+        r.records, r.applied, r.blocks_written
+    );
+    let mut io = fs_ntfs::block_io::PathIo::open_ro(path)?;
+    println!("journal now: {}", fs_ntfs::fsck::logfile_state_io(&mut io)?.describe());
+    Ok(())
+}
