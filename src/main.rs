@@ -5,6 +5,7 @@ macro_rules! out {
     ($($t:tt)*) => { $crate::emit(format!($($t)*)) };
 }
 
+mod extras_write;
 mod mount;
 mod rust_engine;
 
@@ -32,6 +33,24 @@ write commands:
   mkdir <volume> <ntfs-path>           make one directory
   rm    <volume> <ntfs-path>           remove a file or an empty directory
   mv    <volume> <old> <new>           rename or move (refuses to overwrite)
+  label <volume> <new-label>           set the volume label
+  attrib <volume> <path> [+h|-h] [+r|-r] [+s|-s]
+                                       set or clear hidden, read-only, system;
+                                       with no flags, print the attributes (read-only)
+  touch <volume> <path> --mtime <unix-seconds> [--created <unix-seconds>]
+                                       set the modification and/or creation time
+  ln    <volume> <existing> <new>      make a hard link (refuses to overwrite)
+  ln -s <volume> <target> <new>        make a symbolic link to <target>
+  stream put <volume> <path> <name> <local>
+                                       write <local> into the named stream <path>:<name>, then verify it
+  stream rm  <volume> <path> <name>    remove the named stream <path>:<name>
+
+format (erases the target):
+  format <image-or-device> [--label L] [--cluster N] [--force] [--erase <device>]
+                                       make a new, empty NTFS volume. An image must already
+                                       exist at its size (mkfile -n 64m x.img) and is refused
+                                       if it holds a volume, unless --force. A device needs
+                                       --allow-device and --erase repeating its /dev path
 
 mount:
   mount <volume> [mountpoint]          show the volume in Finder (default /Volumes/<label> under
@@ -103,6 +122,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    extras_write::normalize(&mut args);
     if args.len() < 2 || args[0] == "-h" || args[0] == "--help" {
         eprint!("{USAGE}");
         return ExitCode::from(2);
@@ -211,7 +231,8 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
     let cmd = args[0].as_str();
     let dev = args[1].as_str();
     let rest = &args[2..];
-    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv" | "replay-log" | "undo-replay") || (cmd == "mount" && write_mount);
+    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv" | "replay-log" | "undo-replay") || (cmd == "mount" && write_mount)
+        || extras_write::writes(cmd, rest);
     let need = |n: usize| -> BoxResult<()> {
         if rest.len() != n {
             return Err(format!("{cmd} takes {n} argument(s) after the volume; see --help").into());
@@ -247,6 +268,9 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
             }
         }
     }
+    if cmd == "format" {
+        return extras_write::format(dev, rest, dry_run, allow_device, expect_serial);
+    }
     // Refused with nothing written: a dirty volume, Windows hibernated or
     // Fast Startup, a $LogFile that may hold work. Checked read-only.
     // One writer per volume: a mount holds this lock until it is ejected, and
@@ -257,6 +281,9 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
             let verb = if dry_run { "would be" } else { "is" };
             return Err(format!("{cmd} {verb} refused: {e}").into());
         }
+    }
+    if extras_write::handles(cmd) {
+        return extras_write::run(cmd, dev, rest, dry_run);
     }
     match cmd {
         "info" | "check" | "replay-log" => need(0)?,
