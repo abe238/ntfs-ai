@@ -16,3 +16,9 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    8.3 name stayed, and the delete still reported success. Moving such a file to
    another folder was refused. Covered by `windows_style_short_names` and the
    name check (`names_consistent`) in tests/images.rs.
+
+3. `move_to_io` and `add_file_name_io` (src/write.rs): move a directory into
+   another directory. The new name and index entry keep the directory flag, and
+   a move into the directory itself or below it is refused by walking the new
+   parent's ancestors by record number (so a case-changed path cannot slip
+   past). Before, any directory move across folders was refused.

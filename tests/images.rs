@@ -323,6 +323,13 @@ fn basic_operations_and_unicode_names() {
     fails(&["rm", v, "/Docs"], "not empty");
     fails(&["mv", v, "/Docs/small.txt", "/Docs/empty.txt"], "File exists");
     fails(&["mv", v, "/Docs", "/Docs/2007/inside"], "Invalid argument");
+    // The same move spelled in another case must be refused too (the Rust
+    // engine looks names up case-insensitively, ntfs-3g does not find them)
+    for dest in ["/docs/2007/inside", "/DOCS/inside"] {
+        let r = ntfsw(&["mv", v, "/Docs", dest]);
+        assert!(!r.ok && (r.stderr.contains("Invalid argument") || r.stderr.contains("No such file")),
+            "mv /Docs {dest}: {}", r.stderr);
+    }
     fails(&["rm", v, "/Nope/x"], "No such file");
     fails(&["put", v, s.path("src.bin").to_str().unwrap(), "/Nope/x"], "No such file");
     fails(&["mkdir", v, "/bad:name"], "bad:name"); // refused; wording differs by engine
@@ -446,6 +453,64 @@ fn full_volume_and_fragmentation() {
     }
     put_bytes(&s, &img, &pseudo_random(8 << 20, 7), "/fragmented.bin", &mut m);
     check(&img, &m);
+}
+
+#[test]
+fn extreme_fragmentation() {
+    // Free space in single clusters: a file needing hundreds of runs. Its run
+    // list may not fit one MFT record. Either engine must then store it
+    // correctly or refuse it with nothing changed; never half-write it.
+    let s = Scratch::new("frag");
+    let img = make_image(&s, 8, 4096);
+    let v = img.to_str().unwrap();
+    let mut m = Model::new();
+    ok(&["mkdir", v, "/f"]);
+    m.insert("/f".into(), None);
+    let mut i = 0u64;
+    loop {
+        let src = s.path("c.bin");
+        let data = pseudo_random(4096, 1000 + i);
+        fs::write(&src, &data).unwrap();
+        let target = format!("/f/c{i:05}.bin");
+        let r = ntfsw(&["put", v, src.to_str().unwrap(), &target]);
+        if !r.ok {
+            break;
+        }
+        m.insert(target, Some(data));
+        i += 1;
+        assert!(i < 5000, "volume never filled");
+    }
+    let names: Vec<String> = m.iter().filter(|(_, v)| v.is_some()).map(|(k, _)| k.clone()).collect();
+    for (j, k) in names.iter().enumerate() {
+        if j % 2 == 0 {
+            ok(&["rm", v, k]);
+            m.remove(k);
+        }
+    }
+    check(&img, &m);
+    let free = || ntfsw(&["info", v]).stdout.lines().find(|l| l.starts_with("free ")).unwrap().to_string();
+    // Either stored whole, or refused with no file and no clusters kept.
+    let mut try_put = |name: &str, clusters: usize, seed: u64| -> bool {
+        let before = free();
+        let data = pseudo_random(clusters * 4096, seed);
+        let src = s.path("big.bin");
+        fs::write(&src, &data).unwrap();
+        let r = ntfsw(&["put", v, src.to_str().unwrap(), name]);
+        if r.ok {
+            m.insert(name.into(), Some(data));
+        } else {
+            eprintln!("{name} ({clusters} clusters) refused: {}", r.stderr.trim());
+            assert!(!ntfsw(&["ls", v, "/"]).stdout.contains(&name[1..]), "refused put left a file");
+            assert_eq!(free(), before, "a refused put kept clusters");
+        }
+        check(&img, &m);
+        r.ok
+    };
+    // 100 scattered clusters: the run list fits one MFT record
+    let small = try_put("/hundred-runs.bin", 100, 8);
+    // 400: it does not; needs an attribute list, or a clean refusal
+    let big = try_put("/scattered.bin", 400, 9);
+    eprintln!("100 runs stored: {small}; 400 runs stored: {big}");
 }
 
 #[test]
