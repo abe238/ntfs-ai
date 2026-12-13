@@ -17,6 +17,7 @@ mkdir -p "$src" "$out"
 # build from a copy so the submodule stays clean
 (cd "$root/vendor/ntfs-3g" && git archive HEAD) | tar -x -C "$src"
 cd "$src"
+trap 'st=$?; [ "$st" = 0 ] || { echo "build failed; the end of $src/build.log:"; tail -40 build.log 2>/dev/null; }' EXIT
 ./autogen.sh >build.log 2>&1
 ./configure --disable-ntfs-3g --enable-ntfsprogs --disable-crypto --disable-shared >>build.log 2>&1
 make -j"$(getconf _NPROCESSORS_ONLN)" >>build.log 2>&1
