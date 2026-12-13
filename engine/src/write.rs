@@ -13384,7 +13384,9 @@ mod tests {
                 ("/a/f", "/nowhere", "g", crate::error::Kind::NotFound),
                 ("/a/f", "/a/f", "g", crate::error::Kind::NotDirectory),
                 ("/a/f", "/b", "bad:name", crate::error::Kind::Invalid),
-                ("/a/d", "/b", "d", crate::error::Kind::Refused),
+                // Patch 3 allows directory moves; only a move into itself or below it is refused.
+                ("/a", "/a/d", "x", crate::error::Kind::Invalid),
+                ("/a", "/a", "x", crate::error::Kind::Invalid),
                 ("/$MFT", "/b", "m", crate::error::Kind::Refused),
                 ("/a/f", "/$Extend", "g", crate::error::Kind::Refused),
             ] {
