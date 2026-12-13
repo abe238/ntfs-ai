@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Read-write access to NTFS volumes on macOS from the command line, in pure Rust"
+repository = "https://github.com/abe238/MacOS-NTFS-Writer"
+readme = "README.md"
+keywords = ["ntfs", "macos", "filesystem", "windows", "usb"]
+categories = ["command-line-utilities", "filesystem"]
 publish = false
 
 [dependencies]

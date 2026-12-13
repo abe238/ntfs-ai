@@ -1,0 +1,63 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build a universal binary
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir dist
+          lipo -create -output dist/ntfsw \
+            target/aarch64-apple-darwin/release/ntfsw target/x86_64-apple-darwin/release/ntfsw
+          cp README.md LICENSE-MIT LICENSE-APACHE dist/ && mkdir dist/rust-fs-ntfs && cp vendor/rust-fs-ntfs/{LICENSE-MIT,LICENSE-APACHE,NOTICE,THIRD-PARTY-LICENSES.md} dist/rust-fs-ntfs/
+          name="ntfsw-${GITHUB_REF_NAME}-macos-universal"
+          tar -czf "$name.tar.gz" -C dist .
+          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: ntfsw-*
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: |
+          cargo build --release
+          mkdir dist
+          cp target/release/ntfsw README.md LICENSE-MIT LICENSE-APACHE dist/
+          mkdir dist/rust-fs-ntfs && cp vendor/rust-fs-ntfs/{LICENSE-MIT,LICENSE-APACHE,NOTICE,THIRD-PARTY-LICENSES.md} dist/rust-fs-ntfs/
+          name="ntfsw-${GITHUB_REF_NAME}-linux-x86_64"
+          tar -czf "$name.tar.gz" -C dist .
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: ntfsw-*
+
+  publish:
+    needs: [macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes ntfsw-*

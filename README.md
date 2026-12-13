@@ -28,8 +28,15 @@ ntfsw rm   /dev/disk4s1 /Downloads/old-installer.exe
 
 ## Install
 
+Download `ntfsw` for macOS (Apple silicon and Intel in one binary) or Linux from the
+[releases page](https://github.com/abe238/MacOS-NTFS-Writer/releases), check it against its `.sha256`
+file, and put it on your `PATH`. A binary downloaded with a browser is quarantined by macOS; clear that
+with `xattr -d com.apple.quarantine ntfsw`.
+
+Or build it from source with Rust installed:
+
 ```sh
-git clone --recursive https://github.com/abe238/MacOS-NTFS-Writer
+git clone https://github.com/abe238/MacOS-NTFS-Writer
 cd MacOS-NTFS-Writer
 cargo build --release          # target/release/ntfsw
 ```
@@ -93,15 +100,26 @@ name typed on a Mac matches the same name typed on a PC.
 
 A mount (FSKit or FUSE) can sit on top of the same core.
 
-Current limits: `put` holds the file in memory while it copies, and a file scattered into more than
-about 100 fragments is refused cleanly.
+`put` copies and verifies in 8 MB chunks, so memory use does not grow with the file: a 4.4 GB copy
+onto a copy of a real 500 GB drive's structures peaked at 30 MB. The copy is written under a temporary name,
+`.ntfsw-partial-<number>`, and gets its real name only after it reads back identical, so a copy that
+is cut off is easy to spot.
+
+Current limit: a file that would be scattered into more than about 100 fragments is refused cleanly,
+leaving nothing behind on the drive.
 
 ## Testing
 
 ```sh
+git submodule update --init    # ntfs-3g sources, for the reference tools only
 scripts/build-ntfsprogs.sh     # reference tools for the tests (mkntfs, ntfsfix, ntfsclone, ...)
+cargo build --release --examples
 cargo test --release
 ```
+
+The tests keep 5% of the disk that holds the temp folder free: they refuse to start below that, and
+stop any image restore that would bring free space under it. Set `NTFSW_TEST_FREE_PCT` to another
+percentage, or 0 to turn the floor off.
 
 Every test builds a fresh NTFS volume, runs the real `ntfsw` binary against it, and after each step
 checks the volume four independent ways:
@@ -118,9 +136,10 @@ split into single clusters, 512-byte clusters, Windows 8.3 names, folder moves, 
 volumes, and journal replay on a volume Windows itself wrote (`tests/fixtures`). One test damages
 volumes on purpose to prove the checks catch it.
 
-On real hardware, the guided first run has passed end to end on a 2 TB USB drive formatted at the
-factory and since checked clean by Windows `chkdsk`: rehearsal, then copy, verify, rename and delete on
-the drive itself, then a timed 128 MB write, with every check clean afterward.
+On real hardware, the guided first run has passed end to end on two USB drives: a 2 TB drive formatted
+at the factory, on macOS, and a 500 GB drive Windows had used for years, on Linux, after Windows
+`chkdsk` repaired it. Each run did a rehearsal, then copy, verify, rename and delete on the drive
+itself, then a timed 128 MB write, with every check clean afterward.
 
 Real volumes keep the check honest too. When the read-only check stops a trial, the script saves the
 volume's metadata (reading only). If Windows `chkdsk` passes that volume, the file goes into a private
