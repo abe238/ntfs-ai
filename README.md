@@ -2,8 +2,8 @@
 
 Write to NTFS drives on macOS. Free, open source, pure Rust, no kernel extension.
 
-macOS reads NTFS but will not write to it. `ntfsw` fills that gap from the command line: copy files on
-and off a Windows drive, make folders, rename, move and delete, straight from your Mac.
+macOS reads NTFS but will not write to it. `ntfsw` fills that gap: open a Windows drive in Finder, or
+copy files on and off it, make folders, rename, move and delete from the command line.
 
 ```sh
 ntfsw ls   /dev/disk4s1 /Photos
@@ -28,6 +28,8 @@ ntfsw rm   /dev/disk4s1 /Downloads/old-installer.exe
 - **An interrupted write is never mistaken for a clean one.** The drive is marked "needs checking" before
   the first write and unmarked only after everything reached the disk. Pull the cable mid-copy and
   Windows runs a full check the next time it sees the drive; `ntfsw` refuses to write to it until then.
+- **Built for scripts and AI agents.** `--json` prints one JSON object per command (folder listings
+  included) and never stops to ask a question.
 - **It warns before filling a drive.** A copy that would leave less than 5% free asks first in a
   terminal and stops in a script. `--min-free 0` turns that off, `--min-free 2` sets 2%.
 
@@ -68,6 +70,36 @@ sudo ntfsw --allow-device --expect-serial <serial> put /dev/disk4s1 song.flac /M
 
 Writes go through the block device (`/dev/diskNsM`); the raw `/dev/rdiskNsM` node is not used.
 
+### In Finder
+
+```sh
+ntfsw mount disk.img                         # read-only; shows up in Finder
+ntfsw mount --write disk.img                 # read-write (preview, see below)
+diskutil unmount /dev/disk4s1                # a USB drive: take it from macOS first
+sudo ntfsw mount /dev/disk4s1
+```
+
+The drive appears in Finder like any other. Eject it in Finder (or press Ctrl-C) before unplugging;
+`ntfsw` then checks the volume and tells you it is safe to unplug. Nothing keeps running after the
+eject, and nothing needs installing: macOS's own network-drive support does the mounting, so there is
+no kernel extension, driver or Apple-signed component. Finder's hidden `._*` and `.DS_Store` files are
+kept off the Windows drive. On Linux, `mount` uses the kernel's own NTFS driver.
+
+Read-write in Finder is a preview until it passes repeated power-cut tests, each followed by a clean
+Windows `chkdsk` and every file's checksum intact. Until then it stays opt-in (`--write`, plus
+`--allow-device --expect-serial <serial>` for a real drive, as for any write), and the verified `put`,
+`mv` and `rm` commands are the safest way to change a drive.
+
+What to expect:
+
+- Deleting in Finder deletes for good: Finder asks first, and there is no Trash on the drive.
+- While a drive is mounted, other `ntfsw` commands that change it wait their turn: they refuse until it
+  is ejected.
+- If `ntfsw` is killed while a copy is running, Finder reports an error for that copy within seconds,
+  and the drive stays marked "needs checking" until Windows checks it.
+- A USB drive needs your password once each time you open it, as any tool reading a raw disk does.
+  Disk images need nothing.
+
 ### Drives Windows did not shut down cleanly
 
 Pull a drive out of a Windows PC without ejecting it and NTFS keeps the unfinished work in its journal.
@@ -107,6 +139,9 @@ is cut off is easy to spot.
 Current limit: a file that would be scattered into more than about 100 fragments is refused cleanly,
 leaving nothing behind on the drive.
 
+What it does not do (the NTFS engine does not support these yet): write into files Windows stored
+compressed, open EFS-encrypted files or BitLocker drives, resize a volume, or undelete files.
+
 ## Tested on real drives
 
 Every change runs against freshly built NTFS volumes, and each volume is checked several independent
@@ -127,7 +162,7 @@ every check clean afterward. Details for contributors are in [TESTING.md](TESTIN
 - MIT license ([LICENSE-MIT](LICENSE-MIT))
 
 at your option. The vendored rust-fs-ntfs engine uses the same terms (its license files are in
-`vendor/rust-fs-ntfs`).
+`vendor/rust-fs-ntfs`). The vendored nfsserve is BSD-3-Clause (`vendor/nfsserve/LICENSE`).
 
 Unless you explicitly state otherwise, any contribution you submit for inclusion in this project, as
 defined in the Apache-2.0 license, is dual licensed as above, without any additional terms or
@@ -140,6 +175,9 @@ The test suite uses separate tools under their own licenses; see [TESTING.md](TE
 The NTFS engine inside `ntfsw` is [rust-fs-ntfs](https://github.com/antimatter-studios/rust-fs-ntfs)
 by antimatter-studios, a pure-Rust NTFS library (MIT or Apache-2.0). `ntfsw` carries a few fixes to
 it, listed in `vendor/rust-fs-ntfs.PATCHES.md`.
+
+The Finder mount is served by [nfsserve](https://github.com/huggingface/nfsserve) from Hugging Face
+(BSD-3-Clause), with the changes in `vendor/nfsserve.PATCHES.md`.
 
 Thanks also to the [ntfs-3g](https://github.com/tuxera/ntfs-3g) project, whose tools check our work in
 the test suite, and to the [`ntfs`](https://crates.io/crates/ntfs) crate by Colin Finck, which reads

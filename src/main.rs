@@ -1,10 +1,18 @@
 //! ntfsw: read and write NTFS volumes on macOS from the command line.
 
+/// Prints a line of human output, or in `--json` mode keeps it as a message.
+macro_rules! out {
+    ($($t:tt)*) => { $crate::emit(format!($($t)*)) };
+}
+
+mod mount;
 mod rust_engine;
 
 use std::fs::File;
 use std::io::Read;
+use std::cell::RefCell;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const USAGE: &str = "\
 ntfsw: read and write NTFS volumes on macOS (pure Rust)
@@ -25,6 +33,11 @@ write commands:
   rm    <volume> <ntfs-path>           remove a file or an empty directory
   mv    <volume> <old> <new>           rename or move (refuses to overwrite)
 
+mount:
+  mount <volume> [mountpoint]          show the volume in Finder (default /Volumes/<label> under
+                                       sudo, else ~/NTFS/<label>); read-only unless --write.
+                                       Stays running until ejected; Ctrl-C ejects too
+
 repair commands:
   check      <volume>                  read-only check of the volume's structures
   replay-log <volume> --undo <file>    redo what the Windows journal holds, as Windows does at
@@ -32,6 +45,9 @@ repair commands:
                                        saves what it overwrites to <file>, a new file
   undo-replay <volume> <file>          put back what that replay overwrote
 
+--json          print one JSON object on stdout with ok, command and messages, plus
+                entries for ls or error on failure; never asks a question
+--write         with mount: allow changes (marks the volume in use until ejected)
 --dry-run       open the volume read-only and report what a write command would do,
                 including whether Windows left the volume unsafe to write
 --allow-device  required for write commands on a /dev path (images need nothing)
@@ -56,9 +72,11 @@ fn main() -> ExitCode {
         print!("{USAGE}");
         return ExitCode::SUCCESS;
     }
+    JSON.store(take_flag(&mut args, "--json"), Ordering::Relaxed);
     let dry_run = take_flag(&mut args, "--dry-run");
     let allow_device = take_flag(&mut args, "--allow-device");
     let long = take_flag(&mut args, "-l");
+    let write_mount = take_flag(&mut args, "--write");
     let expect_serial = match take_value(&mut args, "--expect-serial") {
         Ok(v) => v,
         Err(e) => {
@@ -89,13 +107,73 @@ fn main() -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
-    match run(&args, dry_run, allow_device, long, expect_serial.as_deref(), undo.as_deref()) {
+    let result = run(&args, dry_run, allow_device, long, write_mount, expect_serial.as_deref(), undo.as_deref());
+    if json_mode() {
+        let list = |v: &Vec<String>, quote: bool| -> String {
+            let items: Vec<String> = v.iter().map(|m| if quote { json_str(m) } else { m.clone() }).collect();
+            format!("[{}]", items.join(","))
+        };
+        let messages = MESSAGES.with(|m| list(&m.borrow(), true));
+        let entries = ENTRIES.with(|e| list(&e.borrow(), false));
+        let mut doc = format!("{{\"ok\":{},\"command\":{},\"messages\":{messages}", result.is_ok(), json_str(&args[0]));
+        if args[0] == "ls" && result.is_ok() {
+            doc.push_str(&format!(",\"entries\":{entries}"));
+        }
+        if let Err(e) = &result {
+            doc.push_str(&format!(",\"error\":{}", json_str(&e.to_string())));
+        }
+        println!("{doc}}}");
+    }
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("ntfsw: {e}");
             ExitCode::FAILURE
         }
     }
+}
+
+static JSON: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static MESSAGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// `ls` entries, each already a JSON object.
+    static ENTRIES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn json_mode() -> bool {
+    JSON.load(Ordering::Relaxed)
+}
+
+pub(crate) fn emit(line: String) {
+    if json_mode() {
+        MESSAGES.with(|m| m.borrow_mut().push(line));
+    } else {
+        println!("{line}");
+    }
+}
+
+pub(crate) fn emit_entry(json_object: String) {
+    ENTRIES.with(|e| e.borrow_mut().push(json_object));
+}
+
+/// A JSON string literal for `s`.
+pub(crate) fn json_str(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
 }
 
 fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
@@ -118,11 +196,22 @@ fn take_value(args: &mut Vec<String>, flag: &str) -> Result<Option<String>, Stri
 
 type BoxResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_serial: Option<&str>, undo: Option<&str>) -> BoxResult<()> {
+/// Take the advisory lock that says this process is the volume's only writer.
+fn own_volume(dev: &str, cmd: &str) -> BoxResult<File> {
+    use std::os::unix::io::AsRawFd;
+    let f = File::open(dev).map_err(|e| format!("{dev}: {e}"))?;
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let what = if cmd == "mount" { "mount it" } else { "change it" };
+        return Err(format!("{dev} is already open in ntfsw (mounted, or another command is writing); eject it or wait, then {what} again").into());
+    }
+    Ok(f)
+}
+
+fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mount: bool, expect_serial: Option<&str>, undo: Option<&str>) -> BoxResult<()> {
     let cmd = args[0].as_str();
     let dev = args[1].as_str();
     let rest = &args[2..];
-    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv" | "replay-log" | "undo-replay");
+    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv" | "replay-log" | "undo-replay") || (cmd == "mount" && write_mount);
     let need = |n: usize| -> BoxResult<()> {
         if rest.len() != n {
             return Err(format!("{cmd} takes {n} argument(s) after the volume; see --help").into());
@@ -143,7 +232,7 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
             let id = identity(dev)?;
             check_not_protected(dev, &id)?;
             if dry_run {
-                println!("volume: label \"{}\", serial {}", id.label, id.serial);
+                out!("volume: label \"{}\", serial {}", id.label, id.serial);
             } else {
                 if !allow_device {
                     return Err("writing to a device needs --allow-device (try --dry-run first)".into());
@@ -160,6 +249,9 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
     }
     // Refused with nothing written: a dirty volume, Windows hibernated or
     // Fast Startup, a $LogFile that may hold work. Checked read-only.
+    // One writer per volume: a mount holds this lock until it is ejected, and
+    // every write command takes it too, so they never run at the same time.
+    let _owner = if (writes || cmd == "mount") && !dry_run { Some(own_volume(dev, cmd)?) } else { None };
     if writes && !matches!(cmd, "replay-log" | "undo-replay") {
         if let Err(e) = rust_engine::check_writable(dev) {
             let verb = if dry_run { "would be" } else { "is" };
@@ -172,7 +264,15 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
         "get" | "put" | "mv" => need(2)?,
         "mkdir" | "rm" | "undo-replay" => need(1)?,
         "ls" => {}
+        "mount" if rest.len() > 1 => need(1)?,
+        "mount" => {}
         other => return Err(format!("unknown command {other}; see --help").into()),
+    }
+    if cmd == "mount" {
+        if dry_run {
+            return Err("mount has no --dry-run; it is read-only unless --write is given".into());
+        }
+        return mount::mount(dev, rest.first().map(String::as_str), write_mount);
     }
     if cmd == "info" {
         return rust_engine::info(dev, boot_serial(dev)?);

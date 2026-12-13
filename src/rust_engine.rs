@@ -62,13 +62,13 @@ pub fn info(dev: &str, serial: String) -> BoxResult<()> {
     let st = fs.volume_stats()?;
     let total = vi.total_clusters * u64::from(vi.cluster_size);
     let free = st.free_clusters * u64::from(vi.cluster_size);
-    println!("label \"{}\"", vi.volume_name);
-    println!("serial {serial}");
-    println!("size {total} bytes ({})", crate::human(total));
-    println!("free {free} bytes ({})", crate::human(free));
+    out!("label \"{}\"", vi.volume_name);
+    out!("serial {serial}");
+    out!("size {total} bytes ({})", crate::human(total));
+    out!("free {free} bytes ({})", crate::human(free));
     match check_writable(dev) {
-        Ok(()) => println!("writable: yes"),
-        Err(e) => println!("writable: no, {e}"),
+        Ok(()) => out!("writable: yes"),
+        Err(e) => out!("writable: no, {e}"),
     }
     Ok(())
 }
@@ -92,11 +92,11 @@ pub fn dry_run(cmd: &str, dev: &str, rest: &[String]) -> BoxResult<()> {
             let meta = std::fs::metadata(&rest[0]).map_err(|e| format!("{}: {e}", rest[0]))?;
             absent(&rest[1])?;
             check_space(&fs, dev, meta.len(), &rest[1])?;
-            println!("would copy {} ({} bytes) to {}", rest[0], meta.len(), rest[1]);
+            out!("would copy {} ({} bytes) to {}", rest[0], meta.len(), rest[1]);
         }
         "mkdir" => {
             absent(&rest[0])?;
-            println!("would create directory {}", rest[0]);
+            out!("would create directory {}", rest[0]);
         }
         "rm" => {
             let st = fs.stat(&rest[0]).map_err(not_found)?;
@@ -104,15 +104,15 @@ pub fn dry_run(cmd: &str, dev: &str, rest: &[String]) -> BoxResult<()> {
                 if dir_len(&fs, &rest[0])? > 0 {
                     return Err(format!("{}: directory not empty", rest[0]).into());
                 }
-                println!("would remove {} (empty directory)", rest[0]);
+                out!("would remove {} (empty directory)", rest[0]);
             } else {
-                println!("would remove {} (file of {} bytes)", rest[0], st.size);
+                out!("would remove {} (file of {} bytes)", rest[0], st.size);
             }
         }
         "mv" => {
             fs.stat(&rest[0]).map_err(not_found)?;
             absent(&rest[1])?;
-            println!("would move {} to {}", rest[0], rest[1]);
+            out!("would move {} to {}", rest[0], rest[1]);
         }
         _ => unreachable!(),
     }
@@ -165,7 +165,7 @@ fn check_space(fs: &Filesystem, dev: &str, len: u64, target: &str) -> BoxResult<
         return Ok(());
     }
     let msg = format!("{target}: after this copy {}, under {pct}%; the copy may fail or slow down", low.join(" and "));
-    if std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+    if !crate::json_mode() && std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
         eprint!("ntfsw: {msg}. Go on anyway? [y/N] ");
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
@@ -357,12 +357,19 @@ fn run_inner(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()>
             entries.sort_by(|a, b| a.name.cmp(&b.name));
             for e in entries {
                 let dir = e.file_type == FileType::Directory;
-                if long {
+                let size = if long && !dir {
                     let full = if path.ends_with('/') { format!("{path}{}", e.name) } else { format!("{path}/{}", e.name) };
-                    let st = fs.stat(&full)?;
-                    println!("{} {:>14} {}", if dir { 'd' } else { '-' }, if dir { 0 } else { st.size }, e.name);
+                    Some(fs.stat(&full)?.size)
                 } else {
-                    println!("{}{}", e.name, if dir { "/" } else { "" });
+                    None
+                };
+                if crate::json_mode() {
+                    let size = size.map(|n| format!(",\"size\":{n}")).unwrap_or_default();
+                    crate::emit_entry(format!("{{\"name\":{},\"dir\":{dir}{size}}}", crate::json_str(&e.name)));
+                } else if long {
+                    out!("{} {:>14} {}", if dir { 'd' } else { '-' }, size.unwrap_or(0), e.name);
+                } else {
+                    out!("{}{}", e.name, if dir { "/" } else { "" });
                 }
             }
         }
@@ -420,7 +427,7 @@ fn run_inner(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()>
                 let _ = fs.unlink(&part);
                 return Err(format!("{target}: copied and verified, but naming it failed ({e}); nothing kept").into());
             }
-            println!("copied and verified {len} bytes to {target}");
+            out!("copied and verified {len} bytes to {target}");
         }
         "mkdir" => {
             if exists(&fs, &rest[0]) {
@@ -464,17 +471,17 @@ fn run_inner(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()>
 pub fn check(dev: &str) -> BoxResult<bool> {
     let mut io = fs_ntfs::block_io::PathIo::open_ro(std::path::Path::new(dev))?;
     let r = fs_ntfs::fsck::check_io(&mut io)?;
-    println!("dirty flag: {}", if r.dirty { "set" } else { "clear" });
-    println!("journal: {}", r.logfile.describe());
-    println!("records checked: {}", r.records_scanned);
+    out!("dirty flag: {}", if r.dirty { "set" } else { "clear" });
+    out!("journal: {}", r.logfile.describe());
+    out!("records checked: {}", r.records_scanned);
     if r.clusters_scanned == 0 {
-        println!("cluster bitmap: not compared (the journal holds work; compared after a replay)");
+        out!("cluster bitmap: not compared (the journal holds work; compared after a replay)");
     } else {
-        println!("clusters checked: {}", r.clusters_scanned);
+        out!("clusters checked: {}", r.clusters_scanned);
     }
-    println!("problems found: {}", r.findings.len());
+    out!("problems found: {}", r.findings.len());
     for f in r.findings.iter().take(20) {
-        println!("  {f:?}");
+        out!("  {f:?}");
     }
     Ok(r.findings.is_empty())
 }
@@ -490,30 +497,30 @@ pub fn replay_log(dev: &str, dry_run: bool, serial: &str, undo: Option<&str>) ->
     let path = std::path::Path::new(dev);
     let mut io = fs_ntfs::block_io::PathIo::open_ro(path)?;
     let state = fs_ntfs::fsck::logfile_state_io(&mut io)?;
-    println!("journal now: {}", state.describe());
+    out!("journal now: {}", state.describe());
     if !state.needs_replay() {
         // Windows leaves a clean journal in a format the replayer may not
         // take (LFS 1.x after a clean eject); there is nothing in it to redo.
-        println!("nothing to replay: the journal holds no work; nothing written");
+        out!("nothing to replay: the journal holds no work; nothing written");
         return Ok(());
     }
     let plan = fs_ntfs::repair_plan::plan_fsck_io(&mut io, Default::default())?;
     let writes: Vec<&fs_ntfs::repair_plan::PlannedWrite> = plan.units.iter().flat_map(|u| &u.writes).collect();
     let bytes: usize = writes.iter().map(|w| w.after.len()).sum();
-    println!("replay {} {} writes ({bytes} bytes) in {} flush steps", if dry_run { "would make" } else { "makes" }, writes.len(), plan.units.len());
+    out!("replay {} {} writes ({bytes} bytes) in {} flush steps", if dry_run { "would make" } else { "makes" }, writes.len(), plan.units.len());
     if dry_run {
-        println!("journal after: {}", plan.report.logfile.describe());
-        println!("dirty flag after: {} (never changed by replay-log)", if plan.report.dirty { "set" } else { "clear" });
+        out!("journal after: {}", plan.report.logfile.describe());
+        out!("dirty flag after: {} (never changed by replay-log)", if plan.report.dirty { "set" } else { "clear" });
         return Ok(());
     }
     drop(io);
     let undo = undo.ok_or("replay-log needs --undo <new file> to save what it overwrites; nothing written")?;
     save_undo(undo, serial, &writes)?;
-    println!("undo saved: {undo} (restore with: ntfsw undo-replay <volume> {undo})");
+    out!("undo saved: {undo} (restore with: ntfsw undo-replay <volume> {undo})");
 
     probe_device_flush(dev)?;
     let r = fs_ntfs::fsck::replay_logfile(path)?;
-    println!(
+    out!(
         "replayed: {} journal records read, {} changes applied, {} blocks written",
         r.records, r.applied, r.blocks_written
     );
@@ -530,8 +537,8 @@ pub fn replay_log(dev: &str, dry_run: bool, serial: &str, undo: Option<&str>) ->
             return Err(format!("after the replay, offset {off} does not hold what the plan wrote; restore with undo-replay").into());
         }
     }
-    println!("verified: the volume holds every planned write ({} ranges)", last.len());
-    println!("journal now: {}", fs_ntfs::fsck::logfile_state_io(&mut io)?.describe());
+    out!("verified: the volume holds every planned write ({} ranges)", last.len());
+    out!("journal now: {}", fs_ntfs::fsck::logfile_state_io(&mut io)?.describe());
     Ok(())
 }
 
@@ -602,6 +609,6 @@ pub fn undo_replay(dev: &str, serial: &str, file: &str) -> BoxResult<()> {
         fs_ntfs::block_io::BlockIo::write_all_at(&mut io, *off, before)?;
     }
     fs_ntfs::block_io::BlockIo::sync(&mut io)?;
-    println!("restored {} writes; the volume is as it was before the replay", writes.len());
+    out!("restored {} writes; the volume is as it was before the replay", writes.len());
     Ok(())
 }

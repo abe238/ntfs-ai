@@ -599,6 +599,28 @@ fn interrupted_write_leaves_volume_marked() {
     assert!(!r.ok && r.stderr.contains("dirty"), "a marked volume refuses writes: {}", r.stderr);
 }
 
+/// `--json` prints one JSON object: messages, ls entries, and the error on
+/// failure, with names escaped.
+#[test]
+fn json_output_for_agents() {
+    let s = Scratch::new("json");
+    let img = make_image(&s, 32, 4096);
+    let v = img.to_str().unwrap();
+    let src = s.path("a.txt");
+    fs::write(&src, b"hello").unwrap();
+    ok(&["mkdir", v, "/Mamá's 2024"]);
+    let r = ntfsw(&["--json", "put", v, src.to_str().unwrap(), "/a.txt"]);
+    assert!(r.ok, "{}", r.stderr);
+    assert!(r.stdout.starts_with(r#"{"ok":true,"command":"put","messages":["copied and verified 5 bytes"#), "{}", r.stdout);
+    let out = ok(&["--json", "ls", v, "/", "-l"]);
+    assert!(out.contains(r#"{"name":"a.txt","dir":false,"size":5}"#), "{out}");
+    assert!(out.contains(r#"{"name":"Mamá's 2024","dir":true}"#), "{out}");
+    assert_eq!(out.lines().count(), 1, "one JSON document: {out}");
+    let r = ntfsw(&["--json", "put", v, src.to_str().unwrap(), "/a.txt"]);
+    assert!(!r.ok);
+    assert!(r.stdout.contains(r#""ok":false"#) && r.stdout.contains(r#""error":"/a.txt: already exists"}"#), "{}", r.stdout);
+}
+
 /// The longest name NTFS holds still copies, and a name Windows cannot use is
 /// refused before anything is copied, leaving nothing behind.
 #[test]
@@ -1186,4 +1208,96 @@ fn replay_log_matches_windows_recovery() {
     // And the volume is now writable.
     ok(&["mkdir", v, "/after-replay"]);
     ntfsfix_clean(&img);
+}
+
+/// `mount` serves the volume over a local NFS server and the system's own
+/// NFS client mounts it, with no root. Read-only refuses changes; --write takes
+/// ordinary file operations, keeps Finder's `._*` and `.DS_Store` files off the
+/// volume, and leaves it clean (dirty flag cleared) after the eject.
+#[cfg(target_os = "macos")]
+#[test]
+fn mount_in_finder() {
+    use std::process::Stdio;
+    let s = Scratch::new("mount");
+    let img = make_image(&s, 64, 4096);
+    let v = img.to_str().unwrap();
+    let src = s.path("a.txt");
+    fs::write(&src, b"hello").unwrap();
+    ok(&["put", v, src.to_str().unwrap(), "/a.txt"]);
+    let mp = s.path("mp");
+    fs::create_dir(&mp).unwrap();
+    let mp = mp.canonicalize().unwrap();
+    let mounted = |mp: &Path| {
+        let out = Command::new("mount").output().unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!(" on {} ", mp.display()))
+    };
+    // A failed assertion must not leave a mount or a server behind.
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = Command::new("/usr/sbin/diskutil").args(["unmount", "force"]).arg(&self.0).output();
+        }
+    }
+    let _guard = Guard(mp.clone());
+    let start = |extra: &[&str]| {
+        let child = Command::new(env!("CARGO_BIN_EXE_ntfsw"))
+            .args(extra)
+            .args(["mount", v, mp.to_str().unwrap()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        for _ in 0..40 {
+            if mounted(&mp) {
+                return child;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        panic!("the mount did not appear: {:?}", child.wait_with_output().map(|o| String::from_utf8_lossy(&o.stderr).into_owned()));
+    };
+    let eject = |child: std::process::Child| {
+        let st = Command::new("/usr/sbin/diskutil").arg("unmount").arg(&mp).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "mount exited with an error: {}", String::from_utf8_lossy(&out.stderr));
+    };
+
+    // read-only
+    let child = start(&[]);
+    assert_eq!(fs::read(mp.join("a.txt")).unwrap(), b"hello");
+    assert!(fs::write(mp.join("new.txt"), b"x").is_err(), "a read-only mount took a write");
+    eject(child);
+    ntfsfix_clean(&img);
+
+    // read-write, the operations Finder and other apps use
+    let child = start(&["--write"]);
+    let big = pseudo_random(3_000_000, 7);
+    fs::create_dir(mp.join("Mamá 2024")).unwrap();
+    fs::write(mp.join("Mamá 2024/big.bin"), &big).unwrap();
+    fs::write(mp.join("note.txt"), b"small").unwrap();
+    let mut f = fs::OpenOptions::new().append(true).open(mp.join("note.txt")).unwrap();
+    f.write_all(b" note").unwrap();
+    drop(f);
+    fs::create_dir(mp.join("Trip")).unwrap();
+    fs::rename(mp.join("note.txt"), mp.join("Trip/note2.txt")).unwrap();
+    fs::write(mp.join("gone.txt"), b"x").unwrap();
+    fs::remove_file(mp.join("gone.txt")).unwrap();
+    fs::write(mp.join(".DS_Store"), b"finder").unwrap();
+    fs::write(mp.join("._a.txt"), b"appledouble").unwrap();
+    assert_eq!(fs::read(mp.join("Mamá 2024/big.bin")).unwrap(), big);
+    assert_eq!(fs::read(mp.join("A.TXT")).unwrap(), b"hello", "names ignore case, as on Windows");
+    fails(&["mkdir", v, "/while-mounted"], "already open in ntfsw");
+    eject(child);
+
+    ntfsfix_clean(&img);
+    allocation_consistent(&img);
+    names_consistent(&img);
+    let mut model = Model::new();
+    model.insert("/a.txt".into(), Some(b"hello".to_vec()));
+    model.insert("/Mamá 2024".into(), None);
+    model.insert("/Mamá 2024/big.bin".into(), Some(big));
+    model.insert("/Trip".into(), None);
+    model.insert("/Trip/note2.txt".into(), Some(b"small note".to_vec()));
+    check(&img, &model); // .DS_Store, ._a.txt and gone.txt are not on the volume
+    assert!(ok(&["check", v]).contains("dirty flag: clear"));
 }
