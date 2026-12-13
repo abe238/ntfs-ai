@@ -1413,8 +1413,9 @@ pub enum CheckFinding {
     /// The hard-link count in this base record's header is `links`, and
     /// the record holds `names` `$FILE_NAME` attributes a link counts: every
     /// one but a DOS-namespace name, which shares its link with the Win32
-    /// name it shortens (#583). chkdsk recounts the names and reports the
-    /// same. A file with an `$ATTRIBUTE_LIST`, whose names may live in
+    /// name it shortens (#583). A count that also includes the DOS names is
+    /// accepted too: ntfs-3g and factory-formatted drives write it, and
+    /// chkdsk passes it. A file with an `$ATTRIBUTE_LIST`, whose names may live in
     /// extension records, and a record with no `$FILE_NAME` at all are not
     /// compared.
     LinkCountDrift { record: u64, links: u16, names: u16 },
@@ -1841,6 +1842,7 @@ fn check_link_count(record: u64, rec: &[u8], findings: &mut Vec<CheckFinding>) {
         return;
     }
     let mut names = 0u16;
+    let mut dos_names = 0u16;
     let mut any_name = false;
     for loc in crate::attr_io::iter_attributes(rec) {
         if loc.type_code == AttrType::AttributeList as u32 {
@@ -1853,7 +1855,7 @@ fn check_link_count(record: u64, rec: &[u8], findings: &mut Vec<CheckFinding>) {
         let namespace = crate::attr_io::resident_value_start(&loc)
             .and_then(|value| rec.get(value + FILE_NAME_NAMESPACE));
         match namespace {
-            Some(&NAMESPACE_DOS) => {}
+            Some(&NAMESPACE_DOS) => dos_names = dos_names.saturating_add(1),
             Some(_) => names = names.saturating_add(1),
             // A non-resident or truncated $FILE_NAME is a malformed record,
             // which the attribute walk reports; its links are not counted.
@@ -1861,7 +1863,10 @@ fn check_link_count(record: u64, rec: &[u8], findings: &mut Vec<CheckFinding>) {
         }
     }
     let links = u16::from_le_bytes([rec[REC_LINK_COUNT], rec[REC_LINK_COUNT + 1]]);
-    if any_name && links != names {
+    // A DOS name held apart from its Win32 partner may also count as a link:
+    // ntfs-3g writes it that way, and so do factory-formatted drives, and
+    // chkdsk accepts both counts.
+    if any_name && links != names && links != names.saturating_add(dos_names) {
         findings.push(CheckFinding::LinkCountDrift {
             record,
             links,

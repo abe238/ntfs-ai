@@ -719,6 +719,10 @@ fn windows_style_short_names() {
         set_dos_name(&img, &p, &format!("HOL{i:03}~1.JPE"));
     }
     check(&img, &m);
+    // A long name and its 8.3 partner held as two $FILE_NAMEs give the file a
+    // link count of 2, as here and on drives preformatted at the factory;
+    // chkdsk accepts it, so ntfsw's own check must too.
+    ok(&["check", v]);
 
     let pics = "/Documents and Settings/My Pictures";
     // delete a file that has a DOS name
@@ -758,7 +762,7 @@ fn windows_style_short_names() {
     ok(&["rm", v, "/Empty Folder Here"]);
     m.remove("/Empty Folder Here");
     check(&img, &m);
-
+    ok(&["check", v]);
 }
 
 #[test]

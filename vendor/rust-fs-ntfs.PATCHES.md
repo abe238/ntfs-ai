@@ -36,3 +36,11 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    Also: `rmdir` drops a folder's 8.3 alias (part of patch 2), and
    `block_io::sync_file_or_device` is public so ntfsw can test a disk's flush
    before writing anything.
+
+6. `check_link_count` (src/fsck.rs): a file whose long name and DOS 8.3 name are
+   two separate `$FILE_NAME` attributes may carry a link count that includes the
+   8.3 name. ntfs-3g writes it that way, and so do drives formatted at the
+   factory; Windows `chkdsk` reports no problem with either count. Before, the
+   check flagged every such file as LinkCountDrift, which stopped ntfsw before
+   writing to a drive chkdsk calls clean. Covered by `windows_style_short_names`,
+   which now runs `ntfsw check` on its volume.
