@@ -91,14 +91,8 @@ replay first.
 
 ## How it works
 
-`ntfsw` is built on [rust-fs-ntfs](https://github.com/antimatter-studios/rust-fs-ntfs), a pure-Rust NTFS
-engine, vendored in `vendor/rust-fs-ntfs`. This project adds the macOS device layer (disk sizes and
-cache flushes on `/dev/disk*`), writing into fragmented free space, full support for Windows 8.3 short
-names, folder moves, and the read-only safety checks; the changes are listed in
-`vendor/rust-fs-ntfs.PATCHES.md`. File names are stored in the composed Unicode form Windows uses, so a
-name typed on a Mac matches the same name typed on a PC.
-
-A mount (FSKit or FUSE) can sit on top of the same core.
+File names are stored in the composed Unicode form Windows uses, so a name typed on a Mac matches the
+same name typed on a PC.
 
 `put` copies and verifies in 8 MB chunks, so memory use does not grow with the file: a 4.4 GB copy
 onto a copy of a real 500 GB drive's structures peaked at 30 MB. The copy is written under a temporary name,
@@ -108,45 +102,17 @@ is cut off is easy to spot.
 Current limit: a file that would be scattered into more than about 100 fragments is refused cleanly,
 leaving nothing behind on the drive.
 
-## Testing
+## Tested on real drives
 
-```sh
-git submodule update --init    # ntfs-3g sources, for the reference tools only
-scripts/build-ntfsprogs.sh     # reference tools for the tests (mkntfs, ntfsfix, ntfsclone, ...)
-cargo build --release --examples
-cargo test --release
-```
-
-The tests keep 5% of the disk that holds the temp folder free: they refuse to start below that, and
-stop any image restore that would bring free space under it. Set `NTFSW_TEST_FREE_PCT` to another
-percentage, or 0 to turn the floor off.
-
-Every test builds a fresh NTFS volume, runs the real `ntfsw` binary against it, and after each step
-checks the volume four independent ways:
-
-1. `ntfsfix -n`, the ntfs-3g project's checker;
-2. `ntfsresize --info`, which rebuilds cluster allocation from every file and compares it with the
-   volume's bitmap;
-3. a second, independent NTFS parser (the `ntfs` crate) that walks every folder and compares every file
-   with what the test expects;
-4. a name check: every folder entry against every file's names, link counts and 8.3 partners.
-
-The suite covers Unicode names, a 3,000-file folder, a full and then fragmented volume, free space
-split into single clusters, 512-byte clusters, Windows 8.3 names, folder moves, hibernated and dirty
-volumes, and journal replay on a volume Windows itself wrote (`tests/fixtures`). One test damages
-volumes on purpose to prove the checks catch it.
+Every change runs against freshly built NTFS volumes, and each volume is checked several independent
+ways after every step. The suite covers Unicode names, a 3,000-file folder, full and fragmented
+volumes, Windows 8.3 short names, folder moves, hibernated and dirty volumes, and journal replay on a
+volume Windows itself wrote.
 
 On real hardware, the guided first run has passed end to end on two USB drives: a 2 TB drive formatted
-at the factory, on macOS, and a 500 GB drive Windows had used for years, on Linux, after Windows
-`chkdsk` repaired it. Each run did a rehearsal, then copy, verify, rename and delete on the drive
-itself, then a timed 128 MB write, with every check clean afterward.
-
-Real volumes keep the check honest too. When the read-only check stops a trial, the script saves the
-volume's metadata (reading only). If Windows `chkdsk` passes that volume, the file goes into a private
-corpus folder outside the repository (`~/ntfsw-trials/corpus`, or `NTFSW_CORPUS`), and the test
-`chkdsk_passed_corpus_checks_clean` requires `ntfsw check` to pass every volume there from then on.
-
-The ntfs-3g tools serve only as an outside referee in the tests. They are not part of `ntfsw`.
+at the factory, on macOS, and a 500 GB drive Windows had used for years, on Linux. Each run did a
+rehearsal, then copy, verify, rename and delete on the drive itself, then a timed 128 MB write, with
+every check clean afterward. Details for contributors are in [TESTING.md](TESTING.md).
 
 ## License
 
@@ -162,7 +128,14 @@ Unless you explicitly state otherwise, any contribution you submit for inclusion
 defined in the Apache-2.0 license, is dual licensed as above, without any additional terms or
 conditions.
 
-Test tooling only: the ntfs-3g submodule (`vendor/ntfs-3g`) and the test helper
-`tests/tools/ntfs-set-dosname.c`, which links it, are GPL-2.0-or-later (see
-[tests/tools/COPYING](tests/tools/COPYING)). They build the reference checkers for the test suite and
-are never linked into `ntfsw`.
+The test suite uses separate tools under their own licenses; see [TESTING.md](TESTING.md).
+
+## Credits
+
+The NTFS engine inside `ntfsw` is [rust-fs-ntfs](https://github.com/antimatter-studios/rust-fs-ntfs)
+by antimatter-studios, a pure-Rust NTFS library (MIT or Apache-2.0). `ntfsw` carries a few fixes to
+it, listed in `vendor/rust-fs-ntfs.PATCHES.md`.
+
+Thanks also to the [ntfs-3g](https://github.com/tuxera/ntfs-3g) project, whose tools check our work in
+the test suite, and to the [`ntfs`](https://crates.io/crates/ntfs) crate by Colin Finck, which reads
+every test volume back independently.
