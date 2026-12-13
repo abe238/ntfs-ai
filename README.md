@@ -118,6 +118,10 @@ split into single clusters, 512-byte clusters, Windows 8.3 names, folder moves, 
 volumes, and journal replay on a volume Windows itself wrote (`tests/fixtures`). One test damages
 volumes on purpose to prove the checks catch it.
 
+On real hardware, the guided first run has passed end to end on a 2 TB USB drive formatted at the
+factory and since checked clean by Windows `chkdsk`: rehearsal, then copy, verify, rename and delete on
+the drive itself, then a timed 128 MB write, with every check clean afterward.
+
 The ntfs-3g tools serve only as an outside referee in the tests. They are not part of `ntfsw`.
 
 ## License
