@@ -111,7 +111,7 @@ fn main() -> ExitCode {
     crash::offer_report();
     crash::install(args.first().map(String::as_str));
     if std::env::var_os("NTFSW_TEST_PANIC").is_some() {
-        panic!("test crash on \"Mamá's photos\" at /Users/someone/secret.jpg, serial 1A2B3C4D5E6F7081");
+        panic!("test crash on \"Mamá's photos\" at /Users/someone/secret.jpg, serial 1A2B3C4D5E6F7081, file IMG_0412.JPG");
     }
     let undo = match take_value(&mut args, "--undo") {
         Ok(v) => v,

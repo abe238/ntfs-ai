@@ -1332,7 +1332,7 @@ fn crash_report_link_has_no_personal_data() {
     let (_, err) = run(false);
     assert!(err.contains("github.com/abe238/MacOS-NTFS-Writer/issues/new?title="), "{err}");
     let link = err.lines().find(|l| l.contains("issues/new")).unwrap();
-    for leak in ["Mam", "photos", "secret", "someone", "Users", "1A2B3C4D", "nonexistent"] {
+    for leak in ["Mam", "photos", "secret", "someone", "Users", "1A2B3C4D", "nonexistent", "IMG_0412", "JPG"] {
         assert!(!link.contains(leak), "link leaks {leak:?}: {link}");
     }
     assert!(link.contains("command%3A%20info") && link.contains("src%2Fmain.rs"), "{link}");

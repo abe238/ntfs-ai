@@ -48,12 +48,23 @@ pub fn scrub(s: &str) -> String {
             out.push_str("<path>");
         } else if core.chars().filter(|c| c.is_ascii_hexdigit()).count() >= 8 && core.chars().any(|c| c.is_ascii_digit()) {
             out.push_str("<number>");
+        } else if !plain_word(core) {
+            // Capitals, accents or a dot inside (IMG_0412.JPG, Photos, Mamá):
+            // likely a name the user chose, so it goes.
+            out.push_str("<name>");
         } else {
             out.extend(core.chars().filter(|c| c.is_ascii_alphanumeric() || " :.,()=_-<>".contains(*c)));
         }
         out.push_str(ws);
     }
     out.chars().take(300).collect()
+}
+
+/// Words our own error messages use: lowercase ASCII, digits and a little
+/// punctuation, with no dot except at the end. Anything else may be a name.
+fn plain_word(w: &str) -> bool {
+    let w = w.trim_end_matches(['.', ',', ':', ';', ')']).trim_start_matches('(');
+    w.len() <= 24 && w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_=-<>".contains(c))
 }
 
 /// Save a note on panic. `cmd` is the command word, kept only if it is one of ours.
@@ -122,7 +133,26 @@ pub fn offer_report() {
     let body = format!(
         "ntfsw crashed. This report holds no file names, drive names or paths.\n\n```\n{note}```\n\nWhat were you doing? (optional)\n"
     );
-    eprintln!("ntfsw crashed last time. If you'd like to help fix it, this link opens a short GitHub");
-    eprintln!("issue with no file names or paths in it; you can read it before sending:");
-    eprintln!("{ISSUES}?title={}&body={}", encode(&title), encode(&body));
+    let url = format!("{ISSUES}?title={}&body={}", encode(&title), encode(&body));
+    eprintln!("ntfsw: we noticed ntfsw crashed last time. The report holds no file names, paths or");
+    eprintln!("drive serials:\n\n{}", note.lines().map(|l| format!("    {l}")).collect::<Vec<_>>().join("\n"));
+    use std::io::IsTerminal;
+    let ask = std::io::stdin().is_terminal() && std::io::stderr().is_terminal() && !crate::json_mode();
+    if !ask {
+        eprintln!("\nTo send it, open this link (it opens GitHub; nothing is sent until you submit):\n{url}");
+        return;
+    }
+    eprint!("\nWant to send this anonymized report on GitHub? It opens in your browser for you to check first. [y/N] ");
+    let mut answer = String::new();
+    let _ = std::io::stdin().read_line(&mut answer);
+    if answer.trim().eq_ignore_ascii_case("y") || answer.trim().eq_ignore_ascii_case("yes") {
+        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        if std::process::Command::new(opener).arg(&url).status().map(|s| s.success()).unwrap_or(false) {
+            eprintln!("Opened. Thank you.");
+        } else {
+            eprintln!("Could not open a browser; here is the link:\n{url}");
+        }
+    } else {
+        eprintln!("Not sent. It won't ask again for this crash.");
+    }
 }
