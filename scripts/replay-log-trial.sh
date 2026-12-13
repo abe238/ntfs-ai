@@ -103,7 +103,11 @@ echo "extra backup: $backup"
 step "3. replay the journal"
 undo="$out_dir/replay-$stamp.undo"
 "$ntfsw" ${dev_flags[@]+"${dev_flags[@]}"} replay-log "$dev" --undo "$undo"
-echo "to put the volume back as it was: sudo $ntfsw ${dev_flags[*]:-} undo-replay $dev $undo"
+if [ -e "$undo" ]; then
+    echo "to put the volume back as it was: sudo $ntfsw ${dev_flags[*]:-} undo-replay $dev $undo"
+else
+    undo="(none: the journal was already clean)"
+fi
 "$ntfsw" check "$dev" || { echo "CHECK FAILED AFTER THE REPLAY. Undo file: $undo"; exit 1; }
 out=$("$tools/ntfsfix" -n "$dev" 2>&1) && echo "$out" | grep -q "processed successfully" \
     || { echo "$out"; echo "ntfsfix -n FAILED AFTER THE REPLAY. Undo file: $undo"; exit 1; }

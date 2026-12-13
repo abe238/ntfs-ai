@@ -812,6 +812,21 @@ fn set_dos_name(img: &Path, path: &str, dos: &str) {
     assert!(out.status.success(), "ntfs-set-dosname {path} {dos}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// A journal that is already clean (here mkntfs's, an LFS 1.x log like the one
+/// Windows leaves on a drive it ejected cleanly) has nothing to replay:
+/// `replay-log` reports so, succeeds, and writes nothing.
+#[test]
+fn replay_log_on_clean_journal_writes_nothing() {
+    let s = Scratch::new("cleanlog");
+    let img = make_image(&s, 64, 4096);
+    let v = img.to_str().unwrap();
+    let before = fs::read(&img).unwrap();
+    let undo = s.path("replay.undo");
+    let r = ok(&["replay-log", v, "--undo", undo.to_str().unwrap()]);
+    assert!(r.contains("nothing to replay"), "{r}");
+    assert!(fs::read(&img).unwrap() == before, "replay-log changed a volume with a clean journal");
+}
+
 /// A volume Windows was cut off while writing to: its journal holds work.
 /// `replay-log` must make every file read back as Windows' own recovery left
 /// it, and leave a volume the checkers pass and ntfsw can write to.
@@ -839,8 +854,10 @@ fn replay_log_matches_windows_recovery() {
     let u = undo.to_str().unwrap();
     let r = ok(&["replay-log", v, "--undo", u]);
     assert!(r.contains("verified: the volume holds every planned write"), "{r}");
-    fails(&["replay-log", v, "--undo", u], "must not exist yet");
+    // Once replayed, the journal is clean: a second run has nothing to do.
+    assert!(ok(&["replay-log", v, "--undo", s.path("again.undo").to_str().unwrap()]).contains("nothing to replay"));
     ok(&["undo-replay", v, u]);
+    fails(&["replay-log", v, "--undo", u], "must not exist yet");
     assert!(fs::read(&img).unwrap() == before, "undo-replay did not restore the image exactly");
     fs::remove_file(&undo).unwrap();
 

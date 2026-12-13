@@ -303,7 +303,14 @@ pub fn check(dev: &str) -> BoxResult<bool> {
 pub fn replay_log(dev: &str, dry_run: bool, serial: &str, undo: Option<&str>) -> BoxResult<()> {
     let path = std::path::Path::new(dev);
     let mut io = fs_ntfs::block_io::PathIo::open_ro(path)?;
-    println!("journal now: {}", fs_ntfs::fsck::logfile_state_io(&mut io)?.describe());
+    let state = fs_ntfs::fsck::logfile_state_io(&mut io)?;
+    println!("journal now: {}", state.describe());
+    if !state.needs_replay() {
+        // Windows leaves a clean journal in a format the replayer may not
+        // take (LFS 1.x after a clean eject); there is nothing in it to redo.
+        println!("nothing to replay: the journal holds no work; nothing written");
+        return Ok(());
+    }
     let plan = fs_ntfs::repair_plan::plan_fsck_io(&mut io, Default::default())?;
     let writes: Vec<&fs_ntfs::repair_plan::PlannedWrite> = plan.units.iter().flat_map(|u| &u.writes).collect();
     let bytes: usize = writes.iter().map(|w| w.after.len()).sum();
