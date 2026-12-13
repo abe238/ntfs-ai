@@ -122,6 +122,11 @@ On real hardware, the guided first run has passed end to end on a 2 TB USB drive
 factory and since checked clean by Windows `chkdsk`: rehearsal, then copy, verify, rename and delete on
 the drive itself, then a timed 128 MB write, with every check clean afterward.
 
+Real volumes keep the check honest too. When the read-only check stops a trial, the script saves the
+volume's metadata (reading only). If Windows `chkdsk` passes that volume, the file goes into a private
+corpus folder outside the repository (`~/ntfsw-trials/corpus`, or `NTFSW_CORPUS`), and the test
+`chkdsk_passed_corpus_checks_clean` requires `ntfsw check` to pass every volume there from then on.
+
 The ntfs-3g tools serve only as an outside referee in the tests. They are not part of `ntfsw`.
 
 ## License

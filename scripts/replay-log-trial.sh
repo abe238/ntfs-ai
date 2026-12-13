@@ -73,7 +73,21 @@ if [ "$is_device" = 1 ]; then
         exit 1
     fi
 fi
-"$ntfsw" check "$dev" || { echo "the read-only check found problems; stopping, nothing written"; exit 1; }
+if ! "$ntfsw" check "$dev"; then
+    echo "the read-only check found problems; stopping, nothing written"
+    # Keep the volume's metadata (read only) so the case can be tested. If
+    # Windows chkdsk passes this volume, the check is wrong: move the file
+    # into $out_dir/corpus and the test chkdsk_passed_corpus_checks_clean
+    # holds the check to chkdsk's verdict from then on.
+    mkdir -p "$out_dir/corpus-candidates"
+    cand="$out_dir/corpus-candidates/${serial:-image}-$stamp.ntfsclone"
+    if "$tools/ntfsclone" --metadata --save-image --output "$cand" "$dev" >/dev/null 2>&1; then
+        echo "saved for the test corpus: $cand"
+    else
+        rm -f "$cand"
+    fi
+    exit 1
+fi
 before=$("$walk" --no-data "$dev" | head -1)
 echo "$before"
 [ "$is_device" = 1 ] && echo "all read-only checks passed on serial $serial; going ahead"

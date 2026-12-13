@@ -812,6 +812,51 @@ fn set_dos_name(img: &Path, path: &str, dos: &str) {
     assert!(out.status.success(), "ntfs-set-dosname {path} {dos}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// Real volumes that Windows chkdsk passed, kept as ntfsclone metadata images
+/// in a private folder outside the repository (`NTFSW_CORPUS`, by default
+/// `~/ntfsw-trials/corpus`): their file names are their owners' data. Each is
+/// restored to a sparse image and `ntfsw check` must find no problems, so a
+/// check that ever disagreed with chkdsk on a real drive cannot again. The
+/// trial scripts save a candidate whenever the check stops them. With no
+/// corpus folder the test has nothing to do.
+#[test]
+fn chkdsk_passed_corpus_checks_clean() {
+    let dir = std::env::var_os("NTFSW_CORPUS").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(std::env::var_os("HOME").unwrap()).join("ntfsw-trials/corpus")
+    });
+    let Ok(entries) = fs::read_dir(&dir) else {
+        eprintln!("no corpus at {}: nothing to check", dir.display());
+        return;
+    };
+    let mut images: Vec<PathBuf> = entries
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "ntfsclone"))
+        .collect();
+    images.sort();
+    let s = Scratch::new("corpus");
+    let prep = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/examples/prep_clone");
+    assert!(prep.exists(), "build the examples first: cargo build --release --examples");
+    let mut failed = Vec::new();
+    for image in &images {
+        let clone = s.path("clone.img");
+        let _ = fs::remove_file(&clone);
+        let out = Command::new(tools().join("ntfsclone"))
+            .args(["--restore-image", "--overwrite"]).arg(&clone).arg(image)
+            .output().unwrap();
+        assert!(out.status.success(), "ntfsclone restore {}: {}", image.display(), String::from_utf8_lossy(&out.stderr));
+        // the metadata image does not keep $LogFile's contents
+        let out = Command::new(&prep).arg(&clone).output().unwrap();
+        assert!(out.status.success(), "prep_clone {}", image.display());
+        let r = ntfsw(&["check", clone.to_str().unwrap()]);
+        if !r.ok {
+            failed.push(format!("{}:\n{}", image.display(), r.stdout));
+        }
+        fs::remove_file(&clone).unwrap();
+    }
+    eprintln!("corpus: {} volumes checked", images.len());
+    assert!(failed.is_empty(), "ntfsw check disagrees with chkdsk on:\n{}", failed.join("\n"));
+}
+
 /// A journal that is already clean (here mkntfs's, an LFS 1.x log like the one
 /// Windows leaves on a drive it ejected cleanly) has nothing to replay:
 /// `replay-log` reports so, succeeds, and writes nothing.
