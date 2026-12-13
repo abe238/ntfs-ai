@@ -29,14 +29,54 @@ fn tools() -> PathBuf {
     p
 }
 
-struct Scratch(PathBuf);
+/// A test's private temp folder, deleted when the test ends. Every test holds
+/// the disk lock shared while its folder exists; the corpus test holds it alone.
+struct Scratch(PathBuf, DiskTurn);
+
+/// Restoring a corpus image while other tests write to the same disk can make
+/// macOS fill the restore's sparse holes with real blocks (seen: over 30 GB for
+/// one 500 GB volume, against under 1 GB when it runs alone). So the corpus
+/// test waits for the other tests and they wait for it.
+static DISK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[allow(dead_code)] // held only for its lifetime
+enum DiskTurn {
+    Shared(std::sync::RwLockReadGuard<'static, ()>),
+    Alone(std::sync::RwLockWriteGuard<'static, ()>),
+}
+
+/// Free space the tests always leave on the disk that holds their scratch
+/// folder. A full system disk can stall macOS until its watchdog panics, so
+/// no test starts below this and the corpus restores stop if they reach it.
+const FREE_FLOOR: u64 = 100 << 30;
+
+/// Bytes free to an ordinary user on the file system holding `p`.
+fn free_bytes(p: &Path) -> u64 {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::statvfs(c.as_ptr(), &mut st) }, 0, "statvfs {}", p.display());
+    st.f_bavail as u64 * st.f_frsize as u64
+}
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
+        Scratch::make(name, DiskTurn::Shared(DISK.read().unwrap_or_else(|e| e.into_inner())))
+    }
+    fn alone(name: &str) -> Scratch {
+        Scratch::make(name, DiskTurn::Alone(DISK.write().unwrap_or_else(|e| e.into_inner())))
+    }
+    fn make(name: &str, turn: DiskTurn) -> Scratch {
         let p = std::env::temp_dir().join(format!("ntfsw-test-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
-        Scratch(p)
+        let free = free_bytes(&p);
+        assert!(
+            free >= FREE_FLOOR,
+            "only {} GB free under {}: the tests need {} GB left free",
+            free >> 30, p.display(), FREE_FLOOR >> 30
+        );
+        Scratch(p, turn)
     }
     fn path(&self, n: &str) -> PathBuf {
         self.0.join(n)
@@ -812,6 +852,50 @@ fn set_dos_name(img: &Path, path: &str, dos: &str) {
     assert!(out.status.success(), "ntfs-set-dosname {path} {dos}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// Runs `cmd` while watching the disk: if `file` takes more than `cap` bytes
+/// of real disk space, or free space falls under FREE_FLOOR, the command is
+/// killed, `file` is deleted and the test fails. The command's output goes to
+/// `file` + ".log". Returns whether `cmd` succeeded.
+/// Polls every 200 ms, so a writer can overshoot by one poll's worth of
+/// writing (about 2 GB at full SSD speed), far inside the free-space floor.
+fn guarded(mut cmd: Command, file: &Path, cap: u64) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let dir = file.parent().unwrap();
+    let log = File::create(file.with_extension("log")).unwrap();
+    let mut child = cmd.stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status.success();
+        }
+        let used = fs::metadata(file).map(|m| m.blocks() * 512).unwrap_or(0);
+        let free = free_bytes(dir);
+        if used > cap || free < FREE_FLOOR {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(file);
+            panic!(
+                "stopped {:?}: {} took {} MB on disk (limit {} MB), {} GB free (floor {} GB)",
+                cmd.get_program(), file.display(), used >> 20, cap >> 20, free >> 30, FREE_FLOOR >> 30
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// The guard stops a writer that outgrows its limit and deletes what it wrote.
+#[test]
+fn guarded_stops_a_runaway_writer() {
+    let s = Scratch::new("guard");
+    let file = s.path("runaway.bin");
+    let mut dd = Command::new("dd");
+    dd.arg("if=/dev/zero").arg(format!("of={}", file.display())).args(["bs=1048576", "count=1024"]);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| guarded(dd, &file, 32 << 20)));
+    let msg = caught.expect_err("a 1 GB write under a 32 MB limit was not stopped");
+    let msg = msg.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(msg.contains("stopped"), "{msg}");
+    assert!(!file.exists(), "the guard left the runaway file behind");
+}
+
 /// Real volumes that Windows chkdsk passed, kept as ntfsclone metadata images
 /// in a private folder outside the repository (`NTFSW_CORPUS`, by default
 /// `~/ntfsw-trials/corpus`): their file names are their owners' data. Each is
@@ -833,23 +917,30 @@ fn chkdsk_passed_corpus_checks_clean() {
         .filter(|p| p.extension().is_some_and(|x| x == "ntfsclone"))
         .collect();
     images.sort();
-    let s = Scratch::new("corpus");
+    let s = Scratch::alone("corpus");
     let prep = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/examples/prep_clone");
     assert!(prep.exists(), "build the examples first: cargo build --release --examples");
     let mut failed = Vec::new();
     for image in &images {
         let clone = s.path("clone.img");
         let _ = fs::remove_file(&clone);
-        let out = Command::new(tools().join("ntfsclone"))
-            .args(["--restore-image", "--overwrite"]).arg(&clone).arg(image)
-            .output().unwrap();
-        assert!(out.status.success(), "ntfsclone restore {}: {}", image.display(), String::from_utf8_lossy(&out.stderr));
+        // A restore is sparse: only the image's own clusters take disk space
+        // (about twice the image file once done). While other tests load the
+        // disk, macOS can count several times that for a while, so allow 16
+        // times the image; the free-space floor is the hard limit.
+        let cap = 16 * fs::metadata(image).unwrap().len() + (2 << 30);
+        let mut restore = Command::new(tools().join("ntfsclone"));
+        restore.args(["--restore-image", "--overwrite"]).arg(&clone).arg(image);
+        assert!(guarded(restore, &clone, cap), "ntfsclone restore {} failed", image.display());
         // the metadata image does not keep $LogFile's contents
-        let out = Command::new(&prep).arg(&clone).output().unwrap();
-        assert!(out.status.success(), "prep_clone {}", image.display());
-        let r = ntfsw(&["check", clone.to_str().unwrap()]);
-        if !r.ok {
-            failed.push(format!("{}:\n{}", image.display(), r.stdout));
+        let mut reset = Command::new(&prep);
+        reset.arg(&clone);
+        assert!(guarded(reset, &clone, cap), "prep_clone {}", image.display());
+        let mut check = Command::new(env!("CARGO_BIN_EXE_ntfsw"));
+        check.arg("check").arg(&clone);
+        if !guarded(check, &clone, cap) {
+            let out = fs::read_to_string(clone.with_extension("log")).unwrap_or_default();
+            failed.push(format!("{}:\n{}", image.display(), out));
         }
         fs::remove_file(&clone).unwrap();
     }
