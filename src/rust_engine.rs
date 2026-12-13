@@ -24,6 +24,18 @@ fn exists(fs: &Filesystem, path: &str) -> bool {
 }
 
 pub fn run(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()> {
+    // Same wording as the libntfs-3g engine for the common errors.
+    run_inner(cmd, dev, rest, long).map_err(|e| {
+        let m = e.to_string();
+        if m.contains("not found") && !m.contains("No such file") {
+            format!("{m}: No such file or directory").into()
+        } else {
+            e
+        }
+    })
+}
+
+fn run_inner(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()> {
     // Store and look up names in composed form (NFC), as Windows and ntfs-3g
     // do: macOS may hand us decomposed (NFD) names.
     let nfc = |s: &String| -> String { s.nfc().collect() };
@@ -115,6 +127,9 @@ pub fn run(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()> {
             }
         }
         "mv" => {
+            if rest[1].starts_with(&format!("{}/", rest[0])) {
+                return Err(format!("{} -> {}: Invalid argument (a directory cannot move into itself)", rest[0], rest[1]).into());
+            }
             if exists(&fs, &rest[1]) {
                 return Err(format!("{}: File exists", rest[1]).into());
             }

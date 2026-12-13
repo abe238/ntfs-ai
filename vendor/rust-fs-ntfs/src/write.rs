@@ -7474,11 +7474,22 @@ fn promote_resident_record_data_io<T: BlockIo + ?Sized>(
     let new_size = new_data.len() as u64;
     let n_clusters = new_size.div_ceil(cluster_size).max(1);
     let bm = crate::bitmap::locate_bitmap_io(io)?;
-    let new_lcn = crate::bitmap::find_free_run_io(io, &bm, n_clusters, params.mft_lcn)?
-        .ok_or_else(|| {
-            Error::no_space(format!("no contiguous free run of {n_clusters} clusters"))
-        })?;
-    crate::bitmap::allocate_io(io, &bm, new_lcn, n_clusters)?;
+    // ONE RUN WHEN ONE FREE RUN HOLDS THE DATA, ELSE AS MANY AS IT TAKES,
+    // as listed_nonresident_attribute_io does (#798): on fragmented free
+    // space no single run may be long enough. [MacOS-NTFS-Writer patch 1]
+    let runs: Vec<(u64, u64)> =
+        match crate::bitmap::find_free_run_io(io, &bm, n_clusters, params.mft_lcn)? {
+            Some(lcn) => vec![(lcn, n_clusters)],
+            None => crate::bitmap::find_free_runs_io(io, &bm, n_clusters, params.mft_lcn)?
+                .ok_or_else(|| Error::no_space(format!("no {n_clusters} free clusters")))?,
+        };
+    let mut allocated: Vec<(u64, u64)> = Vec::with_capacity(runs.len());
+    for &(lcn, count) in &runs {
+        if let Err(e) = crate::bitmap::allocate_io(io, &bm, lcn, count) {
+            return Err(undo_cluster_allocation_io(io, &bm, &allocated, e));
+        }
+        allocated.push((lcn, count));
+    }
     let allocated_length = n_clusters * cluster_size;
 
     // EVERYTHING BELOW THE ALLOCATION IS FALLIBLE AND ROLLED BACK ONCE.
@@ -7495,18 +7506,12 @@ fn promote_resident_record_data_io<T: BlockIo + ?Sized>(
         &params,
         rec,
         new_data,
-        new_lcn,
-        n_clusters,
+        &runs,
         allocated_length,
         loc.attribute_id,
     ) {
         Ok(()) => Ok(()),
-        Err(e) => Err(undo_cluster_allocation_io(
-            io,
-            &bm,
-            &[(new_lcn, n_clusters)],
-            e,
-        )),
+        Err(e) => Err(undo_cluster_allocation_io(io, &bm, &runs, e)),
     }
 }
 
@@ -7521,42 +7526,48 @@ fn promote_data_commit_io<T: BlockIo + ?Sized>(
     params: &crate::mft_io::BootParams,
     rec: u64,
     new_data: &[u8],
-    new_lcn: u64,
-    n_clusters: u64,
+    alloc_runs: &[(u64, u64)],
     allocated_length: u64,
     attr_id: u16,
 ) -> Result<(), Error> {
     let new_size = new_data.len() as u64;
+    // Write the data run by run, zero-padding the last cluster.
+    // [MacOS-NTFS-Writer patch 1: was one run]
     {
-        // Checked and bounded by the volume and the device; see
-        // `mft_io::cluster_span`. The LCN comes from
-        // `bitmap::find_free_run_io`, which searches the range $Bitmap
-        // declares for itself -- so a bitmap whose length field says the
-        // volume is larger than it is hands back a cluster the volume
-        // does not have, and on a file-backed image `write_all_at`
-        // silently extends the file rather than failing. The caller
-        // gives the allocation back on any error from here down, so a
-        // rejected write does not leave the clusters marked in use.
-        let disk_offset =
-            crate::mft_io::cluster_span(params, new_lcn, 0, 0, allocated_length, io.size())
+        let cluster_size = params.cluster_size;
+        let mut done: u64 = 0;
+        for &(lcn, count) in alloc_runs {
+            let run_bytes = count * cluster_size;
+            // Checked and bounded by the volume and the device; see
+            // `mft_io::cluster_span`. The caller gives the allocation back
+            // on any error from here down.
+            let disk_offset = crate::mft_io::cluster_span(params, lcn, 0, 0, run_bytes, io.size())
                 .map_err(|e| e.context("write data"))?;
-        io.write_all_at(disk_offset, new_data)
-            .map_err(|e| format!("write data: {e}"))?;
-        let pad = (allocated_length - new_size) as usize;
-        if pad > 0 {
-            let zeros = vec![0u8; pad];
-            io.write_all_at(disk_offset + new_size, &zeros)
-                .map_err(|e| format!("write zero-pad: {e}"))?;
+            let end = (done + run_bytes).min(new_size);
+            let mut chunk = if done < new_size {
+                new_data[done as usize..end as usize].to_vec()
+            } else {
+                Vec::new()
+            };
+            chunk.resize(run_bytes as usize, 0);
+            io.write_all_at(disk_offset, &chunk)
+                .map_err(|e| format!("write data: {e}"))?;
+            done += run_bytes;
         }
+        debug_assert_eq!(done, allocated_length);
         io.sync().map_err(|e| format!("fsync data: {e}"))?;
     }
 
-    // Build mapping_pairs (single run).
-    let runs = vec![DataRun {
-        starting_vcn: 0,
-        length: n_clusters,
-        lcn: Some(new_lcn),
-    }];
+    // Build mapping_pairs, one DataRun per allocated run.
+    let mut vcn = 0u64;
+    let runs: Vec<DataRun> = alloc_runs
+        .iter()
+        .map(|&(lcn, count)| {
+            let r = DataRun { starting_vcn: vcn, length: count, lcn: Some(lcn) };
+            vcn += count;
+            r
+        })
+        .collect();
     let mapping_pairs = data_runs::encode_runs(&runs)?;
 
     // HIGHEST VCN IS DERIVED FROM THE RUNS, NOT FROM THE SIZE.

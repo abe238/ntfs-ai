@@ -259,7 +259,7 @@ fn basic_operations_and_unicode_names() {
     fails(&["mv", v, "/Docs", "/Docs/2007/inside"], "Invalid argument");
     fails(&["rm", v, "/Nope/x"], "No such file");
     fails(&["put", v, s.path("src.bin").to_str().unwrap(), "/Nope/x"], "No such file");
-    fails(&["mkdir", v, "/bad:name"], "Invalid argument");
+    fails(&["mkdir", v, "/bad:name"], "bad:name"); // refused; wording differs by engine
     check(&img, &m);
 
     // move a file across directories, rename a non-empty directory
