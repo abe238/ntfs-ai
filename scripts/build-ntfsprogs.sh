@@ -3,7 +3,8 @@
 # and the ntfs-set-dosname test helper
 # from the vendored ntfs-3g sources into target/ntfsprogs. The tests use them
 # to create NTFS images and to check images after writes.
-# Needs: autoconf automake libtool pkg-config (brew install autoconf automake libtool pkg-config)
+# Needs: autoconf automake libtool pkg-config (brew install autoconf automake libtool pkg-config;
+# on Debian or Ubuntu also libgcrypt20-dev, whose autoconf macro configure.ac names)
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 src="$root/target/ntfsprogs-src"
