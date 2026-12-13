@@ -39,6 +39,9 @@ ntfsw put   vol.img photo.jpg /Pictures/photo.jpg    # copy in, then read back a
 ntfsw mv    vol.img /Pictures/photo.jpg /Pictures/2007/photo.jpg
 ntfsw rm    vol.img /Pictures/old.jpg
 ntfsw --dry-run rm vol.img /Pictures/old.jpg         # opens read-only, says what it would do
+ntfsw check vol.img                                  # read-only check of the volume's structures
+ntfsw --dry-run replay-log vol.img                   # what finishing the Windows journal would write
+ntfsw replay-log vol.img                             # finish it, as Windows does when it mounts the volume
 ```
 
 On a drive: unmount the NTFS partition (`diskutil unmount /dev/diskNsM`), read its label and NTFS
@@ -57,6 +60,12 @@ a mounted device, and writing to a volume that Windows left hibernated (Fast Sta
 unclean journal. These are checked on a read-only mount before the volume is opened for writing;
 `ntfsw info` and `--dry-run` report them. For those, boot Windows, shut it down fully, or run chkdsk.
 
+An unclean journal alone (the dirty flag clear) can be finished on the Mac: `ntfsw replay-log` redoes what
+the journal holds, as Windows does when it mounts the volume, and leaves it clean. Use it only when no
+Windows PC is asleep or hibernated with the volume attached. The dirty flag is never cleared: that needs
+chkdsk. `scripts/replay-log-trial.sh` backs the volume up first, replays, checks, and then runs the write
+trial below.
+
 ## Testing
 
 All development and tests run on NTFS disk images created for the purpose, never on real drives.
@@ -72,11 +81,11 @@ run list and compares it with `$Bitmap`; read-only), and with an independent par
 code with rust-fs-ntfs or libntfs-3g) that walks every directory and compares every file with the expected contents.
 A fourth check compares every directory entry with every file's names, link counts and 8.3 partners.
 The tests cover Unicode names, a 3,000-entry directory, a full and then fragmented volume, free space
-in single clusters, 512-byte clusters, Windows-style 8.3 names, folder moves, and hibernated or dirty
-volumes. One test corrupts images on purpose to prove the checks fail.
+in single clusters, 512-byte clusters, Windows-style 8.3 names, folder moves, hibernated or dirty
+volumes, and replaying the journal of a volume Windows was cut off while writing to (every file must
+match what Windows itself recovered; fixture in `tests/fixtures`). One test corrupts images on purpose to prove the checks fail.
 
-Not covered: Windows `chkdsk` (no Windows machine in the loop), compressed and encrypted files,
-and volumes with an unclean journal (refused, not repaired).
+Not covered: Windows `chkdsk` (no Windows machine in the loop), and compressed and encrypted files.
 
 ### First write to a real drive
 

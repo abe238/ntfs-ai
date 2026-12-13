@@ -44,9 +44,11 @@ for b in "$tools/ntfsclone" "$tools/ntfsfix" "$tools/ntfsresize" "$ntfsw" "$walk
 done
 
 home_dir=$(eval echo "~${SUDO_USER:-$USER}")
-out_dir="$home_dir/ntfsw-trials"
+out_dir="${NTFSW_TRIALS_DIR:-$home_dir/ntfsw-trials}"
 stamp=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$out_dir"
+# under sudo, hand the logs and backups back to the user however the script ends
+[ -n "${SUDO_USER:-}" ] && trap 'chown -R "$SUDO_USER" "$out_dir"' EXIT
 log="$out_dir/trial-$stamp.log"
 exec > >(tee -a "$log") 2>&1
 echo "== ntfsw real-drive trial $stamp"
@@ -170,7 +172,6 @@ if [ "$is_device" = 1 ]; then
     rm -f "$work/speed.bin"
 fi
 
-[ -n "${SUDO_USER:-}" ] && chown -R "$SUDO_USER" "$out_dir"
 rmdir "$work" 2>/dev/null || true
 echo
 echo "== trial passed. log: $log  metadata record: $backup"
