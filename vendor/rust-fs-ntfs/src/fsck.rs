@@ -139,10 +139,7 @@ impl PathIo {
             .write(true)
             .open(path)
             .map_err(|e| format!("open rw '{}': {e}", path.display()))?;
-        let size = file
-            .metadata()
-            .map_err(|e| format!("stat '{}': {e}", path.display()))?
-            .len();
+        let size = crate::block_io::file_or_device_size(&file, path)?;
         Ok(Self { file, size })
     }
 }
@@ -171,7 +168,7 @@ impl BlockIo for PathIo {
     }
 
     fn sync(&mut self) -> Result<(), String> {
-        self.file.sync_all().map_err(|e| format!("fsync: {e}"))
+        crate::block_io::sync_file_or_device(&self.file)
     }
 }
 

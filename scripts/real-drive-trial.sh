@@ -32,10 +32,11 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 tools="$root/target/ntfsprogs"
 ntfsw="$root/target/release/ntfsw"
 walk="$root/target/release/examples/walk"
+prep_clone="$root/target/release/examples/prep_clone"
 target="${1:?usage: real-drive-trial.sh /dev/diskNsM <serial> | image}"
 serial="${2:-}"
 
-for b in "$tools/ntfsclone" "$tools/ntfsfix" "$tools/ntfsresize" "$ntfsw" "$walk"; do
+for b in "$tools/ntfsclone" "$tools/ntfsfix" "$tools/ntfsresize" "$ntfsw" "$walk" "$prep_clone"; do
     [ -x "$b" ] || { echo "missing $b: run scripts/build-ntfsprogs.sh and cargo build --release --bins --examples"; exit 1; }
 done
 
@@ -113,6 +114,8 @@ new_files() {
 step "3. rehearsal on a copy of the real metadata"
 clone="$work/clone.img"
 "$tools/ntfsclone" --restore-image --overwrite "$clone" "$backup" >/dev/null
+# the metadata backup does not keep $LogFile's contents: empty it on the copy
+"$prep_clone" "$clone"
 fsck "$clone"
 new_files "$clone"
 fsck "$clone"

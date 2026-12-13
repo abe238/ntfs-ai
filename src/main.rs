@@ -125,14 +125,19 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
             }
         }
     }
-    if writes && dry_run {
+    // Both engines refuse these on their own too; checked here once more,
+    // read-only, before any write (and reported by --dry-run).
+    if writes {
         let blockers = volume::preflight(dev)?;
         if blockers != 0 {
-            return Err(format!("{cmd} would be refused: {}", volume::describe_blockers(blockers)).into());
+            let verb = if dry_run { "would be" } else { "is" };
+            return Err(format!("{cmd} {verb} refused: {}", volume::describe_blockers(blockers)).into());
         }
     }
 
-    if std::env::var("NTFSW_ENGINE").as_deref() == Ok("rust") && cmd != "info" && cmd != "set-dos-name" && !dry_run {
+    // The pure-Rust engine (vendored rust-fs-ntfs) does the writes; the
+    // libntfs-3g engine stays available with NTFSW_ENGINE=ntfs-3g.
+    if std::env::var("NTFSW_ENGINE").as_deref() != Ok("ntfs-3g") && cmd != "info" && cmd != "set-dos-name" && !dry_run {
         match cmd {
             "get" | "put" | "mv" => need(2)?,
             "mkdir" | "rm" => need(1)?,

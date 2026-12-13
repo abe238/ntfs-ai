@@ -8,19 +8,22 @@ Status: early development. Do not use it on a drive whose data exists nowhere el
 
 macOS mounts NTFS read-only. This project writes to NTFS from user space, with no kernel extension:
 
-- A Rust command-line tool (`ntfsw`) opens an NTFS volume from a disk image file or a raw device
+- A Rust command-line tool (`ntfsw`) opens an NTFS volume from a disk image file or a device
   (`/dev/diskNsM`, volume unmounted) and runs one operation: list, copy out, copy in, mkdir, remove, move.
-- The write path uses a mature NTFS library (libntfs-3g, from the ntfs-3g project) through FFI, because
-  NTFS metadata updates (MFT records, bitmaps, directory index B-trees, the MFT mirror, the log file) are
-  where a new implementation is most likely to corrupt a volume.
+- Writes go through a pure-Rust NTFS engine: [rust-fs-ntfs](https://github.com/antimatter-studios/rust-fs-ntfs)
+  (MIT OR Apache-2.0), vendored in `vendor/rust-fs-ntfs` with local fixes listed in
+  `vendor/rust-fs-ntfs.PATCHES.md` (writing into scattered free space, files and folders with DOS 8.3
+  names, moving folders, disk devices on macOS).
+- libntfs-3g (from the ntfs-3g project) is still built in. It does the read-only safety checks before
+  every write, `ntfsw info`, and `--dry-run`, and it remains a second write engine:
+  `NTFSW_ENGINE=ntfs-3g ntfsw ...`. The test suite runs against both engines.
 - The tool refuses volumes that are dirty, hibernated, or were not cleanly unmounted by Windows.
 
 A mount (FSKit or FUSE) may sit on top of the same core later.
 
-Why not pure Rust: the most complete pure-Rust NTFS writer found (rust-fs-ntfs, late 2026) could not yet
-delete entries from directories large enough to use `$INDEX_ALLOCATION`, which is most folders on a
-well-used drive. libntfs-3g has handled those for many years. The C shim (`csrc/shim.c`) mirrors what
-the ntfs-3g FUSE driver does for the same operations.
+Known limits of the Rust engine: `put` reads the whole file into memory, and a file whose run list does
+not fit one MFT record (hundreds of scattered fragments) is refused, with nothing written. Moving a
+folder and deleting from large folders work.
 
 ## Build
 
@@ -43,7 +46,7 @@ On a drive: unmount the NTFS partition (`diskutil unmount /dev/diskNsM`), read i
 serial number with `sudo ntfsw info /dev/diskNsM`, then write with
 `sudo ntfsw --allow-device --expect-serial <serial> ...`. Disk numbers change when drives are replugged;
 the serial does not, so a write never lands on the wrong drive. The raw `/dev/rdiskNsM` node is refused: it needs sector-aligned
-I/O, which libntfs-3g does not do (every operation fails with EINVAL, without writing). Before the first write to any drive, run
+I/O (libntfs-3g fails every operation there with EINVAL, without writing). Before the first write to any drive, run
 `scripts/real-drive-trial.sh` (below).
 
 Volumes listed in `~/.config/ntfsw/protected-volumes` (outside the repository) are never written.
@@ -61,15 +64,18 @@ All development and tests run on NTFS disk images created for the purpose, never
 
 ```sh
 scripts/build-ntfsprogs.sh       # reference tools: mkntfs, ntfsfix, ntfsclone, ...
-cargo test --release
+cargo test --release                         # Rust engine
+NTFSW_ENGINE=ntfs-3g cargo test --release    # libntfs-3g engine
 ```
 
 Each test formats a fresh image with mkntfs, runs the real binary, and after every phase checks the
 image with `ntfsfix -n`, with `ntfsresize --info` (which rebuilds cluster allocation from every file's
 run list and compares it with `$Bitmap`; read-only), and with an independent parser (the pure-Rust `ntfs` crate, which shares no
 code with libntfs-3g) that walks every directory and compares every file with the expected contents.
-The tests cover Unicode names, a 3,000-entry directory, a full and then fragmented volume, 512-byte
-clusters, and hibernated or dirty volumes. One test corrupts images on purpose to prove the checks fail.
+A fourth check compares every directory entry with every file's names, link counts and 8.3 partners.
+The tests cover Unicode names, a 3,000-entry directory, a full and then fragmented volume, free space
+in single clusters, 512-byte clusters, Windows-style 8.3 names, folder moves, and hibernated or dirty
+volumes. One test corrupts images on purpose to prove the checks fail.
 
 Not covered: Windows `chkdsk` (no Windows machine in the loop), compressed and encrypted files,
 and volumes with an unclean journal (refused, not repaired).
@@ -86,4 +92,5 @@ path a USB drive uses.
 
 ## License
 
-GPL-2.0-or-later, as libntfs-3g.
+GPL-2.0-or-later, as libntfs-3g, which is linked in. The vendored rust-fs-ntfs is MIT OR Apache-2.0
+(its license files are in `vendor/rust-fs-ntfs`).

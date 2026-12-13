@@ -22,3 +22,11 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    a move into the directory itself or below it is refused by walking the new
    parent's ancestors by record number (so a case-changed path cannot slip
    past). Before, any directory move across folders was refused.
+
+4. `file_or_device_size` and `sync_file_or_device` (src/block_io.rs, used by
+   src/fsck.rs too): a macOS disk device reports a size of 0 from `stat` and
+   refuses F_FULLFSYNC with ENOTTY. Its size now comes from the disk driver
+   (DKIOCGETBLOCKCOUNT times DKIOCGETBLOCKSIZE), and it is flushed with fsync
+   plus DKIOCSYNCHRONIZECACHE. Before, every operation on /dev/diskNsM failed,
+   and a write that had already landed reported failure at its final flush.
+   Tested end to end on an NTFS partition of an attached disk image.
