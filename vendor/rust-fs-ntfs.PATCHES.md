@@ -46,8 +46,8 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    which now runs `ntfsw check` on its volume.
 
 7. `load_for_directory_check_io` (src/idx_block.rs): a folder's `$Bitmap:$I30`
-   may be longer than its index allocation needs. Windows keeps the bitmap's
-   length when chkdsk or a delete shrinks the allocation, and chkdsk passes it.
+   may be longer than its index allocation needs, and Windows chkdsk passes such
+   a volume (likely left by a shrink that kept the bitmap's length).
    A longer bitmap is now accepted when every bit past the last index block is
    clear (a set one is reported), up to a 1 MiB cap that bounds the read. Before,
    the check reported such folders as DirectoryIndexUnreadable and stopped ntfsw

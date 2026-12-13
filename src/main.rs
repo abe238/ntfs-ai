@@ -211,10 +211,16 @@ fn check_not_protected(dev: &str, id: &Identity) -> BoxResult<()> {
         Err(e) => return Err(format!("{}: {e}", list.display()).into()),
     };
     let block = dev.replacen("/dev/rdisk", "/dev/disk", 1);
-    let out = std::process::Command::new("/usr/sbin/diskutil").args(["info", &block]).output()?;
-    let uuid = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("Volume UUID:").map(|u| u.trim().to_uppercase()));
+    // Volume UUIDs come from diskutil, so they match on macOS only; label and
+    // serial entries match everywhere.
+    let uuid = if cfg!(target_os = "macos") {
+        let out = std::process::Command::new("/usr/sbin/diskutil").args(["info", &block]).output()?;
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("Volume UUID:").map(|u| u.trim().to_uppercase()))
+    } else {
+        None
+    };
     for entry in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()) {
         let hit = if let Some(l) = entry.strip_prefix("label:") {
             l.trim().to_lowercase() == id.label.to_lowercase()
@@ -249,6 +255,20 @@ fn protected_list_path() -> std::path::PathBuf {
 }
 
 /// Where a /dev path is mounted, if it is. /dev/rdiskN and /dev/diskN are the same device.
+#[cfg(target_os = "linux")]
+fn mounted_at(dev: &str) -> BoxResult<Option<String>> {
+    let real = std::fs::canonicalize(dev)?;
+    for line in std::fs::read_to_string("/proc/self/mounts")?.lines() {
+        let mut f = line.split(' ');
+        let (Some(src), Some(mp)) = (f.next(), f.next()) else { continue };
+        if src.starts_with('/') && std::fs::canonicalize(src).is_ok_and(|p| p == real) {
+            return Ok(Some(mp.replace("\\040", " ")));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(not(target_os = "linux"))]
 fn mounted_at(dev: &str) -> BoxResult<Option<String>> {
     let block = dev.replacen("/dev/rdisk", "/dev/disk", 1);
     let out = std::process::Command::new("/sbin/mount").output()?;

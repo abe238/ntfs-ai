@@ -19,11 +19,12 @@ mkdir -p "$src" "$out"
 cd "$src"
 ./autogen.sh >build.log 2>&1
 ./configure --disable-ntfs-3g --enable-ntfsprogs --disable-crypto --disable-shared >>build.log 2>&1
-make -j"$(sysctl -n hw.ncpu)" >>build.log 2>&1
+make -j"$(getconf _NPROCESSORS_ONLN)" >>build.log 2>&1
 for t in mkntfs ntfsfix ntfsls ntfscat ntfsinfo ntfscp ntfsclone ntfscmp ntfsresize; do
     cp "ntfsprogs/$t" "$out/$t"
 done
 # test helper for DOS 8.3 names (tests/tools), linked with the same libntfs-3g
 cc -O2 -DHAVE_CONFIG_H -I. -Iinclude/ntfs-3g -o "$out/ntfs-set-dosname" \
-    "$root/tests/tools/ntfs-set-dosname.c" libntfs-3g/.libs/libntfs-3g.a -framework CoreFoundation
+    "$root/tests/tools/ntfs-set-dosname.c" libntfs-3g/.libs/libntfs-3g.a \
+    $( [ "$(uname)" = Darwin ] && echo "-framework CoreFoundation" )
 echo "built ntfsprogs into $out"

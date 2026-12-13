@@ -188,9 +188,10 @@ pub(crate) fn load_for_directory_check_io<T: BlockIo + ?Sized>(
         .map(u64::from)
         .or(bitmap_loc.non_resident_value_length)
         .ok_or_else(|| Error::io("$Bitmap:$I30 has no value length"))?;
-    // Windows does not shrink the bitmap when chkdsk or a delete shrinks the
-    // allocation, so a longer one is valid as long as every bit past the
-    // last block is clear (checked below). The cap only bounds the read.
+    // Windows chkdsk passes a bitmap longer than the allocation needs (likely
+    // left by a shrink that kept its length), so a longer one is valid as long
+    // as every bit past the last block is clear (checked below). The cap only
+    // bounds the read.
     // [MacOS-NTFS-Writer patch 7]
     const OVERSIZED_BITMAP_CAP: u64 = 1 << 20;
     if size == 0 || (size > max_bitmap_size && size > OVERSIZED_BITMAP_CAP) {
