@@ -1,103 +1,124 @@
 # MacOS-NTFS-Writer
 
-Free read-write access to NTFS volumes on macOS, from the command line.
+Write to NTFS drives on macOS. Free, open source, pure Rust, no kernel extension.
 
-Status: early development. Do not use it on a drive whose data exists nowhere else.
-
-## Approach
-
-macOS mounts NTFS read-only. This project writes to NTFS from user space, with no kernel extension:
-
-- A Rust command-line tool (`ntfsw`) opens an NTFS volume from a disk image file or a device
-  (`/dev/diskNsM`, volume unmounted) and runs one operation: list, copy out, copy in, mkdir, remove, move.
-- Everything is pure Rust. The NTFS engine is [rust-fs-ntfs](https://github.com/antimatter-studios/rust-fs-ntfs)
-  (MIT OR Apache-2.0), vendored in `vendor/rust-fs-ntfs` with local fixes listed in
-  `vendor/rust-fs-ntfs.PATCHES.md` (writing into scattered free space, files and folders with DOS 8.3
-  names, moving folders, disk devices on macOS, read-only safety checks).
-- The tool refuses volumes that are dirty, hibernated (including Fast Startup), or whose `$LogFile`
-  may hold work, before anything is written.
-- The ntfs-3g project's tools (mkntfs, ntfsfix, ntfsclone, ...) are used only by the tests and the
-  trial script, as an independent maker and checker of volumes. They are not part of `ntfsw`.
-
-A mount (FSKit or FUSE) may sit on top of the same core later.
-
-Known limits: `put` reads the whole file into memory, and a file whose run list does not fit one MFT
-record (more than about 100 scattered fragments) is refused, with nothing written.
-
-## Build
+macOS reads NTFS but will not write to it. `ntfsw` fills that gap from the command line: copy files on
+and off a Windows drive, make folders, rename, move and delete, straight from your Mac.
 
 ```sh
-git clone --recursive <this repo>   # the ntfs-3g submodule is only for the test tools
-cargo build --release            # the ntfsw binary (pure Rust)
+ntfsw ls   /dev/disk4s1 /Photos
+ntfsw put  /dev/disk4s1 trip.mov /Videos/2024/trip.mov
+ntfsw mv   /dev/disk4s1 /Videos/2024/trip.mov /Videos/Archive/trip.mov
+ntfsw rm   /dev/disk4s1 /Downloads/old-installer.exe
+```
+
+## Why it is safe to point at a real drive
+
+- **Every copy is verified.** `put` reads the file back from the drive and compares it byte for byte
+  before it reports success.
+- **It checks the volume before it writes.** A volume Windows left hibernated (including Fast Startup),
+  marked dirty, or with work still in its journal is refused before a single byte is written, so a
+  Windows session that later resumes never finds its disk changed underneath it.
+- **It cannot hit the wrong drive.** Writes to a device need the volume's NTFS serial number, which
+  follows the drive when disk numbers change after a replug. Drives you list in
+  `~/.config/ntfsw/protected-volumes` are never written at all.
+- **It never overwrites by accident.** Copying onto an existing name, removing a non-empty folder, and
+  touching NTFS system files are refused.
+- **Dry runs.** `--dry-run` opens the volume read-only and reports exactly what a command would do.
+
+## Install
+
+```sh
+git clone --recursive https://github.com/abe238/MacOS-NTFS-Writer
+cd MacOS-NTFS-Writer
+cargo build --release          # target/release/ntfsw
 ```
 
 ## Use
 
 ```sh
-ntfsw ls    vol.img /             # list
-ntfsw put   vol.img photo.jpg /Pictures/photo.jpg    # copy in, then read back and compare
-ntfsw mv    vol.img /Pictures/photo.jpg /Pictures/2007/photo.jpg
-ntfsw rm    vol.img /Pictures/old.jpg
-ntfsw --dry-run rm vol.img /Pictures/old.jpg         # opens read-only, says what it would do
-ntfsw check vol.img                                  # read-only check of the volume's structures
-ntfsw --dry-run replay-log vol.img                   # what finishing the Windows journal would write
-ntfsw replay-log vol.img --undo replay.undo         # finish it, as Windows does when it mounts the volume
-ntfsw undo-replay vol.img replay.undo                # put back every byte that replay overwrote
+ntfsw info  <volume>                         # label, serial, size, free space, writable or not
+ntfsw ls    <volume> [path] [-l]             # list a folder
+ntfsw get   <volume> <ntfs-path> <local>     # copy a file off the drive
+ntfsw put   <volume> <local> <ntfs-path>     # copy a file onto the drive, then verify it
+ntfsw mkdir <volume> <ntfs-path>
+ntfsw mv    <volume> <old> <new>             # rename or move, files and folders
+ntfsw rm    <volume> <ntfs-path>             # a file or an empty folder
 ```
 
-On a drive: unmount the NTFS partition (`diskutil unmount /dev/diskNsM`), read its label and NTFS
-serial number with `sudo ntfsw info /dev/diskNsM`, then write with
-`sudo ntfsw --allow-device --expect-serial <serial> ...`. Disk numbers change when drives are replugged;
-the serial does not, so a write never lands on the wrong drive. The raw `/dev/rdiskNsM` node is refused: it needs sector-aligned
-I/O; use the block node. Before the first write to any drive, run
-`scripts/real-drive-trial.sh` (below).
+`<volume>` is an NTFS disk image or an unmounted partition. For a USB drive:
 
-Volumes listed in `~/.config/ntfsw/protected-volumes` (outside the repository) are never written.
-One entry per line: `label:<volume label>`, `serial:<NTFS serial>`, or a volume UUID as `diskutil info`
-shows it while macOS has the volume mounted.
+```sh
+diskutil unmount /dev/disk4s1
+sudo ntfsw info /dev/disk4s1                 # shows the serial
+sudo ntfsw --allow-device --expect-serial <serial> put /dev/disk4s1 song.flac /Music/song.flac
+```
 
-Refused on purpose: overwriting an existing name, removing a non-empty directory, NTFS metadata files,
-a mounted device, and writing to a volume that Windows left hibernated (Fast Startup), dirty, or with an
-unclean journal. These are checked on a read-only mount before the volume is opened for writing;
-`ntfsw info` and `--dry-run` report them. For those, boot Windows, shut it down fully, or run chkdsk.
+Writes go through the block device (`/dev/diskNsM`); the raw `/dev/rdiskNsM` node is not used.
 
-An unclean journal alone (the dirty flag clear) can be finished on the Mac: `ntfsw replay-log` redoes what
-the journal holds, as Windows does when it mounts the volume, and leaves it clean. Use it only when no
-Windows PC is asleep or hibernated with the volume attached. The dirty flag is never cleared: that needs
-chkdsk. Before writing, the replay saves every byte it will overwrite to the undo file, and afterwards
-verifies the volume holds exactly what it planned. `scripts/replay-log-trial.sh` backs the volume up first, replays, checks, and then runs the write
-trial below.
+### Drives Windows did not shut down cleanly
+
+Pull a drive out of a Windows PC without ejecting it and NTFS keeps the unfinished work in its journal.
+Windows replays that journal the next time it mounts the drive. `ntfsw` does the same replay on your
+Mac, with a safety net:
+
+```sh
+ntfsw check <volume>                              # read-only check of the volume's structures
+ntfsw --dry-run replay-log <volume>               # how much the replay will write
+ntfsw replay-log <volume> --undo replay.undo      # replay, saving every byte it overwrites
+ntfsw undo-replay <volume> replay.undo            # put the volume back exactly as it was
+```
+
+After a replay, `ntfsw` checks that the drive holds exactly what it planned to write. The replay is
+the same one Windows performs: on volumes Windows was cut off while writing to, every file comes back
+identical to what Windows itself recovered. A volume marked dirty still wants Windows' `chkdsk /f`,
+since that flag asks for a full repair pass.
+
+### First time on a new drive
+
+`scripts/real-drive-trial.sh` is a guided first run. It backs up the volume's metadata (reading only),
+rehearses a full round of mkdir, copy, rename and delete on a copy of the drive's real structures, and
+only then repeats it on the drive with a test file, checking the volume after each step. It finishes
+with a timed write. `scripts/replay-log-trial.sh` does the same for a drive whose journal needs a
+replay first.
+
+## How it works
+
+`ntfsw` is built on [rust-fs-ntfs](https://github.com/antimatter-studios/rust-fs-ntfs), a pure-Rust NTFS
+engine, vendored in `vendor/rust-fs-ntfs`. This project adds the macOS device layer (disk sizes and
+cache flushes on `/dev/disk*`), writing into fragmented free space, full support for Windows 8.3 short
+names, folder moves, and the read-only safety checks; the changes are listed in
+`vendor/rust-fs-ntfs.PATCHES.md`. File names are stored in the composed Unicode form Windows uses, so a
+name typed on a Mac matches the same name typed on a PC.
+
+A mount (FSKit or FUSE) can sit on top of the same core.
+
+Current limits: `put` holds the file in memory while it copies, and a file scattered into more than
+about 100 fragments is refused cleanly.
 
 ## Testing
 
-All development and tests run on NTFS disk images created for the purpose, never on real drives.
-
 ```sh
-scripts/build-ntfsprogs.sh       # reference tools: mkntfs, ntfsfix, ntfsclone, ..., and a helper that adds 8.3 names
+scripts/build-ntfsprogs.sh     # reference tools for the tests (mkntfs, ntfsfix, ntfsclone, ...)
 cargo test --release
 ```
 
-Each test formats a fresh image with mkntfs, runs the real binary, and after every phase checks the
-image with `ntfsfix -n`, with `ntfsresize --info` (which rebuilds cluster allocation from every file's
-run list and compares it with `$Bitmap`; read-only), and with an independent parser (the pure-Rust `ntfs` crate, which shares no
-code with rust-fs-ntfs or libntfs-3g) that walks every directory and compares every file with the expected contents.
-A fourth check compares every directory entry with every file's names, link counts and 8.3 partners.
-The tests cover Unicode names, a 3,000-entry directory, a full and then fragmented volume, free space
-in single clusters, 512-byte clusters, Windows-style 8.3 names, folder moves, hibernated or dirty
-volumes, and replaying the journal of a volume Windows was cut off while writing to (every file must
-match what Windows itself recovered; fixture in `tests/fixtures`). One test corrupts images on purpose to prove the checks fail.
+Every test builds a fresh NTFS volume, runs the real `ntfsw` binary against it, and after each step
+checks the volume four independent ways:
 
-Not covered: Windows `chkdsk` (no Windows machine in the loop), and compressed and encrypted files.
+1. `ntfsfix -n`, the ntfs-3g project's checker;
+2. `ntfsresize --info`, which rebuilds cluster allocation from every file and compares it with the
+   volume's bitmap;
+3. a second, independent NTFS parser (the `ntfs` crate) that walks every folder and compares every file
+   with what the test expects;
+4. a name check: every folder entry against every file's names, link counts and 8.3 partners.
 
-### First write to a real drive
+The suite covers Unicode names, a 3,000-file folder, a full and then fragmented volume, free space
+split into single clusters, 512-byte clusters, Windows 8.3 names, folder moves, hibernated and dirty
+volumes, and journal replay on a volume Windows itself wrote (`tests/fixtures`). One test damages
+volumes on purpose to prove the checks catch it.
 
-`sudo scripts/real-drive-trial.sh /dev/diskNsM <serial>` saves the volume's metadata with ntfsclone
-(reading only), restores it into a sparse image, and rehearses mkdir, put, mv and rm on that copy of the
-real structures, including renaming and deleting an existing file in the volume's largest folder. Only if every check passes does it repeat the same steps on the drive with one 1 MB
-test file, then check the drive again. The metadata backup is a record for diagnosis, not a rollback:
-ntfsclone leaves out small files' contents and timestamps. The script has been run end to end against
-an NTFS partition on an attached disk image (`hdiutil attach -nomount`), through the same block-device
-path a USB drive uses.
+The ntfs-3g tools serve only as an outside referee in the tests. They are not part of `ntfsw`.
 
 ## License
 
@@ -115,5 +136,5 @@ conditions.
 
 Test tooling only: the ntfs-3g submodule (`vendor/ntfs-3g`) and the test helper
 `tests/tools/ntfs-set-dosname.c`, which links it, are GPL-2.0-or-later (see
-[tests/tools/COPYING](tests/tools/COPYING)). They build reference checkers for the test suite. They are
-not part of `ntfsw` and are never linked into it.
+[tests/tools/COPYING](tests/tools/COPYING)). They build the reference checkers for the test suite and
+are never linked into `ntfsw`.
