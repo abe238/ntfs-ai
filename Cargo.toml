@@ -1,0 +1,13 @@
+[package]
+name = "ntfsw"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+description = "Read-write access to NTFS volumes on macOS from the command line, built on libntfs-3g"
+publish = false
+
+[dependencies]
+libc = "0.2"
+
+[build-dependencies]
+cc = "1"
