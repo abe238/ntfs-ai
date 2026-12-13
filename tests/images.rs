@@ -407,9 +407,15 @@ fn refuses_hibernated_windows_volume() {
     let mut m = Model::new();
     put_bytes(&s, &img, b"keep me", "/keep.txt", &mut m);
     // A hibernated (or Fast Startup) Windows leaves hiberfil.sys starting with "hibr".
+    // Planted with ntfs-3g's ntfscp, not ntfsw: a write engine may (rightly)
+    // refuse a volume while a half-written hiberfil.sys exists.
     let mut hib = b"hibr".to_vec();
     hib.resize(8192, 0);
-    put_bytes(&s, &img, &hib, "/hiberfil.sys", &mut m);
+    let src = s.path("hiberfil.sys");
+    fs::write(&src, &hib).unwrap();
+    let out = Command::new(tools().join("ntfscp")).arg(&img).arg(&src).arg("/hiberfil.sys").output().unwrap();
+    assert!(out.status.success(), "ntfscp: {}", String::from_utf8_lossy(&out.stderr));
+    m.insert("/hiberfil.sys".into(), Some(hib));
     let before = fs::read(&img).unwrap();
     fails(&["mkdir", v, "/x"], "hibernated");
     fails(&["rm", v, "/keep.txt"], "hibernated");

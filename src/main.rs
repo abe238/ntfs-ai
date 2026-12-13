@@ -1,6 +1,7 @@
 //! ntfsw: read and write NTFS volumes on macOS from the command line.
 
 mod ffi;
+mod rust_engine;
 mod volume;
 
 use std::fs::File;
@@ -129,6 +130,15 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, expect_se
         if blockers != 0 {
             return Err(format!("{cmd} would be refused: {}", volume::describe_blockers(blockers)).into());
         }
+    }
+
+    if std::env::var("NTFSW_ENGINE").as_deref() == Ok("rust") && cmd != "info" && !dry_run {
+        match cmd {
+            "get" | "put" | "mv" => need(2)?,
+            "mkdir" | "rm" => need(1)?,
+            _ => {}
+        }
+        return rust_engine::run(cmd, dev, rest, long);
     }
 
     let readonly = !writes || dry_run;
