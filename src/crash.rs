@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 const ISSUES: &str = "https://github.com/abe238/MacOS-NTFS-Writer/issues/new";
 const COMMANDS: &[&str] = &[
-    "info", "ls", "get", "put", "mkdir", "rm", "mv", "check", "replay-log", "undo-replay", "mount", "drives", "open", "autostart", "streams", "stream", "xattrs", "owner", "changes", "rescue",
+    "info", "ls", "get", "put", "mkdir", "rm", "mv", "check", "replay-log", "undo-replay", "mount", "drives", "open", "autostart", "streams", "stream", "xattrs", "owner", "changes", "rescue", "label", "attrib", "touch", "ln", "format",
 ];
 
 fn note_path() -> Option<PathBuf> {

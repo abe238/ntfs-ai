@@ -8,6 +8,7 @@ macro_rules! out {
 mod crash;
 mod drives;
 mod extras_read;
+mod extras_write;
 mod mount;
 mod rust_engine;
 
@@ -47,6 +48,24 @@ write commands:
   mkdir <volume> <ntfs-path>           make one directory
   rm    <volume> <ntfs-path>           remove a file or an empty directory
   mv    <volume> <old> <new>           rename or move (refuses to overwrite)
+  label <volume> <new-label>           set the volume label
+  attrib <volume> <path> [+h|-h] [+r|-r] [+s|-s]
+                                       set or clear hidden, read-only, system;
+                                       with no flags, print the attributes (read-only)
+  touch <volume> <path> --mtime <unix-seconds> [--ctime-created <unix-seconds>]
+                                       set the modification and/or creation time
+  ln    <volume> <existing> <new>      make a hard link (refuses to overwrite)
+  ln -s <volume> <target> <new>        make a symbolic link to <target>
+  stream put <volume> <path> <name> <local>
+                                       write <local> into the named stream <path>:<name>, then verify it
+  stream rm  <volume> <path> <name>    remove the named stream <path>:<name>
+
+format (erases the target):
+  format <image-or-device> [--label L] [--cluster N] [--force] [--erase <device>]
+                                       make a new, empty NTFS volume. An image must already
+                                       exist at its size (truncate -s 64M x.img) and is refused
+                                       if it holds a volume, unless --force. A device needs
+                                       --allow-device and --erase repeating its /dev path
 
 find and open a drive (macOS):
   drives                               list attached NTFS partitions: device, label, size, how
@@ -133,6 +152,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    extras_write::normalize(&mut args);
     let one_word = args.first().is_some_and(|a| a == "drives");
     if args.is_empty() || (args.len() < 2 && !one_word) || args[0] == "-h" || args[0] == "--help" {
         eprint!("{USAGE}");
@@ -245,7 +265,8 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
     let cmd = args[0].as_str();
     let dev = args[1].as_str();
     let rest = &args[2..];
-    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv" | "replay-log" | "undo-replay") || (cmd == "mount" && write_mount);
+    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv" | "replay-log" | "undo-replay") || (cmd == "mount" && write_mount)
+        || extras_write::writes(cmd, rest);
     let need = |n: usize| -> BoxResult<()> {
         if rest.len() != n {
             return Err(format!("{cmd} takes {n} argument(s) after the volume; see --help").into());
@@ -257,6 +278,9 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
         // The raw node needs sector-aligned I/O; the engine reads and writes
         // at any offset. The buffered block node takes any offset.
         return Err(format!("use the block device {} instead of the raw {dev}", dev.replacen("/dev/rdisk", "/dev/disk", 1)).into());
+    }
+    if cmd == "format" {
+        return extras_write::format(dev, rest, dry_run, allow_device, expect_serial);
     }
     if dev.starts_with("/dev/") {
         if let Some(mp) = mounted_at(dev)? {
@@ -292,8 +316,12 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
             return Err(format!("{cmd} {verb} refused: {e}").into());
         }
     }
-    if extras_read::handles(cmd) {
+    // `stream get <volume> ...` reads; `stream put|rm` (volume moved to args[1]) writes.
+    if extras_read::handles(cmd) && (cmd != "stream" || dev == "get") {
         return extras_read::run(cmd, dev, rest);
+    }
+    if extras_write::handles(cmd) {
+        return extras_write::run(cmd, dev, rest, dry_run);
     }
     match cmd {
         "info" | "check" | "replay-log" => need(0)?,

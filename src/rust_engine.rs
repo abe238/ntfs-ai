@@ -10,7 +10,7 @@ use unicode_normalization::UnicodeNormalization;
 
 type BoxResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-fn split(path: &str) -> BoxResult<(&str, &str)> {
+pub(crate) fn split(path: &str) -> BoxResult<(&str, &str)> {
     match path.rfind('/') {
         Some(0) if path.len() > 1 => Ok(("/", &path[1..])),
         Some(i) if i + 1 < path.len() => Ok((&path[..i], &path[i + 1..])),
@@ -30,7 +30,7 @@ pub fn check_writable(dev: &str) -> BoxResult<()> {
     Ok(())
 }
 
-fn probe_device_flush(dev: &str) -> BoxResult<()> {
+pub(crate) fn probe_device_flush(dev: &str) -> BoxResult<()> {
     if dev.starts_with("/dev/") {
         let f = std::fs::OpenOptions::new().read(true).write(true).open(dev)?;
         fs_ntfs::block_io::sync_file_or_device(&f)
@@ -329,7 +329,7 @@ pub fn run(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()> {
 /// the check finds nothing wrong; otherwise it stays, so Windows runs a full
 /// check. The check reads every record: on a large drive a refused command
 /// costs that read, the price of never clearing the mark blind.
-fn end_write_session(dev: &str, succeeded: bool) -> BoxResult<()> {
+pub(crate) fn end_write_session(dev: &str, succeeded: bool) -> BoxResult<()> {
     let path = std::path::Path::new(dev);
     if !succeeded {
         let mut ro = fs_ntfs::block_io::PathIo::open_ro(path)?;
