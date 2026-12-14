@@ -29,13 +29,12 @@ All three are free under the SIL Open Font License, on Google Fonts.
 
 | File | What |
 |---|---|
-| `logo-512.png`, `logo-256.png`, `logo-64.png`, `logo-32.png` | The mark: a drive with a keyhole, an amber spark and a teal protective arc (transparent) |
+| `logo-512.png`, `logo-256.png`, `logo-64.png`, `logo-32.png` | The app icon: a cream hard drive with a warm amber sparkle rising from it, on a deep navy rounded tile (transparent corners) |
 | `banner.jpg` | README banner, 1600 x 900, with title and tagline |
 | `social-preview.png` | GitHub social preview, 1280 x 640 |
-| `hero.jpg` | The hero scene with no text: memories rising from an old drive at night, the AI sparkle at the other end of its cable |
+| `hero.jpg` | The hero scene with no text: memories rising from an old drive at night, a small warm sparkle of light at the end of its cable |
 | `memories.jpg` | Rediscovered photos, a home video, a burned CD, a recipe card |
-| `safe.jpg` | A drive inside a teal shield, checked by the AI sparkle |
+| `safe.jpg` | A small warm sparkle helping old photos from an open drive into a family album |
 
 The illustrations were made with Google's Gemini image model (Nano Banana 3), and carry its SynthID
-watermark and C2PA content credentials. On the logo: use it on cream or on a cream tile over dark
-backgrounds, since the drive itself is navy.
+watermark and C2PA content credentials. The AI is always a small, warm sparkle that helps: never a robot, a cage or a shield.
