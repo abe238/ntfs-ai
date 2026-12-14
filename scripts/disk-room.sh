@@ -6,12 +6,12 @@
 # (a whole number; 0 turns the guard off). Below it you are asked first, and
 # it is your choice.
 
-ntfs-ai_free_pct="${NTFSW_FREE_PCT:-5}"
-case "$ntfs-ai_free_pct" in
-    '' | *[!0-9]*) echo "NTFSW_FREE_PCT must be a whole number from 0 to 100, not '$ntfs-ai_free_pct'"; exit 2 ;;
+ntfs_ai_free_pct="${NTFSW_FREE_PCT:-5}"
+case "$ntfs_ai_free_pct" in
+    '' | *[!0-9]*) echo "NTFSW_FREE_PCT must be a whole number from 0 to 100, not '$ntfs_ai_free_pct'"; exit 2 ;;
 esac
-[ "$ntfs-ai_free_pct" -le 100 ] || { echo "NTFSW_FREE_PCT must be 100 or less"; exit 2; }
-ntfs-ai_floor_waived=0
+[ "$ntfs_ai_free_pct" -le 100 ] || { echo "NTFSW_FREE_PCT must be 100 or less"; exit 2; }
+ntfs_ai_floor_waived=0
 
 # disk_bytes <dir>: prints "<free bytes> <total bytes>" for the disk holding
 # <dir>, or fails if df cannot tell.
@@ -24,7 +24,7 @@ disk_bytes() {
 
 # disk_floor <total bytes>: the bytes to keep free on a disk that size
 disk_floor() {
-    if [ "$ntfs-ai_floor_waived" = 1 ]; then echo 0; else echo $(( $1 / 100 * ntfs-ai_free_pct )); fi
+    if [ "$ntfs_ai_floor_waived" = 1 ]; then echo 0; else echo $(( $1 / 100 * ntfs_ai_free_pct )); fi
 }
 
 # disk_room <dir> <bytes> <what>: returns 0 if <what> (about <bytes>) still
@@ -32,7 +32,7 @@ disk_floor() {
 # floor is waived for the rest of the run). Returns 1 if declined.
 disk_room() {
     local dir="$1" need="$2" what="$3" sizes free total floor
-    [ "$ntfs-ai_free_pct" = 0 ] && return 0
+    [ "$ntfs_ai_free_pct" = 0 ] && return 0
     if ! sizes=$(disk_bytes "$dir"); then
         echo "cannot read the free space under $dir; not $what"
         return 1
@@ -43,12 +43,12 @@ disk_room() {
         return 0
     fi
     echo "low disk space: $what needs about $(( need >> 20 )) MB, $(( free >> 30 )) GB is free under $dir,"
-    echo "and this script keeps ${ntfs-ai_free_pct}% ($(( floor >> 30 )) GB) free. Set NTFSW_FREE_PCT to change that."
+    echo "and this script keeps ${ntfs_ai_free_pct}% ($(( floor >> 30 )) GB) free. Set NTFSW_FREE_PCT to change that."
     if [ -t 0 ]; then
         local answer
         read -r -p "go on anyway? [y/N] " answer
         if [ "$answer" = y ] || [ "$answer" = Y ]; then
-            ntfs-ai_floor_waived=1
+            ntfs_ai_floor_waived=1
             return 0
         fi
     else

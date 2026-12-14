@@ -376,3 +376,34 @@ fn demo_builds_a_clean_sample_volume() {
     fails(&["demo", v], "already exists");
     assert!(fs::read(&img).unwrap() == before);
 }
+
+/// A shell variable cannot hold a hyphen: the rename to ntfs-ai once turned
+/// `ntfsw="..."` into `ntfs-ai="..."`, which bash runs as a command, and
+/// `"$ntfs-ai"` expands `$ntfs` and appends "-ai". Every script must parse and
+/// must not use the tool's name as a variable.
+#[test]
+fn scripts_parse_and_use_no_hyphenated_variable() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    for e in std::fs::read_dir(&dir).unwrap().flatten() {
+        let p = e.path();
+        if p.extension().is_none_or(|x| x != "sh") {
+            continue;
+        }
+        let st = std::process::Command::new("bash").arg("-n").arg(&p).status().unwrap();
+        assert!(st.success(), "{}: bash -n failed", p.display());
+        let text = std::fs::read_to_string(&p).unwrap();
+        for (i, line) in text.lines().enumerate() {
+            let code = line.trim_start();
+            let bad_assign = code.split('=').next().is_some_and(|lhs| {
+                code.contains('=') && !lhs.is_empty() && !lhs.contains(' ') && lhs.contains('-')
+                    && lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            });
+            assert!(
+                !bad_assign && !code.contains("$ntfs-") && !code.contains("${ntfs-"),
+                "{}:{}: hyphen in a shell variable: {line}",
+                p.display(),
+                i + 1
+            );
+        }
+    }
+}

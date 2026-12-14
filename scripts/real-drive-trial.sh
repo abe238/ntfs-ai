@@ -29,23 +29,23 @@
 #    deletes it, and checks the drive again. A refusal here is reported, not
 #    fatal: nothing is written when a copy is refused.
 #
-# Everything is logged to ~/ntfs-ai-trials/trial-<time>.log.
+# Everything is logged to ~/ntfsw-trials/trial-<time>.log.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 tools="$root/target/ntfsprogs"
-ntfs-ai="$root/target/release/ntfs-ai"
+ntfs_ai="$root/target/release/ntfs-ai"
 walk="$root/target/release/examples/walk"
 prep_clone="$root/target/release/examples/prep_clone"
 target="${1:?usage: real-drive-trial.sh /dev/diskNsM <serial> | image}"
 serial="${2:-}"
 
-for b in "$tools/ntfsclone" "$tools/ntfsfix" "$tools/ntfsresize" "$ntfs-ai" "$walk" "$prep_clone"; do
+for b in "$tools/ntfsclone" "$tools/ntfsfix" "$tools/ntfsresize" "$ntfs_ai" "$walk" "$prep_clone"; do
     [ -x "$b" ] || { echo "missing $b: run scripts/build-ntfsprogs.sh and cargo build --release --bins --examples"; exit 1; }
 done
 
 home_dir=$(eval echo "~${SUDO_USER:-$USER}")
-out_dir="${NTFSW_TRIALS_DIR:-$home_dir/ntfs-ai-trials}"
+out_dir="${NTFSW_TRIALS_DIR:-$home_dir/ntfsw-trials}"
 stamp=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$out_dir"
 # under sudo, hand the logs and backups back to the user however the script ends
@@ -79,12 +79,12 @@ fi
 
 step "1. read-only checks"
 echo "engine: rust-fs-ntfs (pure Rust)"
-"$ntfs-ai" info "$dev"
+"$ntfs_ai" info "$dev"
 # a dry run applies every refusal a real write would: mount, protected list,
 # Windows hibernation, dirty flag, journal
-"$ntfs-ai" --dry-run mkdir "$dev" "/ntfs-ai-trial-$stamp"
+"$ntfs_ai" --dry-run mkdir "$dev" "/ntfs-ai-trial-$stamp"
 if [ "$is_device" = 1 ]; then
-    got=$("$ntfs-ai" info "$dev" | awk '/^serial/{print $2}')
+    got=$("$ntfs_ai" info "$dev" | awk '/^serial/{print $2}')
     if [ "$(echo "$got" | tr a-z A-Z)" != "$(echo "$serial" | tr a-z A-Z)" ]; then
         echo "serial is $got, not $serial. Stopping, nothing written."
         exit 1
@@ -107,12 +107,12 @@ new_files() {
     local vol="$1" dir="/ntfs-ai-trial-$stamp"
     shift
     head -c 1048576 /dev/urandom > "$work/test.bin"
-    "$ntfs-ai" "$@" mkdir "$vol" "$dir"
-    "$ntfs-ai" "$@" put "$vol" "$work/test.bin" "$dir/test.bin"
-    "$ntfs-ai" "$@" mv "$vol" "$dir/test.bin" "$dir/test-renamed.bin"
-    "$ntfs-ai" ls "$vol" "$dir" -l
-    "$ntfs-ai" "$@" rm "$vol" "$dir/test-renamed.bin"
-    "$ntfs-ai" "$@" rm "$vol" "$dir"
+    "$ntfs_ai" "$@" mkdir "$vol" "$dir"
+    "$ntfs_ai" "$@" put "$vol" "$work/test.bin" "$dir/test.bin"
+    "$ntfs_ai" "$@" mv "$vol" "$dir/test.bin" "$dir/test-renamed.bin"
+    "$ntfs_ai" ls "$vol" "$dir" -l
+    "$ntfs_ai" "$@" rm "$vol" "$dir/test-renamed.bin"
+    "$ntfs_ai" "$@" rm "$vol" "$dir"
 }
 
 step "3. rehearsal on a copy of the real metadata"
@@ -132,9 +132,9 @@ nfiles=$(echo "$info" | sed -n 's/^largest-count: //p')
 echo "largest folder has $nfiles files"
 if [ -n "$first" ]; then
     src="${big_dir%/}/$first"
-    "$ntfs-ai" mv "$clone" "$src" "${big_dir%/}/ntfs-ai-renamed-$stamp"
-    "$ntfs-ai" mv "$clone" "${big_dir%/}/ntfs-ai-renamed-$stamp" "$src"
-    "$ntfs-ai" rm "$clone" "$src"
+    "$ntfs_ai" mv "$clone" "$src" "${big_dir%/}/ntfs-ai-renamed-$stamp"
+    "$ntfs_ai" mv "$clone" "${big_dir%/}/ntfs-ai-renamed-$stamp" "$src"
+    "$ntfs_ai" rm "$clone" "$src"
     fsck "$clone"
     want_files=$(( $(echo "$before" | awk '{print $5}') - 1 ))
     got_files=$(counts "$clone" | awk '{print $5}')
@@ -158,9 +158,9 @@ if [ "$is_device" = 1 ]; then
     step "6. speed (one 128 MB test file, created and deleted)"
     head -c 134217728 /dev/urandom > "$work/speed.bin"
     t0=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
-    if "$ntfs-ai" "${dev_flags[@]}" put "$dev" "$work/speed.bin" "/ntfs-ai-speed-$stamp.bin"; then
+    if "$ntfs_ai" "${dev_flags[@]}" put "$dev" "$work/speed.bin" "/ntfs-ai-speed-$stamp.bin"; then
         t1=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
-        "$ntfs-ai" "${dev_flags[@]}" rm "$dev" "/ntfs-ai-speed-$stamp.bin"
+        "$ntfs_ai" "${dev_flags[@]}" rm "$dev" "/ntfs-ai-speed-$stamp.bin"
         echo "speed: 128 MB written and read back in $(echo "$t1 - $t0" | bc) s, $(echo "scale=1; 128 / ($t1 - $t0)" | bc) MB/s (write plus verify)"
         fsck "$dev"
         [ "$(counts "$dev")" = "$before" ] || { echo "FILE COUNTS DIFFER AFTER THE SPEED TEST"; exit 1; }

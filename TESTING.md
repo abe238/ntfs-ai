@@ -33,7 +33,7 @@ itself, then a timed 128 MB write, with every check clean afterward.
 
 Real volumes keep the check honest too. When the read-only check stops a trial, the script saves the
 volume's metadata (reading only). If Windows `chkdsk` passes that volume, the file goes into a private
-corpus folder outside the repository (`~/ntfs-ai-trials/corpus`, or `NTFSW_CORPUS`), and the test
+corpus folder outside the repository (`~/ntfsw-trials/corpus`, or `NTFSW_CORPUS`) (set `NTFS_AI_REQUIRE_CORPUS=1` on a machine that has one, so a missing folder fails instead of skipping), and the test
 `chkdsk_passed_corpus_checks_clean` requires `ntfs-ai check` to pass every volume there from then on.
 
 The ntfs-3g tools serve only as an outside referee in the tests. They are not part of `ntfs-ai`.

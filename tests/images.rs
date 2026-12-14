@@ -1088,7 +1088,7 @@ fn guarded_stops_a_runaway_writer() {
 
 /// Real volumes that Windows chkdsk passed, kept as ntfsclone metadata images
 /// in a private folder outside the repository (`NTFSW_CORPUS`, by default
-/// `~/ntfs-ai-trials/corpus`): their file names are their owners' data. Each is
+/// `~/ntfsw-trials/corpus`): their file names are their owners' data. Each is
 /// restored to a sparse image and `ntfs-ai check` must find no problems, so a
 /// check that ever disagreed with chkdsk on a real drive cannot again. The
 /// trial scripts save a candidate whenever the check stops them. With no
@@ -1096,9 +1096,16 @@ fn guarded_stops_a_runaway_writer() {
 #[test]
 fn chkdsk_passed_corpus_checks_clean() {
     let dir = std::env::var_os("NTFSW_CORPUS").map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(std::env::var_os("HOME").unwrap()).join("ntfs-ai-trials/corpus")
+        PathBuf::from(std::env::var_os("HOME").unwrap()).join("ntfsw-trials/corpus")
     });
     let Ok(entries) = fs::read_dir(&dir) else {
+        // NTFS_AI_REQUIRE_CORPUS=1 says this machine has a corpus: then a
+        // missing folder fails, so a moved path never passes by checking nothing.
+        assert!(
+            std::env::var_os("NTFS_AI_REQUIRE_CORPUS").is_none_or(|v| v != "1"),
+            "NTFS_AI_REQUIRE_CORPUS=1 but there is no corpus at {}",
+            dir.display()
+        );
         eprintln!("no corpus at {}: nothing to check", dir.display());
         return;
     };
