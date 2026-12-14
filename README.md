@@ -49,7 +49,7 @@ or kernel extension.
 These are memories that exist nowhere else, so every write is built to be careful.
 
 <p align="center">
-  <img src="assets/brand/safe.jpg" alt="An old drive inside a protective shield, checked by a careful AI" width="70%">
+  <img src="assets/brand/safe.jpg" alt="An old drive inside a protective shield, checked by the AI sparkle" width="70%">
 </p>
 
 - **Dry run first.** Every write takes `--dry-run`, which opens the drive read-only and reports exactly

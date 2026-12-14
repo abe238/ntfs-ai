@@ -320,6 +320,23 @@ fn batch_finishes_when_stdout_is_closed() {
     ok(&s, &["mkdir", v, "/after"]); // not left marked dirty
 }
 
+/// A batch of only rm lines must not offer an undo it can't give.
+#[test]
+fn rm_only_batch_does_not_offer_undo() {
+    let s = Scratch::new("rmonly");
+    let img = make_image(&s, "vol.img");
+    let v = img.to_str().unwrap();
+    let src = local(&s, "f", 10);
+    ok(&s, &["put", v, &src, "/a.mp3"]);
+    ok(&s, &["put", v, &src, "/b.mp3"]);
+    let r = batch(&s, &[], v, "rm /a.mp3\nrm /b.mp3\n");
+    assert!(r.ok, "{}{}", r.stderr, r.stdout);
+    assert!(r.stdout.contains("batch done: 2 lines; none can be undone"), "{}", r.stdout);
+    assert!(!r.stdout.contains("to reverse it"), "{}", r.stdout);
+    let r = batch(&s, &[], v, "mkdir /x\n");
+    assert!(r.stdout.contains("batch done: 1 lines; to reverse it: ntfs-ai undo"), "{}", r.stdout);
+}
+
 #[test]
 fn batch_dry_run_follows_the_lines_before() {
     let s = Scratch::new("dry");

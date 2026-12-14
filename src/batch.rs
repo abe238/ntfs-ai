@@ -212,7 +212,11 @@ pub fn run(dev: &str, rest: &[String], dry_run: bool, serial: &str) -> BoxResult
         eprintln!("ntfs-ai: {e}");
     }
     if result.is_ok() {
-        out!("batch done: {} lines; to reverse it: ntfs-ai undo {dev}", lines.len());
+        if lines.iter().all(|l| irreversible(l).is_some()) {
+            out!("batch done: {} lines; none can be undone", lines.len());
+        } else {
+            out!("batch done: {} lines; to reverse it: ntfs-ai undo {dev}", lines.len());
+        }
     }
     result
 }
