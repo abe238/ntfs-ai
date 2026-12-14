@@ -13,6 +13,7 @@ mod extras_read;
 mod extras_write;
 mod find;
 mod help;
+mod mcp;
 mod mount;
 mod names;
 mod rust_engine;
@@ -128,6 +129,8 @@ for scripts and AI agents:
   skill [install|uninstall]            print the agent skill, or add it to Claude Code, Codex,
                                        OpenCode, pi, Kiro and Antigravity (--project <dir>
                                        for one project)
+  mcp                                  an MCP server on stdin/stdout for AI clients: the same commands
+                                       as tools; writes are dry runs unless dry_run is false
 
 --json          print one JSON object on stdout with ok, command and messages, plus
                 entries for ls, find, batch, undo and help; on failure also error, code
@@ -192,7 +195,7 @@ fn main() -> ExitCode {
         Err(e) => return bad_args(&args, &e),
     };
     extras_write::normalize(&mut args);
-    let one_word = args.first().is_some_and(|a| matches!(a.as_str(), "drives" | "uninstall" | "demo" | "help" | "skill"));
+    let one_word = args.first().is_some_and(|a| matches!(a.as_str(), "drives" | "uninstall" | "demo" | "help" | "skill" | "mcp"));
     if args.is_empty() || (args.len() < 2 && !one_word) || args[0] == "-h" || args[0] == "--help" {
         if json_mode() {
             return bad_args(&args, "missing command or volume; see --help");
@@ -201,7 +204,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let result = run(&args, dry_run, allow_device, long, write_mount, expect_serial.as_deref(), undo.as_deref());
-    if json_mode() {
+    if json_mode() && args[0] != "mcp" {
         let list = |v: &Vec<String>, quote: bool| -> String {
             let items: Vec<String> = v.iter().map(|m| if quote { json_str(m) } else { m.clone() }).collect();
             format!("[{}]", items.join(","))
@@ -336,6 +339,7 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
         "demo" => return demo::run(&args[1..], dry_run),
         "help" => return help::run(&args[1..]),
         "skill" => return skill::run(&args[1..], dry_run),
+        "mcp" => return mcp::run(&args[1..]),
         _ => {}
     }
     if let Some(done) = drives::dispatch(args, write_mount) {

@@ -1,5 +1,8 @@
 # ntfs-ai for AI agents
 
+Install the agent skill with `ntfs-ai skill install` (Claude Code, Codex, OpenCode, pi, Kiro,
+Antigravity); it carries the essentials of this page.
+
 `ntfs-ai` reads and writes NTFS volumes (Windows drives, or NTFS image files) on macOS and Linux from
 the command line. There is no server and no plan format: just commands, `--json` and `--dry-run`.
 `<volume>` is an image file or an UNMOUNTED partition such as `/dev/disk4s1`.
@@ -133,6 +136,29 @@ code `undo_incomplete` and keeps the blocked lines in the log to try again. The 
 (`~/Library/Application Support/ntfs-ai/undo/<serial>.json`), never on the drive.
 
 `undo` is not `undo-replay`: that one reverses `replay-log` from a file given with `--undo`.
+
+## MCP server (optional)
+
+`ntfs-ai mcp` runs a small [MCP](https://modelcontextprotocol.io) server on stdin and stdout, for AI
+clients that prefer tools to a shell. It is optional: the CLI with `--json` stays the primary
+interface, and the server only wraps it. Each tool call runs this same `ntfs-ai` binary with `--json`
+and returns its JSON as the result (`isError` is true when `ok` is false), so every guard still
+applies: serial check, protected drives, dirty and hibernation refusals, locks.
+
+Add it to a client:
+
+```sh
+claude mcp add ntfs-ai -- ntfs-ai mcp      # Claude Code
+codex mcp add ntfs-ai -- ntfs-ai mcp       # Codex
+```
+
+Any other client takes a JSON config: `{"mcpServers":{"ntfs-ai":{"command":"ntfs-ai","args":["mcp"]}}}`
+
+Tools: `drives`, `info`, `ls`, `find`, `check`, `windows_ready`, `get`, `help` (read-only), and
+`put`, `mkdir`, `mv`, `rm`, `touch`, `attrib`, `label`, `batch`, `undo` (writes). **Every write tool
+runs as a dry run unless `dry_run` is false**, so show the user the dry run first. A real disk also
+needs `expect_serial` (read it with `info`). Real disks still need root, as with the CLI, so a
+server started without it can work on image files but not on `/dev` devices.
 
 ## Codes to branch on
 

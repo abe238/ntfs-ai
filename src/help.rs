@@ -55,6 +55,7 @@ pub const COMMANDS: &[Command] = &[
     c("undo-replay", "<volume> <file>", &[], true, "put back what a replay-log overwrote"),
     c("help", "", &["--json"], false, "this list; with --json, as data"),
     c("skill", "[install|uninstall]", &["--project <dir>", "--dry-run"], false, "print the agent skill, or add it to Claude Code, Codex, OpenCode, pi, Kiro and Antigravity"),
+    c("mcp", "", &[], false, "an MCP server on stdin/stdout: these commands as tools for AI clients; writes are dry runs unless dry_run is false"),
 ];
 
 pub fn run(rest: &[String]) -> BoxResult<()> {
