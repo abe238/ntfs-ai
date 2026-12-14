@@ -141,7 +141,20 @@ h2{font-size:clamp(30px,4vw,48px);letter-spacing:-.02em;line-height:1.08;margin:
 .asks{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
 .asks-h small{font-weight:400;font-size:14px;color:var(--on-night-3);margin-left:10px}
 .agents code{background:rgba(255,255,255,.08);color:var(--on-night);border-color:var(--night-line)}
-#ask-out{min-height:380px}
+#ask-out{min-height:380px;padding:20px 22px 18px;font:15.5px/1.6 var(--sans);color:#e8e4da}
+#ask-out .msg{margin:0 0 12px}
+#ask-out .you{color:var(--amber);font-weight:600}
+#ask-out .who{display:block;font:600 11.5px/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:#8d97ab;margin:16px 0 8px}
+#ask-out .steps{list-style:none;margin:0 0 12px;padding:0}
+#ask-out .steps li{position:relative;padding-left:26px;margin:6px 0;color:#c8cdd8}
+#ask-out .steps li::before{content:"";position:absolute;left:2px;top:.5em;width:11px;height:6px;border-left:2px solid #4fc7bd;border-bottom:2px solid #4fc7bd;transform:rotate(-45deg)}
+#ask-out .says{color:#FBF3E4}
+#ask-out .says b{color:#4fc7bd;font-weight:600}
+.asks-note{margin:14px 0 0;color:var(--on-night-3);font-size:13.5px}
+#ask-out details{margin:16px 0 0;max-width:none;background:none;border:0;border-top:1px solid var(--night-line);border-radius:0;padding:12px 0 0}
+#ask-out summary{cursor:pointer;font:600 13px/1.4 var(--mono);color:#9aa3b5}
+#ask-out summary:hover{color:#e8e4da}
+#ask-out details pre{margin:12px 0 0;font-size:12.5px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}
 .ask{all:unset;box-sizing:border-box;cursor:pointer;display:block;border:1px solid var(--night-line);border-radius:14px;padding:18px 20px;color:var(--on-night-2);font:16px/1.45 var(--sans);transition:border-color .15s,color .15s,background .15s}
 .ask:hover,.ask:focus-visible{border-color:var(--amber);color:var(--on-night)}
 .ask[aria-selected="true"]{border-color:var(--amber);color:var(--on-night);background:rgba(242,165,65,.08)}
@@ -394,20 +407,21 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
       <div>
         <div class="term" aria-live="polite" aria-label="What the agent runs">
           <div class="bar"><i></i><i></i><i></i></div>
-          <pre id="ask-out"></pre>
+          <div id="ask-out"></div>
         </div>
       </div>
     </div>
-    <h3 class="asks-h">Things to ask your agent <small>click one to see what it runs</small></h3>
+    <h3 class="asks-h">Things to ask your agent <small>click one to see what your agent does</small></h3>
     <div class="asks" role="tablist" aria-label="Example requests">
-      <button class="ask" role="tab" data-ask="0">Find every photo from the 1990s on my old drives.</button>
+      <button class="ask" role="tab" data-ask="0">Find every photo from the 2000s on my old drive and copy them to my Mac.</button>
       <button class="ask" role="tab" data-ask="1">Find the videos I forgot I had and copy them to my Mac.</button>
       <button class="ask" role="tab" data-ask="2">Sort twenty years of photos into folders by year.</button>
       <button class="ask" role="tab" data-ask="3">Tell me what&#39;s on more than one of my old backup drives.</button>
       <button class="ask" role="tab" data-ask="4">Rename the camera files in /DCIM to names I can read.</button>
-      <button class="ask" role="tab" data-ask="6">Delete the .mp3s I regret ever downloading. Keep everything else.</button>
-      <button class="ask" role="tab" data-ask="5">Clear out my private folders before I give this drive away.</button>
+      <button class="ask" role="tab" data-ask="5">Delete the old .mp3s in the Music folder. I don&#39;t want them anymore.</button>
+      <button class="ask" role="tab" data-ask="6">Clear out my private folders before I give this drive away.</button>
     </div>
+    <p class="asks-note">These conversations are examples. Your agent&#39;s words will vary.</p>
   </div>
 </section>
 
@@ -619,34 +633,49 @@ if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
 (function(){
   var V='/dev/disk4s1', S='--allow-device --expect-serial 1A2B3C4D5E6F7081';
   var R=[
-   ['Find every photo from the 1990s on my old drives.',
-    ['$ ntfs-ai --json find /dev/disk4s1 / --ext jpg,jpeg,gif,bmp --newer 1990 --older 2000 --type f','$ ntfs-ai --json find /dev/disk5s1 / --ext jpg,jpeg,gif,bmp --newer 1990 --older 2000 --type f','# dates are file-modified dates, so copied photos may show the copy date','> 1,742 photos from 1990 to 1999 across 3 drives.','> Most are in /My Documents/Scans and /Old PC/Pictures. Want copies on your Mac?']],
+   ['Find every photo from the 2000s on my old drive and copy them to my Mac.',
+    ['$ ntfs-ai --json find /dev/disk4s1 / --ext jpg,jpeg --newer 2000 --older 2010 --type f','# 1,284 photos from 2000 to 2009, mostly in /My Pictures','# dates are file-modified dates, so copied photos may show the copy date','$ ntfs-ai get /dev/disk4s1 "/My Pictures/2004/beach.jpg" ~/Pictures/Recovered/2004/beach.jpg','# ...one get per photo; reading never changes the drive, and it never overwrites a file on your Mac'],
+    ['> Your drive "OLD PC" has 1,284 photos from 2000 to 2009, mostly in My Pictures. I\'ll copy them to Pictures/Recovered on your Mac. Nothing on the drive will change. Go ahead?','you > Yes.','> Done. All 1,284 photos are in Pictures/Recovered, sorted by year. The drive is untouched.']],
    ['Find the videos I forgot I had and copy them to my Mac.',
-    ['$ ntfs-ai --json find '+V+' / --ext avi,mpg,mov,mp4,wmv --type f','# 213 videos, 96 GB, oldest from 2001','$ ntfs-ai get '+V+' "/Old PC/Videos/wedding.avi" ~/Movies/wedding.avi','# ...one get per video; it never overwrites a file on your Mac','> Copied 213 videos to ~/Movies/From old drive.']],
+    ['$ ntfs-ai --json find '+V+' / --ext avi,mpg,mov,mp4,wmv --type f','# 213 videos, 96 GB, oldest from 2001','$ ntfs-ai get '+V+' "/Old PC/Videos/wedding.avi" ~/Movies/wedding.avi','# ...one get per video; it never overwrites a file on your Mac','> Copied 213 videos to ~/Movies/From old drive.'],
+    ['> I found 213 videos, 96 GB, the oldest from 2001. Want them all in Movies/From old drive?','you > Yes, all of them.','> Done. They\'re in Movies/From old drive, and nothing on your Mac was overwritten.']],
    ['Sort twenty years of photos on this drive into folders by year.',
-    ['$ ntfs-ai --json find '+V+' / --ext jpg,jpeg,heic --type f','# 2,964 photos, each with its file date','# writes plan.txt: mkdir /Photos, mkdir /Photos/2009, ..., then one mv per photo','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would create directory /Photos','line 2: would create directory /Photos/2009','line 22: would move /IMG_0412.JPG to /Photos/2009/IMG_0412.JPG','...','2,985 lines checked; nothing written','> Nothing written yet. Go ahead?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 2,985 lines; to reverse it: ntfs-ai undo '+V,'> Done. Not happy with it? One undo puts it all back.']],
-   ["Tell me what's on more than one of my old backup drives.",
-    ['$ ntfs-ai --json find /dev/disk4s1 / --type f > a.json','$ ntfs-ai --json find /dev/disk5s1 / --type f > b.json','# ...one find per drive, nothing written','# compare names and sizes across drives','> 41,207 files are on two or more drives (318 GB).','> The full list is in duplicates.csv.']],
+    ['$ ntfs-ai --json find '+V+' / --ext jpg,jpeg,heic --type f','# 2,964 photos, each with its file date','# writes plan.txt: mkdir /Photos, mkdir /Photos/2009, ..., then one mv per photo','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would create directory /Photos','line 2: would create directory /Photos/2009','line 22: would move /IMG_0412.JPG to /Photos/2009/IMG_0412.JPG','...','2,985 lines checked; nothing written','> Nothing written yet. Go ahead?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 2,985 lines; to reverse it: ntfs-ai undo '+V,'> Done. Not happy with it? One undo puts it all back.'],
+    ['> I can put your 2,964 photos into one folder per year. I\'ve checked every move first, and nothing is written yet. Go ahead?','you > Yes.','> Done. Not happy with it? One undo puts it all back.']],
+   ['Tell me what\'s on more than one of my old backup drives.',
+    ['$ ntfs-ai --json find /dev/disk4s1 / --type f > a.json','$ ntfs-ai --json find /dev/disk5s1 / --type f > b.json','# ...one find per drive, nothing written','# compare names and sizes across drives','> 41,207 files are on two or more drives (318 GB).','> The full list is in duplicates.csv.'],
+    ['> I compared the files on each drive by name and size, without changing anything. 41,207 files are on two or more drives (318 GB).','> The full list is in duplicates.csv.']],
    ['Rename the camera files in /DCIM to names I can read.',
-    ['$ ntfs-ai --json find '+V+' /DCIM --ext jpg --type f','# 812 photos, named from their file dates','# writes plan.txt: one mv per photo','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would move /DCIM/IMG_0412.JPG to /DCIM/2009-07-04 0412.jpg','...','812 lines checked; nothing written','you > Do it.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 812 lines; to reverse it: ntfs-ai undo '+V]],
+    ['$ ntfs-ai --json find '+V+' /DCIM --ext jpg --type f','# 812 photos, named from their file dates','# writes plan.txt: one mv per photo','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would move /DCIM/IMG_0412.JPG to /DCIM/2009-07-04 0412.jpg','...','812 lines checked; nothing written','you > Do it.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 812 lines; to reverse it: ntfs-ai undo '+V],
+    ['> I\'ll name your 812 camera photos from their dates, like 2009-07-04 0412.jpg. Here\'s the list. Nothing is renamed yet.','you > Do it.','> Done. If you don\'t like the names, one undo puts them back.']],
+   ['Delete the old .mp3s in the Music folder. I don\'t want them anymore.',
+    ['$ ntfs-ai --json find '+V+' /Music --ext mp3 --type f','# 3,402 files, 14 GB','# writes plan.txt: one rm per song','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1 can\'t be undone (rm)','…','line 1: would remove /Music/track01.mp3','…','3,402 lines checked; nothing written','you > Delete them.','$ ntfs-ai '+S+' batch '+V+' plan.txt','line 1 can\'t be undone (rm)','…','line 1 ok: rm /Music/track01.mp3','…','batch done: 3,402 lines; none can be undone'],
+    ['> That\'s 3,402 files, 14 GB. Here\'s the list. Deleting can\'t be undone, so please confirm.','you > Delete them.','> Done. 14 GB freed, everything else exactly as it was. No reformat, no Windows PC needed.']],
    ['Clear out my private folders before I give this drive away.',
-    ['$ ntfs-ai --json find '+V+' /Private','# 1,208 files in 37 folders','# writes plan.txt: rm each file, then each empty folder','$ ntfs-ai --dry-run batch '+V+' plan.txt',"line 1 can't be undone (rm)",'...','line 1: would remove /Private/taxes-2019.pdf','...','1,245 lines checked; nothing written','> This is permanent and undo cannot bring it back. Delete all of it?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 1,245 lines; none can be undone']],
-   ['Delete the .mp3s I regret ever downloading. Keep everything else.',
-    ['$ ntfs-ai --json find '+V+' / --ext mp3 --type f','# 4,118 songs, 19 GB, mostly from 2003 to 2008','# writes plan.txt: one rm per song','$ ntfs-ai --dry-run batch '+V+' plan.txt',"line 1 can't be undone (rm)",'…','line 1: would remove /My Music/Downloads/track01.mp3','…','4,118 lines checked; nothing written','> 19 GB back, and every photo and video stays. Delete them?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt',"line 1 can't be undone (rm)",'…','line 1 ok: rm /My Music/Downloads/track01.mp3','…','batch done: 4,118 lines; none can be undone','> No reformat, no Windows PC needed.']]
+    ['$ ntfs-ai --json find '+V+' /Private','# 1,208 files in 37 folders','# writes plan.txt: rm each file, then each empty folder','$ ntfs-ai --dry-run batch '+V+' plan.txt',"line 1 can't be undone (rm)",'...','line 1: would remove /Private/taxes-2019.pdf','...','1,245 lines checked; nothing written','> This is permanent and undo cannot bring it back. Delete all of it?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 1,245 lines; none can be undone'],
+    ['> That\'s 1,208 files in 37 folders. Here\'s everything I\'d delete. This is permanent, and undo can\'t bring it back. Delete all of it?','you > Yes.','> Done. The private folders are gone.']]
   ];
   var out=document.getElementById('ask-out'), btns=[].slice.call(document.querySelectorAll('.ask'));
   if(!out) return;
   function esc(t){return t.replace(/&/g,'&amp;').replace(/</g,'&lt;')}
   function show(i){
     btns.forEach(function(b,j){b.setAttribute('aria-selected',i===j)});
-    var r=R[i], h='<span class="you">you › '+esc(r[0])+'</span>\n\n';
-    r[1].forEach(function(l){
-      if(l.indexOf('you > ')===0) h+='\n<span class="you">you › '+esc(l.slice(6))+'</span>\n';
-      else if(l.charAt(0)==='$') h+='<span class="p">agent ›</span> '+esc(l.slice(2))+'\n';
-      else if(l.charAt(0)==='>') h+='<span class="p">agent ›</span> <span class="ok">'+esc(l.slice(2))+'</span>\n';
-      else h+='<span class="c">'+esc(l)+'</span>\n';
+    var r=R[i], h='<p class="msg you"><b>You:</b> '+esc(r[0])+'</p>', open=false;
+    r[2].forEach(function(l){
+      if(l.indexOf('- ')===0){if(!open){h+='<ul class="steps">';open=true}h+='<li>'+esc(l.slice(2))+'</li>';return}
+      if(open){h+='</ul>';open=false}
+      if(l.indexOf('you > ')===0) h+='<p class="msg you"><b>You:</b> '+esc(l.slice(6))+'</p>';
+      else h+='<p class="msg says"><b>Agent:</b> '+esc(l.slice(2))+'</p>';
     });
-    out.innerHTML=h;
+    if(open)h+='</ul>';
+    var t='<span class="you">you › '+esc(r[0])+'</span>\n\n';
+    r[1].forEach(function(l){
+      if(l.indexOf('you > ')===0) t+='\n<span class="you">you › '+esc(l.slice(6))+'</span>\n';
+      else if(l.charAt(0)==='$') t+='<span class="p">agent ›</span> '+esc(l.slice(2))+'\n';
+      else if(l.charAt(0)==='>') t+='<span class="p">agent ›</span> <span class="ok">'+esc(l.slice(2))+'</span>\n';
+      else t+='<span class="c">'+esc(l)+'</span>\n';
+    });
+    out.innerHTML=h+'<details><summary>What the agent runs behind the scenes</summary><pre>'+t+'</pre></details>';
   }
   btns.forEach(function(b,i){b.addEventListener('click',function(){show(i);if(innerWidth<900)out.parentNode.scrollIntoView({behavior:'smooth',block:'start'})})});
   show(0);
