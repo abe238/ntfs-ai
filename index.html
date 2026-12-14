@@ -10,7 +10,7 @@
 <meta property="og:image" content="https://ntfs-ai.abediaz.ai/assets/img/social-preview.jpg">
 <meta property="og:title" content="NTFS-AI: let AI help you manage your old Windows (NTFS) hard drives">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="preload" as="image" href="assets/img/hero-2400.webp" imagesrcset="assets/img/hero-1200.webp 1200w, assets/img/hero-2400.webp 2400w" imagesizes="100vw">
+<link rel="preload" as="image" href="assets/img/hero-back-2400.webp" imagesrcset="assets/img/hero-back-1200.webp 1200w, assets/img/hero-back-2400.webp 2400w" imagesizes="100vw">
 <!-- abe-net:css:start --><style id="abe-net-css">
 abe-net,abe-net-foot{display:block;position:relative;z-index:60}
 abe-net,abe-net-foot{--an-bg:#0f1215;--an-ink:#e9edf6;--an-acc:#ffb020;--an-mark:linear-gradient(90deg,#ffb020,#ff7a1a);--an-font:"Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;--an-max:1080px}
@@ -56,16 +56,20 @@ code{font-size:.88em;background:var(--panel);padding:.12em .38em;border-radius:5
 /* hero + parallax: one 16:9 plate in an overscan box, page elements in front move faster */
 .hero{position:relative;background:var(--night);color:var(--on-night);overflow:clip;isolation:isolate;min-height:min(100svh,980px);display:flex;align-items:center;padding:72px 0 96px}
 .px-stage{position:absolute;inset:0;z-index:0;pointer-events:none}
-.px-plate{position:absolute;inset:-9% -6%;will-change:transform}
-.px-plate img{width:100%;height:100%;object-fit:cover;object-position:0% 42%;display:block}
-.hero .px-veil{position:absolute;inset:0;background:linear-gradient(90deg,rgba(16,27,45,.96) 0%,rgba(16,27,45,.9) 30%,rgba(16,27,45,.45) 52%,rgba(16,27,45,0) 68%),linear-gradient(0deg,var(--night) 0%,rgba(16,27,45,0) 22%)}
+.px-plate{position:absolute;inset:-5% -4%;will-change:transform}
+.px-plate img{width:100%;height:100%;object-fit:cover;object-position:30% 45%;display:block}
+.hero .px-veil{position:absolute;inset:0;background:radial-gradient(ellipse 58% 48% at 26% 30%,rgba(16,27,45,.94) 40%,rgba(16,27,45,.55) 70%,rgba(16,27,45,0) 100%),linear-gradient(0deg,var(--night) 0%,rgba(16,27,45,0) 18%)}
 .motes{position:absolute;inset:0;will-change:transform}
 .motes i{position:absolute;width:var(--s);height:var(--s);border-radius:50%;background:var(--c);box-shadow:0 0 calc(var(--s)*3) var(--c);opacity:0;animation:rise var(--d) linear var(--w) infinite}
 @keyframes rise{0%{transform:translateY(0);opacity:0}15%{opacity:.85}100%{transform:translateY(-38vh);opacity:0}}
 .hero .wrap{position:relative;z-index:2;width:100%}
-.hero-copy{max-width:560px}
+.hero-copy{max-width:min(660px,45vw)}
+@media (min-width:861px){.hero{align-items:flex-start;padding-top:min(9svh,80px)}}
 .hero-demo{background:var(--night);padding:8px 0 64px}
-.hero-demo .term{max-width:760px;margin:0 auto}
+.hero-demo{padding:56px 0 72px}
+.demo-grid{display:grid;grid-template-columns:1fr 1.1fr;gap:48px;align-items:start}
+.demo-grid>div{min-width:0}
+@media (max-width:860px){.hero-copy{max-width:none}.demo-grid{grid-template-columns:1fr;gap:32px}}
 .band{position:relative;overflow:clip;isolation:isolate;height:min(78svh,720px);border-top:0;padding:0}
 .band .px-plate{inset:-12% -4%}
 .band-copy{position:absolute;z-index:2;max-width:430px;padding:30px 32px;border-radius:18px}
@@ -90,6 +94,8 @@ h1{font-size:clamp(40px,min(5.2vw,8.4svh),72px);line-height:1.04;letter-spacing:
 h1 em{font-style:normal;color:var(--amber)}
 .lede{font-size:19px;line-height:1.55;color:var(--on-night-2);max-width:33em;margin:0 0 30px}
 .lede b{color:var(--on-night);font-weight:600}
+.hero .lede{position:relative}
+.hero .lede::before{content:"";position:absolute;inset:-40px -70px;z-index:-1;background:radial-gradient(closest-side,rgba(16,27,45,.9) 62%,rgba(16,27,45,0) 100%);pointer-events:none}
 
 .install{background:var(--night-2);border:1px solid var(--night-line);border-radius:14px;overflow:hidden;max-width:560px}
 .tabs{display:flex;gap:4px;padding:8px 8px 0}
@@ -299,7 +305,9 @@ details p{color:var(--ink-2);margin:10px 0 0}
 <main id="top">
 <div class="hero px">
   <div class="px-stage" aria-hidden="true">
-    <div class="px-plate" data-speed="0.14" data-px="10"><img src="assets/img/hero-2400.webp" srcset="assets/img/hero-1200.webp 1200w, assets/img/hero-2400.webp 2400w" sizes="112vw" width="2400" height="1350" alt="" fetchpriority="high"></div>
+    <div class="px-plate" data-speed="0.10" data-px="6"><img src="assets/img/hero-back-2400.webp" srcset="assets/img/hero-back-1200.webp 1200w, assets/img/hero-back-2400.webp 2400w" sizes="112vw" width="2400" height="1350" alt="" fetchpriority="high"></div>
+    <div class="px-plate" data-speed="0.16" data-px="12"><img src="assets/img/hero-drive-2400.webp" srcset="assets/img/hero-drive-1200.webp 1200w, assets/img/hero-drive-2400.webp 2400w" sizes="112vw" width="2400" height="1350" alt=""></div>
+    <div class="px-plate" data-speed="0.26" data-px="24"><img src="assets/img/hero-mem-2400.webp" srcset="assets/img/hero-mem-1200.webp 1200w, assets/img/hero-mem-2400.webp 2400w" sizes="112vw" width="2400" height="1350" alt=""></div>
     <div class="px-veil"></div>
     <div class="motes" data-speed="0.45" data-px="-26"></div>
   </div>
@@ -309,6 +317,11 @@ details p{color:var(--ink-2);margin:10px 0 0}
         <p class="kicker">Windows NTFS drives · Mac and Linux · free and open source</p>
         <h1>Let AI help you manage your old <em>Windows (NTFS)</em> hard drives.</h1>
         <p class="lede">Your old drives hold decades of photos and videos you've forgotten. Give your AI agent the right skills and it can search every one of them, bring those memories back, and organize them, <b>without risking a single file being corrupted</b>. And the .mp3s you regret ever having? Gone, without reformatting the whole drive or finding an old Windows PC to boot it.</p>
+      </div>
+  </div>
+</div>
+<div class="hero-demo"><div class="wrap demo-grid">
+      <div>
         <div class="install" id="get">
           <div class="tabs" role="tablist" aria-label="Install method">
             <button role="tab" aria-selected="true" aria-controls="p-src" id="t-src">from source</button>
@@ -325,9 +338,6 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
           <a class="btn line" href="#agents">See what agents can do</a>
         </div>
       </div>
-  </div>
-</div>
-<div class="hero-demo"><div class="wrap">
       <div class="term" aria-label="Example terminal session">
         <div class="bar"><i></i><i></i><i></i></div>
 <pre><span class="p">$</span> diskutil unmount /dev/disk4s1
@@ -633,9 +643,9 @@ if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
    ['Rename the camera files in /DCIM to names I can read.',
     ['$ ntfs-ai --json find '+V+' /DCIM --ext jpg --type f','# 812 photos, named from their file dates','# writes plan.txt: one mv per photo','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would move /DCIM/IMG_0412.JPG to /DCIM/2009-07-04 0412.jpg','...','812 lines checked; nothing written','you > Do it.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 812 lines; to reverse it: ntfs-ai undo '+V]],
    ['Clear out my private folders before I give this drive away.',
-    ['$ ntfs-ai --json find '+V+' /Private','# 1,208 files in 37 folders','# writes plan.txt: rm each file, then each empty folder','$ ntfs-ai --dry-run batch '+V+' plan.txt',"line 1 can't be undone (rm)",'...','line 1: would remove /Private/taxes-2019.pdf','...','1,245 lines checked; nothing written','> This is permanent and undo cannot bring it back. Delete all of it?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 1,245 lines']],
+    ['$ ntfs-ai --json find '+V+' /Private','# 1,208 files in 37 folders','# writes plan.txt: rm each file, then each empty folder','$ ntfs-ai --dry-run batch '+V+' plan.txt',"line 1 can't be undone (rm)",'...','line 1: would remove /Private/taxes-2019.pdf','...','1,245 lines checked; nothing written','> This is permanent and undo cannot bring it back. Delete all of it?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 1,245 lines; none can be undone']],
    ['Delete the .mp3s I regret ever downloading. Keep everything else.',
-    ['$ ntfs-ai --json find '+V+' / --ext mp3 --type f','# 4,118 songs, 19 GB, mostly from 2003 to 2008','# writes plan.txt: one rm per song','$ ntfs-ai --dry-run batch '+V+' plan.txt',"line 1 can't be undone (rm)",'...','line 1: would remove /My Music/Downloads/track01.mp3','...','4,118 lines checked; nothing written','> 19 GB back, and every photo and video stays. Delete them?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 4,118 lines','> No reformat, no Windows PC needed.']]
+    ['$ ntfs-ai --json find '+V+' / --ext mp3 --type f','# 4,118 songs, 19 GB, mostly from 2003 to 2008','# writes plan.txt: one rm per song','$ ntfs-ai --dry-run batch '+V+' plan.txt',"line 1 can't be undone (rm)",'…','line 1: would remove /My Music/Downloads/track01.mp3','…','4,118 lines checked; nothing written','> 19 GB back, and every photo and video stays. Delete them?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt',"line 1 can't be undone (rm)",'…','line 1 ok: rm /My Music/Downloads/track01.mp3','…','batch done: 4,118 lines; none can be undone','> No reformat, no Windows PC needed.']]
   ];
   var out=document.getElementById('ask-out'), btns=[].slice.call(document.querySelectorAll('.ask'));
   if(!out) return;
