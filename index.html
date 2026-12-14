@@ -128,6 +128,16 @@ h2{font-size:clamp(30px,4vw,46px);letter-spacing:-.035em;line-height:1.05;margin
 .asks q::after{content:"\201D";color:var(--amber);font-weight:800}
 @media (max-width:980px){.asks{grid-template-columns:1fr}}
 .tools .soon{border-style:solid;background:#fff}
+.cmds{display:grid;grid-template-columns:1fr 1fr;gap:10px 28px}
+.cmds div{padding:14px 0;border-bottom:1px solid var(--line);min-width:0}
+.cmds span{display:block;color:var(--ink-2);font-size:15px;margin-top:4px}
+.cmp-wrap{overflow-x:auto}
+.cmp{width:100%;border-collapse:collapse;font-size:15px;min-width:560px}
+.cmp th,.cmp td{padding:14px 16px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.cmp thead th{font-weight:700}.cmp thead small{font-weight:400;color:var(--ink-3)}
+.cmp tbody th{font-weight:500;color:var(--ink-2)}
+.cmp .us{background:rgba(255,176,32,.12);font-weight:700}
+@media (max-width:720px){.cmds{grid-template-columns:1fr}}
 .split{display:grid;grid-template-columns:1fr 1fr;gap:48px;align-items:center}
 .split>div{min-width:0}
 .ticks{list-style:none;padding:0;margin:0}
@@ -245,12 +255,11 @@ details p{color:var(--ink-2);margin:10px 0 0}
       ntfs-ai <small>Windows drives, agent-ready</small>
     </a>
     <nav aria-label="ntfs-ai">
-      <a href="#finder">Finder</a>
-      <a href="#safety">Safety</a>
       <a href="#agents">AI agents</a>
-      <a href="#tools">Tools</a>
-      <a href="#coming">Coming</a>
+      <a href="#safety">Safety</a>
       <a href="#install">Install</a>
+      <a href="#commands">Commands</a>
+      <a href="#compare">Compare</a>
       <a class="gh" href="https://github.com/abe238/ntfs-ai">GitHub</a>
     </nav>
   </div>
@@ -277,7 +286,7 @@ details p{color:var(--ink-2);margin:10px 0 0}
       <div>
         <p class="kicker">Windows NTFS drives · Mac and Linux · free and open source</p>
         <h1>Let AI help you manage your old <em>Windows (NTFS)</em> hard drives.</h1>
-        <p class="lede">Years of photos and videos sit on old Windows drives. ntfs-ai lets Claude Code, Codex or any agent sort, copy and clean them up from your Mac, and lets you browse them in Finder, <b>with guardrails built for agents</b>: a preview before every change, one-command undo, and every byte checked.</p>
+        <p class="lede">Your old drives hold decades of photos and videos you've forgotten. Give your AI agent the right skills and it can search every one of them, bring those memories back, and organize them, <b>without putting a single file at risk</b>.</p>
         <div class="install" id="get">
           <div class="tabs" role="tablist" aria-label="Install method">
             <button role="tab" aria-selected="true" aria-controls="p-dl" id="t-dl">download</button>
@@ -291,7 +300,7 @@ cd ntfs-ai && cargo build --release</pre><button class="copy" data-copy="git clo
         </div>
         <div class="ctas">
           <a class="btn amber" href="https://github.com/abe238/ntfs-ai/releases">Download</a>
-          <a class="btn line" href="#safety">Why you can trust it</a>
+          <a class="btn line" href="#agents">See what agents can do</a>
         </div>
       </div>
       <div class="term" aria-label="Example terminal session">
@@ -322,75 +331,28 @@ cd ntfs-ai && cargo build --release</pre><button class="copy" data-copy="git clo
   </div>
 </div>
 
-<section id="finder">
-  <div class="wrap drift">
-    <div class="split">
-      <div>
-        <p class="eyebrow">Finder</p>
-        <h2>Open it like any other drive.</h2>
-        <p class="sub" style="margin-bottom:22px"><code>ntfs-ai mount</code> shows a Windows drive in Finder using the network-drive support already built into macOS.</p>
-        <ul class="ticks light">
-          <li>Nothing to install in the system: no kernel extension, no driver, no Apple developer account.</li>
-          <li>Drag, drop, rename and delete right in Finder with <code>--write</code> (preview).</li>
-          <li>Opens read-only unless you ask, so just looking never changes a thing.</li>
-          <li>The hidden files macOS likes to leave behind never reach the Windows drive.</li>
-          <li>Nothing keeps running after you eject.</li>
-        </ul>
-      </div>
-      <div class="term" aria-label="Example mount session">
-        <div class="bar"><i></i><i></i><i></i></div>
-<pre><span class="p">$</span> diskutil unmount /dev/disk4s1
-<span class="p">$</span> sudo ntfs-ai mount /dev/disk4s1
-<span class="c"># browse in Finder, then eject as usual</span>
 
-<span class="c"># ready to drag files in? (preview)</span>
-<span class="p">$</span> sudo ntfs-ai --allow-device --expect-serial 1A2B3C4D5E6F7081 \
-    --write mount /dev/disk4s1</pre>
-      </div>
-    </div>
-  </div>
-</section>
 
-<section id="moments">
-  <div class="wrap drift">
-    <p class="eyebrow">What it's for</p>
-    <h2>For the moments your Mac says no.</h2>
-    <p class="sub">Your Mac can look at a Windows drive. The moment you need to change something on it, you're stuck. That's where ntfs-ai comes in.</p>
-    <div class="moments">
-      <div class="moment"><span class="who">Pulled out too soon</span><q>The drive came out of a Windows PC without ejecting, and now nothing will write to it.</q><p>ntfs-ai finishes the work Windows left in the drive's journal, the same way Windows would, right on your Mac. It saves an undo file first.</p></div>
-      <div class="moment"><span class="who">The TV only reads this one</span><q>My TV, car or console reads this NTFS stick and nothing else.</q><p>Put the movie or the album on it from your Mac, and keep everything already there. No reformatting.</p></div>
-      <div class="moment"><span class="who">Too big for the stick</span><q>This 6 GB video won't fit on a FAT32 stick.</q><p>NTFS has no 4 GB file limit. Use the NTFS drive you already own.</p></div>
-      <div class="moment"><span class="who">Dad's old backup</span><q>Twenty years of files in one folder called New Folder (3).</q><p>Make folders, then move and rename files inside the drive itself. A move on the drive is instant and takes no space on your Mac.</p></div>
-      <div class="moment"><span class="who">Passing it on</span><q>I want to give this drive to my sister, minus my private folders.</q><p>Delete what's yours, check the drive, and hand it over still working in her Windows PC.</p></div>
-      <div class="moment"><span class="who">Builders</span><q>Our CI needs to write files into an NTFS image.</q><p>ntfs-ai works on image files on macOS and Linux with no root, no mounting and no Windows machine.</p></div>
-    </div>
-  </div>
-</section>
 
-<section id="safety">
-  <div class="wrap drift">
-    <p class="eyebrow">Why you can trust it</p>
-    <h2>It refuses before it risks.</h2>
-    <p class="sub">A tool that writes to someone's only copy of their photos has one job before any other: don't make it worse. So ntfs-ai checks, previews and verifies, and says no when something is off.</p>
-    <div class="reasons">
-      <div class="reason"><div class="n">1</div><h3>Every copy is checked.</h3><p>Each file is read back and compared byte for byte before ntfs-ai says done. Only then does it get its real name, so a copy cut off halfway never passes for the real file.</p></div>
-      <div class="reason"><div class="n">2</div><h3>Pulled the cable? Windows repairs it.</h3><p>While ntfs-ai writes, the drive is marked as needing a check. Pull it mid-copy and Windows repairs it the next time it sees the drive, and ntfs-ai won't write to it until then. Tested by killing a copy halfway.</p></div>
-      <div class="reason"><div class="n">3</div><h3>It won't touch a drive Windows is using.</h3><p>A drive Windows left hibernated or in Fast Startup is refused before a single byte is written, so a PC that wakes up later never finds its disk changed underneath it.</p></div>
-      <div class="reason"><div class="n">4</div><h3>A dry run for every command.</h3><p><code>--dry-run</code> opens the drive read-only and lists exactly what would change.</p><pre>would remove /Downloads/old.exe (file of 9132020 bytes)</pre></div>
-      <div class="reason"><div class="n">5</div><h3>It can't hit the wrong drive.</h3><ul><li>Writes are locked to the drive's serial number, which stays the same when disk numbers change after a replug.</li><li>It never overwrites a file by accident, removes a folder that isn't empty, or touches NTFS system files.</li><li>A protected list keeps chosen drives read-only for good.</li></ul></div>
-      <div class="reason"><div class="n">6</div><h3>It warns before a drive fills up.</h3><p>A copy that would leave less than 5% free stops and asks first. One flag changes the limit when you know better.</p></div>
-      <div class="reason" style="grid-column:1/-1"><div class="n">7</div><h3>Nothing leaves your Mac.</h3><p>No telemetry, no accounts, no phoning home. If ntfs-ai ever crashes, the next run offers a pre-filled bug report with paths, names and serial numbers stripped out. Nothing is sent unless you open it and choose to send it.</p></div>
-    </div>
-  </div>
-</section>
+
+
+
+
+
+
+
+
+
+
+
 
 <section id="agents" class="agents">
   <div class="wrap drift">
     <div class="split">
       <div>
         <p class="eyebrow">Built for AI agents</p>
-        <h2>Finder for you. The command line for your agent.</h2>
-        <p class="sub" style="margin-bottom:22px">Say what you want in plain words. Claude Code, Codex or any agent that runs Terminal commands does the thousand clicks, and ntfs-ai keeps it on the rails.</p>
+        <h2>Ask. Your agent digs up the memories.</h2>
+        <p class="sub" style="margin-bottom:22px">Plug in a drive you haven't opened in years and ask in plain words. Claude Code, Codex or any agent with the ntfs-ai skill does the searching, sorting and copying, inside guardrails it can't talk its way past.</p>
         <ul class="ticks">
           <li><b>One find, one batch.</b> The agent finds every match in one call, then makes thousands of changes as one batch.</li>
           <li><b>Preview, then undo.</b> <code>--dry-run</code> checks every line and shows you the list before anything is written. Changed your mind? <code>ntfs-ai undo</code> reverses the last batch.</li>
@@ -408,29 +370,84 @@ cd ntfs-ai && cargo build --release</pre><button class="copy" data-copy="git clo
     </div>
     <h3 class="asks-h">Things to ask your agent <small>click one to see what it runs</small></h3>
     <div class="asks" role="tablist" aria-label="Example requests">
-      <button class="ask" role="tab" data-ask="0">Sort twenty years of photos on this drive into folders by year.</button>
-      <button class="ask" role="tab" data-ask="1">Find every video over 1 GB on this drive and copy it to my Mac.</button>
-      <button class="ask" role="tab" data-ask="2">Tell me what's on more than one of my old backup drives.</button>
-      <button class="ask" role="tab" data-ask="3">Load the new season onto the TV stick, one folder per show.</button>
-      <button class="ask" role="tab" data-ask="4">Clear out my private folders before I give this drive away.</button>
-      <button class="ask" role="tab" data-ask="5">Rename the camera files in /DCIM to names I can read.</button>
+      <button class="ask" role="tab" data-ask="0">Find every photo from the 1990s on my old drives.</button>
+      <button class="ask" role="tab" data-ask="1">Find the videos I forgot I had and copy them to my Mac.</button>
+      <button class="ask" role="tab" data-ask="2">Sort twenty years of photos into folders by year.</button>
+      <button class="ask" role="tab" data-ask="3">Tell me what&#39;s on more than one of my old backup drives.</button>
+      <button class="ask" role="tab" data-ask="4">Rename the camera files in /DCIM to names I can read.</button>
+      <button class="ask" role="tab" data-ask="5">Clear out my private folders before I give this drive away.</button>
     </div>
   </div>
 </section>
 
-<section id="tools" class="tools">
+<section id="safety">
   <div class="wrap drift">
-    <p class="eyebrow">Drive tools</p>
-    <h2>Everything Windows keeps on the drive.</h2>
-    <p class="sub">Beyond copying, ntfs-ai handles the details Windows cares about, with the same dry runs and safety checks.</p>
-    <div class="coming">
-      <div class="soon"><h3>Name and format drives</h3><p>Rename "New Volume" to "Family Photos" with <code>label</code>. <code>format</code> makes a fresh NTFS drive a Windows PC can use, and won't erase a disk unless you type its device path twice, and never a drive you've protected.</p></div>
-      <div class="soon"><h3>Keep the original dates</h3><p>Set the modified and created dates with <code>touch</code>, so photos copied today still say 2009.</p></div>
-      <div class="soon"><h3>Hide and lock files</h3><p>Set the hidden, read-only and system flags Windows uses with <code>attrib</code>, and make hard and symbolic links with <code>ln</code>.</p></div>
-      <div class="soon"><h3>See what Windows sees</h3><p>Read and write a file's hidden streams, like the "downloaded from the internet" mark, and see its Windows owner and permissions.</p></div>
-      <div class="soon"><h3>What changed last time</h3><p><code>changes</code> reads the drive's own change journal: what changed, and when, the last time Windows used it.</p></div>
-      <div class="soon"><h3>Rescue what's readable</h3><p><code>rescue</code> copies everything still readable into an image, and picks up where it left off if you run it again. Needs about twice the drive's size free.</p></div>
+    <p class="eyebrow">Safety</p>
+    <h2>It refuses before it risks.</h2>
+    <div class="reasons">
+      <div class="reason"><div class="n">1</div><h3>Every copy checked.</h3><p>Each file is read back and compared byte for byte before ntfs-ai says done.</p></div>
+      <div class="reason"><div class="n">2</div><h3>Preview, then undo.</h3><p><code>--dry-run</code> lists every change first. <code>ntfs-ai undo</code> reverses the last batch.</p></div>
+      <div class="reason"><div class="n">3</div><h3>Never the wrong drive.</h3><p>Writes are locked to the drive's serial number. Protected drives are never written.</p></div>
+      <div class="reason"><div class="n">4</div><h3>Pulled the cable? Windows repairs it.</h3><p>The drive is marked for a check while writing, and ntfs-ai won't write again until Windows has repaired it.</p></div>
+      <div class="reason"><div class="n">5</div><h3>Hands off what Windows is using.</h3><p>Drives left hibernated or in Fast Startup are refused before a byte is written.</p></div>
+      <div class="reason"><div class="n">6</div><h3>Nothing leaves your Mac.</h3><p>No telemetry, no accounts. After a crash it offers a scrubbed bug report, and nothing is sent unless you choose to.</p></div>
     </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap drift">
+    <p class="eyebrow">Install</p>
+    <h2>Three steps.</h2>
+    <div class="steps">
+      <div class="step"><div><p>Get it: one file for macOS (Apple silicon and Intel) or Linux, from the <a href="https://github.com/abe238/ntfs-ai/releases">releases page</a>, or build it with <a href="https://rustup.rs">Rust</a>:</p>
+<pre>git clone https://github.com/abe238/ntfs-ai
+cd ntfs-ai && cargo build --release</pre></div></div>
+      <div class="step"><div><p>Teach your agent. One command adds the skill for Claude Code, Codex, OpenCode, pi, Kiro and Antigravity:</p>
+<pre>ntfs-ai skill install</pre></div></div>
+      <div class="step"><div><p>Plug in an old drive and ask your agent. Or do it yourself:</p>
+<pre>diskutil unmount /dev/disk4s1
+sudo ntfs-ai mount /dev/disk4s1      # browse in Finder, read-only
+sudo ntfs-ai info /dev/disk4s1       # label, serial, free space</pre></div></div>
+    </div>
+  </div>
+</section>
+
+<section id="commands">
+  <div class="wrap drift">
+    <p class="eyebrow">Commands</p>
+    <h2>Everything it does.</h2>
+    <p class="sub">Every command takes <code>--json</code>, and every write takes <code>--dry-run</code>. Writes to a real drive add <code>--allow-device --expect-serial &lt;serial&gt;</code>.</p>
+    <div class="cmds">
+      <div><code>info</code><span>Label, serial number, size and free space.</span></div>
+      <div><code>ls</code> · <code>find</code><span>List a folder, or find every file by name, type, size or date.</span></div>
+      <div><code>get</code> · <code>put</code><span>Copy off the drive, or copy on with every byte checked.</span></div>
+      <div><code>mkdir</code> · <code>mv</code> · <code>rm</code><span>Make folders, move or rename, delete.</span></div>
+      <div><code>batch</code> · <code>undo</code><span>Thousands of changes from one plan, and one command to reverse them.</span></div>
+      <div><code>mount</code><span>Open the drive in Finder. Read-only unless you add <code>--write</code> (preview).</span></div>
+      <div><code>label</code> · <code>touch</code> · <code>attrib</code> · <code>ln</code><span>Drive name, file dates, hidden and read-only flags, links.</span></div>
+      <div><code>streams</code> · <code>owner</code> · <code>changes</code><span>Hidden streams, Windows owner and permissions, and the drive's change journal.</span></div>
+      <div><code>check</code> · <code>replay-log</code><span>Check the drive, and finish what Windows left unfinished, with undo.</span></div>
+      <div><code>rescue</code> · <code>format</code><span>Copy everything readable into an image. Make a new NTFS drive (guarded).</span></div>
+      <div><code>skill install</code> · <code>help --json</code><span>Teach your agent, or let it read every command as data.</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="compare">
+  <div class="wrap drift">
+    <p class="eyebrow">Compare</p>
+    <h2>How it stacks up.</h2>
+    <div class="cmp-wrap"><table class="cmp">
+      <thead><tr><th></th><th class="us">ntfs-ai</th><th>Paid NTFS drivers<br><small>Paragon, Tuxera, iBoysoft</small></th><th>macOS on its own</th></tr></thead>
+      <tbody>
+        <tr><th>Read Windows drives</th><td class="us">Yes</td><td>Yes</td><td>Yes</td></tr>
+        <tr><th>Write to them</th><td class="us">Yes</td><td>Yes</td><td>No</td></tr>
+        <tr><th>Built for AI agents: skills, JSON, dry run, batch undo</th><td class="us">Yes</td><td>No</td><td>No</td></tr>
+        <tr><th>Open source</th><td class="us">Yes</td><td>No</td><td>No</td></tr>
+        <tr><th>Cost</th><td class="us">Free</td><td>Paid license or subscription</td><td>Free</td></tr>
+      </tbody>
+    </table></div>
   </div>
 </section>
 
@@ -450,55 +467,14 @@ cd ntfs-ai && cargo build --release</pre><button class="copy" data-copy="git clo
 
 <section id="limits">
   <div class="wrap drift">
-    <p class="eyebrow">What to expect</p>
+    <p class="eyebrow">Good to know</p>
     <h2>Plan for these.</h2>
-    <p class="sub">A few things work a certain way on purpose. Knowing them up front saves you a surprise.</p>
     <div class="limits">
-      <div class="limit"><h3>Your password when you open a drive</h3><p>macOS and Linux let only an administrator open a disk directly, so a real drive asks for your password each time you open it. Image files need nothing.</p></div>
-      <div class="limit"><h3>Finder deletes are permanent</h3><p>A drive opened this way has no Trash. Finder warns you before it deletes, so read that prompt. For files you can't replace, the command-line copy checks every byte.</p></div>
-      <div class="limit"><h3>Plain files, not special ones</h3><p>Ordinary files and folders work, big ones included. Compressed and encrypted NTFS files, and BitLocker drives, are left as they are.</p></div>
-      <div class="limit"><h3>Changes, not resizing or undelete</h3><p>ntfs-ai copies, moves, renames and deletes. It doesn't resize drives or bring back deleted files. A drive Windows flagged for a full repair goes back to Windows' <code>chkdsk</code>, and ntfs-ai tells you so.</p></div>
+      <div class="limit"><h3>Your password per drive</h3><p>Opening a real disk needs an administrator password. Image files don't.</p></div>
+      <div class="limit"><h3>Finder writing is a preview</h3><p>Finder deletes are permanent: there's no Trash on the drive. For irreplaceable files, use the checked command-line copy.</p></div>
+      <div class="limit"><h3>Plain files only</h3><p>Compressed or encrypted NTFS files and BitLocker drives are left alone.</p></div>
+      <div class="limit"><h3>No resize, no undelete</h3><p>Drives that need a full repair go to Windows' <code>chkdsk</code>, and ntfs-ai tells you so.</p></div>
     </div>
-  </div>
-</section>
-
-<section id="install">
-  <div class="wrap drift">
-    <p class="eyebrow">Install</p>
-    <h2>Get started.</h2>
-    <p class="sub">One file for macOS (Apple silicon and Intel) or Linux.</p>
-    <div class="steps">
-      <div class="step"><div><p>Download <code>ntfs-ai</code> from the <a href="https://github.com/abe238/ntfs-ai/releases">releases page</a> and put it on your <code>PATH</code>. macOS quarantines browser downloads; clear that once:</p>
-<pre>xattr -d com.apple.quarantine ntfs-ai</pre>
-<p>Or build it yourself with <a href="https://rustup.rs">Rust</a>:</p>
-<pre>git clone https://github.com/abe238/ntfs-ai
-cd ntfs-ai
-cargo build --release</pre></div></div>
-      <div class="step"><div><p>Unmount the drive's NTFS partition, then open it in Finder, read-only:</p>
-<pre>diskutil unmount /dev/disk4s1
-sudo ntfs-ai mount /dev/disk4s1</pre></div></div>
-      <div class="step"><div><p>To copy files on, read the drive's serial number, preview, then write:</p>
-<pre>sudo ntfs-ai info /dev/disk4s1
-sudo ntfs-ai --dry-run put /dev/disk4s1 song.flac /Music/song.flac
-sudo ntfs-ai --allow-device --expect-serial &lt;serial&gt; \
-  put /dev/disk4s1 song.flac /Music/song.flac</pre></div></div>
-      <div class="step"><div><p>Drive pulled out of Windows without ejecting? Finish its unfinished work, with an undo file:</p>
-<pre>sudo ntfs-ai --dry-run replay-log /dev/disk4s1
-sudo ntfs-ai --allow-device --expect-serial &lt;serial&gt; \
-  replay-log /dev/disk4s1 --undo replay.undo</pre></div></div>
-    </div>
-  </div>
-</section>
-
-<section id="faq">
-  <div class="wrap drift">
-    <p class="eyebrow">Questions</p>
-    <h2>Questions.</h2>
-    <details><summary>Why not just reformat the drive?</summary><p>Reformatting erases it. If the drive holds files you want to keep, or still has to work in a Windows PC, a TV or a console, it has to stay NTFS.</p></details>
-    <details><summary>Can it damage my drive?</summary><p>Any tool that writes to a disk can. ntfs-ai is built to stop first: it checks the drive before writing, refuses drives Windows left mid-session, previews every change, checks every copy, and marks the drive for Windows to repair if a write is cut off. For a drive whose files exist nowhere else, keep a backup, and put the drive on the protected list if it should never be written.</p></details>
-    <details><summary>Can my AI agent use it?</summary><p>Yes. Any agent that can run Terminal commands can run ntfs-ai, and <code>--json</code> gives it results it can read. Ask it to show you the dry run before it writes anything. Commands on a real drive need your admin password, so you stay in the loop for those.</p></details>
-    <details><summary>Does it work on Linux?</summary><p>Yes. Linux already opens NTFS drives with its own built-in driver, so ntfs-ai uses that and adds its checks, journal repair and tools. Image files work anywhere with no root.</p></details>
-    <details><summary>Does it work with Apple silicon and the latest macOS?</summary><p>Yes. It is developed and tested on an Apple silicon Mac running macOS 27. It's an ordinary program with no driver or kernel extension, so there's nothing to approve after a macOS update.</p></details>
   </div>
 </section>
 
@@ -506,15 +482,14 @@ sudo ntfs-ai --allow-device --expect-serial &lt;serial&gt; \
   <div class="wrap">
     <p class="eyebrow">Credits</p>
     <h2>Built on open source.</h2>
-    <p>ntfs-ai is built on <a href="https://github.com/antimatter-studios/rust-fs-ntfs">rust-fs-ntfs</a> by antimatter-studios, the open-source Rust NTFS engine that does the reading and writing. ntfs-ai uses it with fixes from this project, and adds the command line, the Finder mount and the safety layer around it: the drive checks, dry runs, verified copies, journal replay with undo, and its test suite.</p>
-    <p>The Finder mount runs on <a href="https://github.com/huggingface/nfsserve">nfsserve</a> by Hugging Face. Thanks also to the <a href="https://github.com/tuxera/ntfs-3g">ntfs-3g</a> project and the <a href="https://crates.io/crates/ntfs">ntfs</a> Rust crate, whose tools double-check ntfs-ai's work throughout its tests.</p>
+    <p>The reading and writing is done by <a href="https://github.com/antimatter-studios/rust-fs-ntfs">rust-fs-ntfs</a> by antimatter-studios, with fixes from this project. ntfs-ai adds the commands, the Finder mount, the agent skills and the safety layer. The Finder mount runs on <a href="https://github.com/huggingface/nfsserve">nfsserve</a> by Hugging Face. Thanks also to <a href="https://github.com/tuxera/ntfs-3g">ntfs-3g</a> and the <a href="https://crates.io/crates/ntfs">ntfs</a> Rust crate, used to double-check ntfs-ai in its tests.</p>
   </div>
 </section>
 </main>
 
 <div class="legal"><div class="wrap">
-  <p>ntfs-ai is free and open source under MIT or Apache 2.0.</p>
-  <p>NTFS is a trademark of Microsoft Corporation. Windows is a trademark of Microsoft Corporation, and Mac and macOS are trademarks of Apple Inc. ntfs-ai works with NTFS drives and is not affiliated with, sponsored by or endorsed by either company.</p>
+  <p>&copy; 2026 the ntfs-ai contributors. Free and open source under your choice of the <a href="https://github.com/abe238/ntfs-ai/blob/main/LICENSE-MIT">MIT</a> or <a href="https://github.com/abe238/ntfs-ai/blob/main/LICENSE-APACHE">Apache 2.0</a> license, provided as is, without warranty.</p>
+  <p>NTFS, Windows and Microsoft are trademarks of Microsoft Corporation. Apple, Mac, macOS and Finder are trademarks of Apple Inc., registered in the U.S. and other countries. Linux is the registered trademark of Linus Torvalds in the U.S. and other countries. Claude Code, Codex, OpenCode, pi, Kiro, Antigravity, Paragon, Tuxera, iBoysoft, GitHub, Hugging Face and other names are trademarks of their respective owners. ntfs-ai is an independent project that works with NTFS drives. It is not made, sponsored or endorsed by Microsoft, Apple or any company named here.</p>
 </div></div>
 <!-- abe-net:foot:start --><abe-net-foot><template shadowrootmode="open"><style>:host{all:initial;display:block}
 .abe-net{--an-dim:color-mix(in srgb,var(--an-ink) 66%,transparent);--an-line:var(--an-line-c,color-mix(in srgb,var(--an-ink) 16%,transparent));position:relative;z-index:60;background:var(--an-bg);color:var(--an-ink);font:500 13.5px/1.2 var(--an-font);-webkit-font-smoothing:antialiased;border-bottom:1px solid var(--an-line)}
@@ -605,18 +580,18 @@ if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
 (function(){
   var V='/dev/disk4s1', S='--allow-device --expect-serial 1A2B3C4D5E6F7081';
   var R=[
+   ['Find every photo from the 1990s on my old drives.',
+    ['$ ntfs-ai --json find /dev/disk4s1 / --ext jpg,jpeg,gif,bmp --newer 1990 --older 2000 --type f','$ ntfs-ai --json find /dev/disk5s1 / --ext jpg,jpeg,gif,bmp --newer 1990 --older 2000 --type f','# ...one find per drive, by file date; nothing written','> 1,742 photos from 1990 to 1999 across 3 drives.','> Most are in /My Documents/Scans and /Old PC/Pictures. Want copies on your Mac?']],
+   ['Find the videos I forgot I had and copy them to my Mac.',
+    ['$ ntfs-ai --json find '+V+' / --ext avi,mpg,mov,mp4,wmv --type f','# 213 videos, 96 GB, oldest from 2001','$ ntfs-ai get '+V+' "/Old PC/Videos/wedding.avi" ~/Movies/wedding.avi','# ...one get per video; it never overwrites a file on your Mac','> Copied 213 videos to ~/Movies/From old drive.']],
    ['Sort twenty years of photos on this drive into folders by year.',
     ['$ ntfs-ai --json find '+V+' / --ext jpg,jpeg,heic --type f','# 2,964 photos, each with its file date','# writes plan.txt: mkdir /Photos, mkdir /Photos/2009, ..., then one mv per photo','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would create directory /Photos','line 2: would create directory /Photos/2009','line 22: would move /IMG_0412.JPG to /Photos/2009/IMG_0412.JPG','...','2,985 lines checked; nothing written','> Nothing written yet. Go ahead?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 2,985 lines; to reverse it: ntfs-ai undo '+V,'> Done. Not happy with it? One undo puts it all back.']],
-   ['Find every video over 1 GB on this drive and copy it to my Mac.',
-    ['$ ntfs-ai --json find '+V+' / --ext mp4,mov,mkv --min-size 1G','# 14 videos, 63 GB','$ ntfs-ai get '+V+' /Videos/trip.mov ~/Movies/trip.mov','# ...one get per video; it never overwrites a file on your Mac','> Copied 14 videos to ~/Movies.']],
    ["Tell me what's on more than one of my old backup drives.",
     ['$ ntfs-ai --json find /dev/disk4s1 / --type f > a.json','$ ntfs-ai --json find /dev/disk5s1 / --type f > b.json','# ...one find per drive, nothing written','# compare names and sizes across drives','> 41,207 files are on two or more drives (318 GB).','> The full list is in duplicates.csv.']],
-   ['Load the new season onto the TV stick, one folder per show.',
-    ['# writes plan.txt: mkdir /Shows, mkdir "/Shows/The Show", then one put per episode','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would create directory /Shows','line 2: would create directory /Shows/The Show','line 3: would copy ~/Downloads/S02E01.mkv (1234567890 bytes) to /Shows/The Show/S02E01.mkv','...','12 lines checked; nothing written','you > Go.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 12 lines; to reverse it: ntfs-ai undo '+V,'> 10 episodes copied, every one checked byte for byte.']],
-   ['Clear out my private folders before I give this drive away.',
-    ['$ ntfs-ai --json find '+V+' /Private','# 1,208 files in 37 folders','# writes plan.txt: rm each file, then each empty folder','$ ntfs-ai --dry-run batch '+V+' plan.txt',"line 1 can't be undone (rm)",'...','line 1: would remove /Private/taxes-2019.pdf','...','1,245 lines checked; nothing written','> This is permanent and undo cannot bring it back. Delete all of it?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 1,245 lines']],
    ['Rename the camera files in /DCIM to names I can read.',
-    ['$ ntfs-ai --json find '+V+' /DCIM --ext jpg --type f','# 812 photos, named from their file dates','# writes plan.txt: one mv per photo','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would move /DCIM/IMG_0412.JPG to /DCIM/2009-07-04 0412.jpg','...','812 lines checked; nothing written','you > Do it.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 812 lines; to reverse it: ntfs-ai undo '+V]]
+    ['$ ntfs-ai --json find '+V+' /DCIM --ext jpg --type f','# 812 photos, named from their file dates','# writes plan.txt: one mv per photo','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would move /DCIM/IMG_0412.JPG to /DCIM/2009-07-04 0412.jpg','...','812 lines checked; nothing written','you > Do it.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 812 lines; to reverse it: ntfs-ai undo '+V]],
+   ['Clear out my private folders before I give this drive away.',
+    ['$ ntfs-ai --json find '+V+' /Private','# 1,208 files in 37 folders','# writes plan.txt: rm each file, then each empty folder','$ ntfs-ai --dry-run batch '+V+' plan.txt',"line 1 can't be undone (rm)",'...','line 1: would remove /Private/taxes-2019.pdf','...','1,245 lines checked; nothing written','> This is permanent and undo cannot bring it back. Delete all of it?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 1,245 lines']]
   ];
   var out=document.getElementById('ask-out'), btns=[].slice.call(document.querySelectorAll('.ask'));
   if(!out) return;
