@@ -149,6 +149,10 @@ h2{font-size:clamp(30px,4vw,48px);letter-spacing:-.02em;line-height:1.08;margin:
 #ask-out .steps li{position:relative;padding-left:26px;margin:6px 0;color:#c8cdd8}
 #ask-out .steps li::before{content:"";position:absolute;left:2px;top:.5em;width:11px;height:6px;border-left:2px solid #4fc7bd;border-bottom:2px solid #4fc7bd;transform:rotate(-45deg)}
 #ask-out .says{color:#FBF3E4}
+.hero-gh{position:relative;margin:26px 0 0;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font:600 15px/1.3 var(--mono)}
+.hero-gh a{color:var(--night);background:var(--amber);padding:11px 18px;border-radius:999px;text-decoration:none}
+.hero-gh a:hover{background:#ffbd5c}
+.hero-gh span{color:var(--on-night-2);font-weight:500;font-size:13.5px}
 #ask-out .says b{color:#4fc7bd;font-weight:600}
 .asks-note{margin:14px 0 0;color:var(--on-night-3);font-size:13.5px}
 #ask-out details{margin:16px 0 0;max-width:none;background:none;border:0;border-top:1px solid var(--night-line);border-radius:0;padding:12px 0 0}
@@ -325,6 +329,7 @@ details p{color:var(--ink-2);margin:10px 0 0}
         <p class="kicker">Windows NTFS drives · Mac and Linux · free and open source</p>
         <h1>Let AI help you manage your old <em>Windows (NTFS)</em> hard drives.</h1>
         <p class="lede">Your old drives hold decades of photos and videos you've forgotten. Give your AI agent the right skills and it can search every one of them, bring those memories back, and organize them, <b>without risking a single file being corrupted</b>. And the .mp3s you regret ever having? Gone, without reformatting the whole drive or finding an old Windows PC to boot it.</p>
+        <p class="hero-gh"><a href="https://github.com/abe238/ntfs-ai">github.com/abe238/ntfs-ai</a><span>Free and open source</span></p>
       </div>
   </div>
 </div>
@@ -534,6 +539,7 @@ sudo ntfs-ai info /dev/disk4s1       # label, serial, free space</pre></div></di
 </main>
 
 <div class="legal"><div class="wrap">
+  <p><b>Source, issues and releases:</b> <a href="https://github.com/abe238/ntfs-ai">github.com/abe238/ntfs-ai</a></p>
   <p>&copy; 2026 the ntfs-ai contributors. Free and open source under your choice of the <a href="https://github.com/abe238/ntfs-ai/blob/main/LICENSE-MIT">MIT</a> or <a href="https://github.com/abe238/ntfs-ai/blob/main/LICENSE-APACHE">Apache 2.0</a> license, provided as is, without warranty. Illustrations made with Google Gemini. Fonts: Fraunces, Inter and JetBrains Mono, under the SIL Open Font License.</p>
   <p>NTFS, Windows, BitLocker and Microsoft are trademarks of Microsoft Corporation. Apple, Mac, macOS and Finder are trademarks of Apple Inc., registered in the U.S. and other countries. Linux is the registered trademark of Linus Torvalds in the U.S. and other countries. Claude Code, Codex, OpenCode, pi, Kiro, Antigravity, Paragon, Tuxera, iBoysoft, GitHub, Hugging Face, Google, Gemini and other names are trademarks of their respective owners. ntfs-ai is an independent project that works with NTFS drives. It is not made, sponsored or endorsed by Microsoft, Apple or any company named here.</p>
 </div></div>
