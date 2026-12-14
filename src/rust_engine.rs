@@ -128,7 +128,17 @@ fn not_found(e: fs_ntfs::facade::Error) -> Box<dyn std::error::Error> {
     }
 }
 
-fn dir_len(fs: &Filesystem, path: &str) -> BoxResult<usize> {
+/// A directory listing as the Finder mount and `find` show it: no "." and
+/// "..", no NTFS system files in the root, and one entry per file record (a
+/// long name and its DOS 8.3 partner), sorted by record number.
+pub(crate) fn visible_entries(mut list: Vec<fs_ntfs::facade::DirEntry>, dir: &str) -> Vec<fs_ntfs::facade::DirEntry> {
+    list.retain(|e| e.name != "." && e.name != ".." && !(dir == "/" && e.file_record_number < 24));
+    list.sort_by_key(|e| e.file_record_number);
+    list.dedup_by_key(|e| e.file_record_number); // a long name and its DOS 8.3 partner
+    list
+}
+
+pub(crate) fn dir_len(fs: &Filesystem, path: &str) -> BoxResult<usize> {
     Ok(fs.read_dir(path)?.iter().filter(|e| e.name != "." && e.name != "..").count())
 }
 
@@ -137,7 +147,7 @@ fn dir_len(fs: &Filesystem, path: &str) -> BoxResult<usize> {
 /// than a parameter threaded through every command.
 pub static MIN_FREE_PCT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(5);
 
-fn check_space(fs: &Filesystem, dev: &str, len: u64, target: &str) -> BoxResult<()> {
+pub(crate) fn check_space(fs: &Filesystem, dev: &str, len: u64, target: &str) -> BoxResult<()> {
     let vi = fs.volume_info()?;
     let total = vi.total_clusters * u64::from(vi.cluster_size);
     let free = fs.volume_stats()?.free_clusters * u64::from(vi.cluster_size);
@@ -345,10 +355,17 @@ pub(crate) fn end_write_session(dev: &str, succeeded: bool) -> BoxResult<()> {
 }
 
 fn run_inner(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()> {
-    let rest = nfc_args(cmd, rest);
-    let rest = &rest[..];
     let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv");
     let fs = if writes { Filesystem::mount_rw(dev)? } else { Filesystem::mount(dev)? };
+    exec(&fs, cmd, dev, rest, long)
+}
+
+/// Run one `ls`, `get`, `put`, `mkdir`, `rm` or `mv` on a volume already
+/// mounted (read-write for the four that write, inside a write session).
+/// `batch` runs many of these on one mount.
+pub(crate) fn exec(fs: &Filesystem, cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()> {
+    let rest = nfc_args(cmd, rest);
+    let rest = &rest[..];
     match cmd {
         "ls" => {
             let path = rest.first().map(String::as_str).unwrap_or("/");
@@ -617,7 +634,7 @@ pub fn undo_replay(dev: &str, serial: &str, file: &str) -> BoxResult<()> {
 }
 
 /// Unix seconds as "YYYY-MM-DD HH:MM" in UTC (civil-from-days, no time zone data).
-fn utc_minute(secs: i64) -> String {
+pub(crate) fn utc_minute(secs: i64) -> String {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     let z = days + 719_468;
     let era = z.div_euclid(146_097);

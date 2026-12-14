@@ -29,7 +29,8 @@ ntfsw rm   /dev/disk4s1 /Downloads/old-installer.exe
   the first write and unmarked only after everything reached the disk. Pull the cable mid-copy and
   Windows runs a full check the next time it sees the drive; `ntfsw` refuses to write to it until then.
 - **Built for scripts and AI agents.** `--json` prints one JSON object per command (folder listings
-  included) and never stops to ask a question.
+  included), with a stable error `code` on failure, and never stops to ask a question. `find`, `batch`
+  and `undo` cover whole-drive jobs in a few calls; see [AGENTS.md](AGENTS.md).
 - **It warns before filling a drive.** A copy that would leave less than 5% free asks first in a
   terminal and stops in a script. `--min-free 0` turns that off, `--min-free 2` sets 2%.
 
@@ -126,6 +127,67 @@ Every refusal says why and what to do next:
 - A new name Windows can't use is refused, in the CLI and in Finder: the characters `< > : " \ | ? *`,
   control characters, a trailing dot or space, and the reserved names CON, PRN, AUX, NUL, COM1 to COM9
   and LPT1 to LPT9 (with any extension).
+
+### Many changes at once, and undo
+
+```sh
+ntfsw find  <volume> /Photos --ext jpg,heic --older 2010    # everything under a folder, filtered
+ntfsw --dry-run batch <volume> plan.txt                     # what each line would do; writes nothing
+ntfsw batch <volume> plan.txt                               # run it (or pipe the lines on stdin)
+ntfsw undo  <volume>                                        # reverse the last batch
+```
+
+`find` prints one line per match, `path TAB size TAB YYYY-MM-DD HH:MM` (UTC; a folder's size is `-`).
+Filters: `--name` (a glob with `*` and `?`, any case), `--ext jpg,png`, `--min-size`/`--max-size`
+(bytes, or `10K` `5M` `1G` with K = 1024), `--newer`/`--older` (`YYYY` or `YYYY-MM-DD`, UTC: on or
+after, and before, that day), `--type f|d`.
+
+A batch file holds one command per line, written as on the command line without `ntfsw` and the
+volume: `mkdir`, `mv`, `put`, `rm`, `touch`, `attrib`, `label`, `ln`, `ln -s`, `stream put`,
+`stream rm`. Names with spaces go in double quotes or take a backslash; a line starting with `#` is a
+comment. Every line is checked before anything is written, and one bad line refuses the whole batch
+with its line number. The volume is then locked and checked once, the lines run in order inside one
+write session, and the batch stops at the first line that fails, saying how many ran.
+
+Each batch keeps an undo log on the Mac, never on the drive:
+`~/Library/Application Support/ntfsw/undo/<serial>.json` (Linux: `~/.local/state/ntfsw/undo/`).
+`undo` reverses the last batch, newest line first: folders it made are removed if still empty, moves
+go back, copies it made are deleted, and times, attributes and the label are restored. `rm` and
+`stream` lines can't be undone; `batch` says so before it runs. A line whose undo is blocked by a later
+change is listed and kept in the log to try again; the log is deleted once everything is reversed.
+
+### Error codes (`--json`)
+
+On failure the JSON object has `"ok":false`, `error` (the full text), `code`, `message` (the text
+without the how-to-fix line) and `fix` when there is one. Codes:
+
+| code | meaning |
+|---|---|
+| `hibernated` | Windows is hibernated or used Fast Startup on this volume (`fix` says what to run) |
+| `dirty` | the volume is marked for a check (`fix`: chkdsk) |
+| `journal_pending` | the Windows journal holds unfinished work (`fix`: chkdsk) |
+| `bitlocker` | a BitLocker drive; unlock it in Windows |
+| `full_disk_access` | macOS blocked the disk; give the terminal Full Disk Access |
+| `protected` | the drive is on `~/.config/ntfsw/protected-volumes` |
+| `serial_mismatch` | `--expect-serial` (or an undo file) names a different volume |
+| `mounted` | the device is mounted; unmount it first |
+| `busy` | another ntfsw command or mount holds the volume |
+| `not_found` | the path (or undo log) does not exist |
+| `exists` | the new name is taken |
+| `not_empty` | the folder is not empty |
+| `windows_name` | Windows can't use the new name |
+| `no_space` | not enough room, or the copy would leave less than `--min-free` (5%) free |
+| `invalid_args` | wrong command, options or arguments |
+| `undo_incomplete` | `undo` could not reverse every line; the rest stay in the log |
+| `other` | anything else; read `message` |
+
+`batch` and `undo` also list each line in `entries` as `{line, cmd, ok, error, code}`; an undo line
+that can never be reversed has code `irreversible`, one blocked for now `undo_blocked`.
+`ntfsw help --json` lists every command with its arguments, flags and whether it writes.
+
+Exit status: 0 when the command did what it was asked, 1 when it failed or refused, 2 when the
+arguments were wrong before the command started (a flag missing its value, no volume given). Other
+argument errors exit 1 with code `invalid_args`, so branch on `code`, not on the status.
 
 ### Drives Windows did not shut down cleanly
 

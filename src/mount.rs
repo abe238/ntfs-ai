@@ -601,10 +601,8 @@ impl NFSFileSystem for NtfsNfs {
             return Ok(ReadDirResult { entries: Vec::new(), end: true });
         }
         let dir = Self::path(&st, dirid)?;
-        let mut list = st.fs.read_dir(&dir).map_err(err)?;
-        list.retain(|e| e.name != "." && e.name != ".." && !(dir == "/" && e.file_record_number < 24) && !is_mac_clutter(&e.name));
-        list.sort_by_key(|e| e.file_record_number);
-        list.dedup_by_key(|e| e.file_record_number); // a long name and its DOS 8.3 partner
+        let mut list = crate::rust_engine::visible_entries(st.fs.read_dir(&dir).map_err(err)?, &dir);
+        list.retain(|e| !is_mac_clutter(&e.name));
         let mut entries = Vec::new();
         let mut rest = list.iter().filter(|e| e.file_record_number > start_after).peekable();
         while let Some(e) = rest.next() {

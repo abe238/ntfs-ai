@@ -5,11 +5,14 @@ macro_rules! out {
     ($($t:tt)*) => { $crate::emit(format!($($t)*)) };
 }
 
+mod batch;
 mod crash;
 mod demo;
 mod drives;
 mod extras_read;
 mod extras_write;
+mod find;
+mod help;
 mod mount;
 mod names;
 mod rust_engine;
@@ -33,6 +36,12 @@ usage: ntfsw [--dry-run] [--allow-device --expect-serial <serial>] <command> <vo
 read-only commands:
   info  <volume>                       volume size and free space
   ls    <volume> [path] [-l]           list a directory (default /)
+  find  <volume> [dir] [filters]       everything under <dir> (default /), recursively: one line per
+                                       match, <path> TAB <size, or - for a folder> TAB <YYYY-MM-DD HH:MM> (UTC).
+                                       Filters: --name <glob> (* and ?, any case), --ext jpg,png,
+                                       --min-size/--max-size <n> (bytes, or 10K 5M 1G: K = 1024),
+                                       --newer <date> (modified on or after), --older <date> (before),
+                                       dates YYYY or YYYY-MM-DD in UTC, --type f|d
   get   <volume> <ntfs-path> <local>   copy a file out (refuses to overwrite <local>)
   streams <volume> <path>              list a file's named data streams (e.g. Zone.Identifier) with sizes
   stream get <volume> <path> <name> <local>   copy one named stream out (refuses to overwrite)
@@ -63,6 +72,14 @@ write commands:
   stream put <volume> <path> <name> <local>
                                        write <local> into the named stream <path>:<name>, then verify it
   stream rm  <volume> <path> <name>    remove the named stream <path>:<name>
+  batch <volume> [file|-]              run write commands, one per line (stdin by default), written as
+                                       above without `ntfsw` and the volume: mkdir /A, mv /a /A/a,
+                                       put ./x /x, rm, touch, attrib, label, ln, stream put|rm.
+                                       \"Double quotes\" or backslashes for spaces; # starts a comment.
+                                       Every line is checked first and one bad line refuses them all;
+                                       then one lock and one write session; stops at the first failure
+  undo  <volume>                       reverse the last batch on this volume (rm, stream and a few
+                                       others can't be undone; batch says which before it runs)
 
 format (erases the target):
   format <image-or-device> [--label L] [--cluster N] [--force] [--erase <device>]
@@ -101,8 +118,14 @@ repair commands:
                                        saves what it overwrites to <file>, a new file
   undo-replay <volume> <file>          put back what that replay overwrote
 
+for scripts and AI agents:
+  help [--json]                        this text; with --json, every command as data
+
 --json          print one JSON object on stdout with ok, command and messages, plus
-                entries for ls or error on failure; never asks a question
+                entries for ls, find, batch, undo and help; on failure also error, code
+                (a stable word such as not_found, exists, dirty, mounted: see README) and
+                fix when there is one; never asks a question. Exit status: 0 done, 1 failed,
+                2 bad arguments found before the command started
 --write         with mount: allow changes (marks the volume in use until ejected)
 --dry-run       open the volume read-only and report what a write command would do,
                 including whether Windows left the volume unsafe to write
@@ -138,10 +161,7 @@ fn main() -> ExitCode {
     let write_mount = take_flag(&mut args, "--write");
     let expect_serial = match take_value(&mut args, "--expect-serial") {
         Ok(v) => v,
-        Err(e) => {
-            eprintln!("ntfsw: {e}");
-            return ExitCode::from(2);
-        }
+        Err(e) => return bad_args(&args, &e),
     };
     let min_free = match take_value(&mut args, "--min-free").and_then(|v| match v {
         None => Ok(5),
@@ -149,10 +169,7 @@ fn main() -> ExitCode {
             .ok_or_else(|| format!("--min-free takes a whole percentage from 0 to 100, not {v}")),
     }) {
         Ok(p) => p,
-        Err(e) => {
-            eprintln!("ntfsw: {e}");
-            return ExitCode::from(2);
-        }
+        Err(e) => return bad_args(&args, &e),
     };
     rust_engine::MIN_FREE_PCT.store(min_free, std::sync::atomic::Ordering::Relaxed);
     if args.first().map(String::as_str) != Some("uninstall") {
@@ -164,14 +181,14 @@ fn main() -> ExitCode {
     }
     let undo = match take_value(&mut args, "--undo") {
         Ok(v) => v,
-        Err(e) => {
-            eprintln!("ntfsw: {e}");
-            return ExitCode::from(2);
-        }
+        Err(e) => return bad_args(&args, &e),
     };
     extras_write::normalize(&mut args);
-    let one_word = args.first().is_some_and(|a| matches!(a.as_str(), "drives" | "uninstall" | "demo"));
+    let one_word = args.first().is_some_and(|a| matches!(a.as_str(), "drives" | "uninstall" | "demo" | "help"));
     if args.is_empty() || (args.len() < 2 && !one_word) || args[0] == "-h" || args[0] == "--help" {
+        if json_mode() {
+            return bad_args(&args, "missing command or volume; see --help");
+        }
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
@@ -184,10 +201,15 @@ fn main() -> ExitCode {
         let messages = MESSAGES.with(|m| list(&m.borrow(), true));
         let entries = ENTRIES.with(|e| list(&e.borrow(), false));
         let mut doc = format!("{{\"ok\":{},\"command\":{},\"messages\":{messages}", result.is_ok(), json_str(&args[0]));
-        if matches!(args[0].as_str(), "ls" | "drives" | "streams" | "xattrs" | "owner" | "changes" | "rescue") && result.is_ok() {
+        // batch and undo list every line they ran, the failed one included.
+        if (matches!(args[0].as_str(), "ls" | "drives" | "streams" | "xattrs" | "owner" | "changes" | "rescue" | "find" | "help") && result.is_ok())
+            || matches!(args[0].as_str(), "batch" | "undo")
+        {
             doc.push_str(&format!(",\"entries\":{entries}"));
         }
         if let Err(e) = &result {
+            // `error` stays last, where it always was.
+            doc.push_str(&error_fields(e.as_ref()));
             doc.push_str(&format!(",\"error\":{}", json_str(&e.to_string())));
         }
         println!("{doc}}}");
@@ -199,6 +221,28 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `--json` fields for a failure: its stable `code`, the `message` without
+/// the how-to-fix line, and that line as `fix` when there is one.
+fn error_fields(e: &(dyn std::error::Error + 'static)) -> String {
+    let code = ux::error_code(e);
+    let text = e.to_string();
+    let fix = ux::fix_for(code);
+    let message = fix.and_then(|f| text.strip_suffix(&format!("\n{f}"))).unwrap_or(&text);
+    let fix = fix.map(|f| format!(",\"fix\":{}", json_str(f))).unwrap_or_default();
+    format!(",\"code\":{},\"message\":{}{fix}", json_str(code), json_str(message))
+}
+
+/// An argument error found before any command runs: exit code 2, and with
+/// `--json` the usual failure object, code `invalid_args`.
+fn bad_args(args: &[String], msg: &str) -> ExitCode {
+    eprintln!("ntfsw: {msg}");
+    if json_mode() {
+        let cmd = args.first().map(|c| json_str(c)).unwrap_or_else(|| "null".into());
+        println!("{{\"ok\":false,\"command\":{cmd},\"messages\":[],\"code\":\"invalid_args\",\"message\":{m},\"error\":{m}}}", m = json_str(msg));
+    }
+    ExitCode::from(2)
 }
 
 static JSON: AtomicBool = AtomicBool::new(false);
@@ -217,7 +261,10 @@ pub(crate) fn emit(line: String) {
     if json_mode() {
         MESSAGES.with(|m| m.borrow_mut().push(line));
     } else {
-        println!("{line}");
+        // A closed stdout (`| head`) must not stop a command part way through
+        // its writes, so a failed print is dropped rather than a panic.
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), "{line}");
     }
 }
 
@@ -279,6 +326,7 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
     match args[0].as_str() {
         "uninstall" => return uninstall::run(&args[1..], dry_run),
         "demo" => return demo::run(&args[1..], dry_run),
+        "help" => return help::run(&args[1..]),
         _ => {}
     }
     if let Some(done) = drives::dispatch(args, write_mount) {
@@ -287,7 +335,7 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
     let cmd = args[0].as_str();
     let dev = args[1].as_str();
     let rest = &args[2..];
-    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv" | "replay-log" | "undo-replay") || (cmd == "mount" && write_mount)
+    let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv" | "replay-log" | "undo-replay" | "batch" | "undo") || (cmd == "mount" && write_mount)
         || extras_write::writes(cmd, rest);
     let need = |n: usize| -> BoxResult<()> {
         if rest.len() != n {
@@ -353,6 +401,12 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
     }
     if extras_write::handles(cmd) {
         return extras_write::run(cmd, dev, rest, dry_run);
+    }
+    match cmd {
+        "find" => return find::run(dev, rest),
+        "batch" => return batch::run(dev, rest, dry_run, &boot_serial(dev)?),
+        "undo" => return batch::undo(dev, rest, dry_run, &boot_serial(dev)?),
+        _ => {}
     }
     match cmd {
         "info" | "check" | "replay-log" => need(0)?,
@@ -456,7 +510,12 @@ fn check_not_protected(dev: &str, id: &Identity) -> BoxResult<()> {
 }
 
 fn protected_list_path() -> std::path::PathBuf {
-    // under sudo, use the invoking user's list, not root's
+    user_home().join(".config/ntfsw/protected-volumes")
+}
+
+/// The home folder of the person running ntfsw: under sudo, the invoking
+/// user's, not root's.
+pub(crate) fn user_home() -> std::path::PathBuf {
     let home = std::env::var("SUDO_USER")
         .ok()
         .and_then(|u| {
@@ -470,7 +529,7 @@ fn protected_list_path() -> std::path::PathBuf {
         })
         .or_else(|| std::env::var("HOME").ok())
         .unwrap_or_else(|| "/".into());
-    std::path::Path::new(&home).join(".config/ntfsw/protected-volumes")
+    std::path::PathBuf::from(home)
 }
 
 /// Where a /dev path is mounted, if it is. /dev/rdiskN and /dev/diskN are the same device.

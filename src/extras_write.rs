@@ -62,7 +62,7 @@ pub fn normalize(args: &mut Vec<String>) {
 }
 
 /// One parsed command, its NTFS paths and names in composed form (NFC).
-enum Op {
+pub(crate) enum Op {
     Label(String),
     ShowAttrib(String),
     Attrib { path: String, add: u32, remove: u32 },
@@ -93,7 +93,7 @@ fn nt_time(flag: &str, v: &str) -> BoxResult<u64> {
         .ok_or_else(|| format!("{flag} {v}: out of the range NTFS can hold").into())
 }
 
-fn parse(cmd: &str, rest: &[String]) -> BoxResult<Op> {
+pub(crate) fn parse(cmd: &str, rest: &[String]) -> BoxResult<Op> {
     match cmd {
         "label" => {
             arity(cmd, rest, 1, "<new-label>")?;
@@ -176,7 +176,7 @@ fn parse(cmd: &str, rest: &[String]) -> BoxResult<Op> {
 }
 
 /// "No such file or directory" for a missing name, as rust_engine::run says it.
-fn no_such(e: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+pub(crate) fn no_such(e: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
     let m = e.to_string();
     if m.contains("not found") && !m.contains("No such file") {
         format!("{m}: No such file or directory").into()
@@ -201,7 +201,7 @@ pub fn run(cmd: &str, dev: &str, rest: &[String], dry_run: bool) -> BoxResult<()
     let mut io = fs_ntfs::fsck::PathIo::open(Path::new(dev))?;
     fs_ntfs::fsck::begin_write_session_io(&mut io)?;
     drop(io);
-    let result = apply(dev, &op).map_err(no_such);
+    let result = Filesystem::mount_rw(dev).map_err(Into::into).and_then(|fs| apply(&fs, dev, &op)).map_err(no_such);
     if let Err(e) = end_write_session(dev, result.is_ok()) {
         if result.is_ok() {
             return Err(e);
@@ -282,14 +282,15 @@ fn dry(dev: &str, op: &Op) -> BoxResult<()> {
 
 /// The name a stream is stored under, matched as the engine matches it
 /// (ignoring case), if `path` has it.
-fn stored_stream_name(dev: &str, path: &str, name: &str) -> BoxResult<Option<String>> {
+pub(crate) fn stored_stream_name(dev: &str, path: &str, name: &str) -> BoxResult<Option<String>> {
     let names = write::list_named_streams(Path::new(dev), path)?;
     Ok(names.into_iter().find(|n| n == name || n.to_lowercase() == name.to_lowercase()))
 }
 
-fn apply(dev: &str, op: &Op) -> BoxResult<()> {
+/// Make the change `op` names on a volume already mounted read-write, inside
+/// a write session. `batch` runs many of these on one mount.
+pub(crate) fn apply(fs: &Filesystem, dev: &str, op: &Op) -> BoxResult<()> {
     let vol = Path::new(dev);
-    let fs = Filesystem::mount_rw(dev)?;
     match op {
         Op::Label(l) => {
             write::set_volume_label(vol, l)?;
@@ -302,7 +303,7 @@ fn apply(dev: &str, op: &Op) -> BoxResult<()> {
         Op::Attrib { path, add, remove } => {
             fs.stat(path)?;
             write::set_file_attributes(vol, path, FileAttributesChange { add: *add, remove: *remove })?;
-            show_attributes(&fs, path)?;
+            show_attributes(fs, path)?;
         }
         Op::Touch { path, mtime, created } => {
             fs.stat(path)?;
@@ -312,12 +313,12 @@ fn apply(dev: &str, op: &Op) -> BoxResult<()> {
         }
         Op::Link { existing, new } => {
             fs.stat(existing)?;
-            let (parent, base) = absent(&fs, new)?;
+            let (parent, base) = absent(fs, new)?;
             fs.link(existing, &parent, &base)?;
             out!("linked {new} to {existing} ({} names)", fs.stat(existing)?.link_count);
         }
         Op::Symlink { target, new } => {
-            let (parent, base) = absent(&fs, new)?;
+            let (parent, base) = absent(fs, new)?;
             fs.create_symlink(&parent, &base, target, false)?;
             out!("created symlink {new} -> {target}");
         }

@@ -1,7 +1,7 @@
 //! Plain-language help for the refusals a first-time user hits: how to fix a
 //! volume Windows left unsafe, a BitLocker drive, and macOS blocking the disk.
 //!
-//! Kept free of crate dependencies so tests/ux.rs can include it directly.
+//! Kept free of `crate::` paths so tests/ux.rs and tests/agent.rs can include it directly.
 
 use std::io::Read;
 
@@ -18,6 +18,91 @@ pub fn fix_line(refusal: &str) -> Option<&'static str> {
         Some(DIRTY_FIX)
     } else {
         None
+    }
+}
+
+/// The how-to-fix line for an error `code` from [`error_code`], when there is one: the same
+/// text [`fix_line`] gives.
+pub fn fix_for(code: &str) -> Option<&'static str> {
+    match code {
+        "hibernated" => Some(HIBERNATED_FIX),
+        "dirty" | "journal_pending" => Some(DIRTY_FIX),
+        _ => None,
+    }
+}
+
+/// An error that already knows its `--json` code (batch and undo set these).
+#[derive(Debug)]
+pub struct Coded {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl std::fmt::Display for Coded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Coded {}
+
+/// The stable snake_case code `--json` reports for a failure, so an agent can branch on it:
+/// the code a [`Coded`] error carries, else the engine's own kind when the error still has it,
+/// else the wording of our own messages. Messages quote the user's names, so the checks
+/// anchor on the fixed text around them (mostly the end) where they can.
+pub fn error_code(e: &(dyn std::error::Error + 'static)) -> &'static str {
+    if let Some(c) = e.downcast_ref::<Coded>() {
+        return c.code;
+    }
+    if let Some(engine) = e.downcast_ref::<fs_ntfs::error::Error>() {
+        use fs_ntfs::error::Kind;
+        match engine.kind() {
+            Kind::NotFound => return "not_found",
+            Kind::Exists => return "exists",
+            Kind::NoSpace => return "no_space",
+            Kind::NotEmpty => return "not_empty",
+            _ => {}
+        }
+    }
+    let m = e.to_string();
+    let first = m.lines().next().unwrap_or("");
+    if m.contains(" is locked with BitLocker.") {
+        "bitlocker"
+    } else if m.starts_with("macOS blocked access to ") {
+        "full_disk_access"
+    } else if first.contains("refused: Windows is hibernated") || first.contains("refused: hiberfil.sys") {
+        "hibernated"
+    } else if first.contains("refused: $LogFile") {
+        "journal_pending"
+    } else if first.contains("dirty NTFS volume") {
+        "dirty"
+    } else if first.contains(" is on the protected list ") && first.ends_with("; refusing to write") {
+        "protected"
+    } else if (first.contains(" has serial ") && first.ends_with("; refusing to write")) || first.contains(" was saved from volume ") {
+        "serial_mismatch"
+    } else if first.contains(" is mounted at ") && first.ends_with("; unmount it first (diskutil unmount)") {
+        "mounted"
+    } else if first.contains(" is already open in ntfsw (mounted, or another command is writing)") {
+        "busy"
+    } else if first.contains(" can't be used on Windows (") && first.ends_with("; pick another name") {
+        "windows_name"
+    } else if first.ends_with("to copy anyway") || (first.contains(": needs ") && first.contains(" but the volume has ") && first.ends_with(" free")) {
+        "no_space"
+    } else if first.ends_with("directory not empty") {
+        "not_empty"
+    } else if first.ends_with(": File exists") || first.ends_with(": already exists") {
+        "exists"
+    } else if first.ends_with("No such file or directory") || first.ends_with(": no such stream") {
+        "not_found"
+    } else if first.ends_with("; see --help")
+        || first.starts_with("usage: ")
+        || first.ends_with(" needs a value")
+        || first.starts_with("writing to a device needs --")
+        || first.ends_with("NTFS paths start with /")
+    {
+        "invalid_args"
+    } else {
+        "other"
     }
 }
 

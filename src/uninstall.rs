@@ -22,8 +22,9 @@ fn exists(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok()
 }
 
-/// Folders and files ntfsw wrote under `home`: `~/Library/Logs/ntfsw*` and
-/// `~/Library/Caches/ntfsw` on macOS, `~/.local/state/ntfsw` on Linux.
+/// Folders and files ntfsw wrote under `home`: `~/Library/Logs/ntfsw*`,
+/// `~/Library/Caches/ntfsw` and `~/Library/Application Support/ntfsw` on
+/// macOS, `~/.local/state/ntfsw` on Linux.
 fn state_paths(home: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     if cfg!(target_os = "macos") {
@@ -33,6 +34,7 @@ fn state_paths(home: &Path) -> Vec<PathBuf> {
             found.extend(names);
         }
         found.push(home.join("Library/Caches/ntfsw"));
+        found.push(home.join("Library/Application Support/ntfsw")); // batch undo logs
     } else {
         found.push(home.join(".local/state/ntfsw"));
     }
