@@ -1,0 +1,30 @@
+ntfs-ai
+Copyright 2026 The ntfs-ai contributors
+Licensed under the MIT license or the Apache License 2.0, at your option
+(LICENSE-MIT, LICENSE-APACHE).
+
+This product includes:
+
+- rust-fs-ntfs (engine/), Copyright 2026 Chris Thomas, MIT or Apache-2.0,
+  with the changes listed in engine/PATCHES.md. Its own notice is in
+  engine/NOTICE: two data files it embeds (the NTFS $UpCase table and the
+  start of an NTFS $LogFile) are captured output of Microsoft Windows that the
+  on-disk format requires for interoperability.
+
+- nfsserve (vendor/nfsserve/), Copyright (c) 2023 XetData and (c) 2025
+  Hugging Face, BSD-3-Clause, with the changes listed in
+  vendor/nfsserve.PATCHES.md.
+
+- The other Rust crates linked into the binary, each under its own license:
+  see THIRD-PARTY-LICENSES.md.
+
+Test tooling only, never linked into ntfs-ai: the ntfs-3g sources
+(vendor/ntfs-3g, a git submodule) and tests/tools/ntfs-set-dosname.c are
+GPL-2.0-or-later (tests/tools/COPYING).
+
+NTFS, Windows, BitLocker and Microsoft are trademarks of Microsoft
+Corporation. Apple, Mac, macOS and Finder are trademarks of Apple Inc.,
+registered in the U.S. and other countries. Linux is the registered trademark
+of Linus Torvalds in the U.S. and other countries. All other names are
+trademarks of their respective owners. ntfs-ai is an independent project and
+is not made, sponsored or endorsed by any of them.

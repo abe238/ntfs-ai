@@ -94,4 +94,18 @@ mod tests {
             assert!(in_usage, "{n} is missing from USAGE");
         }
     }
+
+    /// The README's command table names every command, so the docs can't fall behind.
+    #[test]
+    fn readme_lists_every_command() {
+        let readme = include_str!("../README.md");
+        let rows: Vec<&str> = readme.lines().filter(|l| l.starts_with("| `")).collect();
+        for c in COMMANDS {
+            let n = c.name;
+            let listed = rows.iter().any(|r| {
+                r.contains(&format!("`{n} ")) || r.contains(&format!("`{n}`")) || r.contains(&format!("/ `{n} "))
+            });
+            assert!(listed, "{n} is missing from the README's command table");
+        }
+    }
 }

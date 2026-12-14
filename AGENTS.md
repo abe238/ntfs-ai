@@ -164,4 +164,4 @@ server started without it can work on image files but not on `/dev` devices.
 
 `hibernated` `dirty` `journal_pending` `bitlocker` `full_disk_access` `protected` `serial_mismatch`
 `mounted` `busy` `not_found` `exists` `not_empty` `windows_name` `no_space` `invalid_args`
-`undo_incomplete` `other`. Meanings are in README.md. Exit status: 0 done, 1 failed, 2 bad arguments.
+`undo_incomplete` `other`. Meanings are in [docs/guide.md](docs/guide.md). Exit status: 0 done, 1 failed, 2 bad arguments.

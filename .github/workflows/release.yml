@@ -22,7 +22,7 @@ jobs:
           mkdir dist
           lipo -create -output dist/ntfs-ai \
             target/aarch64-apple-darwin/release/ntfs-ai target/x86_64-apple-darwin/release/ntfs-ai
-          cp README.md LICENSE-MIT LICENSE-APACHE dist/ && mkdir dist/rust-fs-ntfs && cp engine/{LICENSE-MIT,LICENSE-APACHE,NOTICE,THIRD-PARTY-LICENSES.md} dist/rust-fs-ntfs/
+          cp README.md LICENSE-MIT LICENSE-APACHE NOTICE THIRD-PARTY-LICENSES.md dist/ && mkdir dist/rust-fs-ntfs && cp engine/{LICENSE-MIT,LICENSE-APACHE,NOTICE,THIRD-PARTY-LICENSES.md} dist/rust-fs-ntfs/
           name="ntfs-ai-${GITHUB_REF_NAME}-macos-universal"
           tar -czf "$name.tar.gz" -C dist .
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
@@ -40,7 +40,7 @@ jobs:
         run: |
           cargo build --release
           mkdir dist
-          cp target/release/ntfs-ai README.md LICENSE-MIT LICENSE-APACHE dist/
+          cp target/release/ntfs-ai README.md LICENSE-MIT LICENSE-APACHE NOTICE THIRD-PARTY-LICENSES.md dist/
           mkdir dist/rust-fs-ntfs && cp engine/{LICENSE-MIT,LICENSE-APACHE,NOTICE,THIRD-PARTY-LICENSES.md} dist/rust-fs-ntfs/
           name="ntfs-ai-${GITHUB_REF_NAME}-linux-x86_64"
           tar -czf "$name.tar.gz" -C dist .

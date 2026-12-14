@@ -134,7 +134,7 @@ for scripts and AI agents:
 
 --json          print one JSON object on stdout with ok, command and messages, plus
                 entries for ls, find, batch, undo and help; on failure also error, code
-                (a stable word such as not_found, exists, dirty, mounted: see README) and
+                (a stable word such as not_found, exists, dirty, mounted: see docs/guide.md) and
                 fix when there is one; never asks a question. Exit status: 0 done, 1 failed,
                 2 bad arguments found before the command started
 --write         with mount: allow changes (marks the volume in use until ejected)
