@@ -360,8 +360,15 @@ fn grow_io<T: BlockIo + ?Sized>(io: &mut T, old: &MftBitmap) -> Result<(), Error
         let declared_bytes = declared_bits.div_ceil(8);
         let first = old.records.min(declared_bits);
         let new_bitmap_bytes = new_records.div_ceil(8);
+        // Windows keeps $MFT:$Bitmap's length a multiple of 8 bytes, and
+        // chkdsk reports "the MFT BITMAP attribute is incorrect" for any
+        // other length. [MacOS-NTFS-Writer patch 14]
+        let declared_len = new_records.div_ceil(64) * 8;
         match &old.layout {
             MftBitmapLayout::NonResident { .. } => {
+                for byte in declared_bytes.max(new_bitmap_bytes)..declared_len {
+                    write_bitmap_byte_io(io, old, byte, 0)?;
+                }
                 for byte in first / 8..new_bitmap_bytes {
                     if byte >= declared_bytes {
                         write_bitmap_byte_io(io, old, byte, 0)?;
@@ -464,7 +471,7 @@ fn grow_io<T: BlockIo + ?Sized>(io: &mut T, old: &MftBitmap) -> Result<(), Error
                     .try_into()
                     .expect("eight bytes"),
             );
-            if new_bitmap_bytes > allocated {
+            if declared_len > allocated {
                 return Err(Error::no_space("$MFT:$Bitmap backing allocation is full"));
             }
             // Lengthened only, never shortened: a bitmap that already
@@ -473,7 +480,7 @@ fn grow_io<T: BlockIo + ?Sized>(io: &mut T, old: &MftBitmap) -> Result<(), Error
                 let field = bitmap.attr_offset + off..bitmap.attr_offset + off + 8;
                 let current =
                     u64::from_le_bytes(record[field.clone()].try_into().expect("eight bytes"));
-                record[field].copy_from_slice(&current.max(new_bitmap_bytes).to_le_bytes());
+                record[field].copy_from_slice(&current.max(declared_len).to_le_bytes());
             }
             Ok(())
         })

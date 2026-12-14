@@ -325,8 +325,19 @@ fn names_consistent(img: &Path) {
     }
 }
 
+/// Windows chkdsk reports "the MFT BITMAP attribute is incorrect" unless
+/// `$MFT:$Bitmap`'s length is a multiple of 8 bytes; ntfsfix doesn't check it.
+fn mft_bitmap_length_ok(img: &Path) {
+    let out = Command::new(tools().join("ntfsinfo")).args(["-v", "-i", "0"]).arg(img).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let bitmap = text.split("Dumping attribute $BITMAP").nth(1).expect("$MFT has a $BITMAP");
+    let size: u64 = bitmap.lines().find(|l| l.trim_start().starts_with("Data size:")).and_then(|l| l.split_whitespace().nth(2)).and_then(|n| n.parse().ok()).expect("data size");
+    assert_eq!(size % 8, 0, "$MFT:$Bitmap is {size} bytes; Windows wants a multiple of 8");
+}
+
 fn check(img: &Path, model: &Model) {
     ntfsfix_clean(img);
+    mft_bitmap_length_ok(img);
     allocation_consistent(img);
     names_consistent(img);
     let got = independent_tree(img);

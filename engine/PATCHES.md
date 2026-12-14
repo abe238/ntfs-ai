@@ -79,3 +79,7 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    folder does, through the insert that moves the root into INDX blocks. On a Windows-formatted
    volume (1 KB records) a new folder took about six copied files, since every copy is renamed from
    a longer temporary name; the seventh was refused with "exceeds record capacity".
+14. `grow` in src/mft_bitmap.rs: when the MFT grows, `$MFT:$Bitmap`'s length is rounded up to a
+   multiple of 8 bytes, as Windows keeps it. Windows chkdsk reported "the master file table's
+   (MFT) BITMAP attribute is incorrect" on Windows-formatted volumes after ntfs-ai added enough
+   files to grow the MFT. Found by chkdsk on a power-cut test image; ntfsfix doesn't check it.
