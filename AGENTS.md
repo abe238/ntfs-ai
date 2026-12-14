@@ -134,6 +134,30 @@ code `undo_incomplete` and keeps the blocked lines in the log to try again. The 
 
 `undo` is not `undo-replay`: that one reverses `replay-log` from a file given with `--undo`.
 
+## MCP server (optional)
+
+`ntfs-ai mcp` runs a small [MCP](https://modelcontextprotocol.io) server on stdin and stdout, for AI
+clients that prefer tools to a shell. It is optional: the CLI with `--json` stays the primary
+interface, and the server only wraps it. Each tool call runs this same `ntfs-ai` binary with `--json`
+and returns its JSON as the result (`isError` is true when `ok` is false), so every guard still
+applies: serial check, protected drives, dirty and hibernation refusals, locks.
+
+Add it to a client:
+
+```sh
+claude mcp add ntfs-ai -- ntfs-ai mcp      # Claude Code
+codex mcp add ntfs-ai -- ntfs-ai mcp       # Codex
+```
+
+Any other client takes a JSON config: `{"mcpServers":{"ntfs-ai":{"command":"ntfs-ai","args":["mcp"]}}}`
+
+Tools: `drives`, `info`, `ls`, `find`, `check`, `windows_ready`, `get`, `help` (read-only), and
+`put`, `mkdir`, `mv`, `rm`, `touch`, `attrib`, `label`, `batch`, `undo` (writes). **Every write tool
+runs as a dry run unless `dry_run` is false**, so show the user the dry run first. A real disk also
+needs `expect_serial` (read it with `info`). Real disks still need root, as with the CLI: start the
+client's `ntfs-ai` under `sudo` (for example `claude mcp add ntfs-ai -- sudo ntfs-ai mcp`, with
+passwordless sudo set up for that binary).
+
 ## Codes to branch on
 
 `hibernated` `dirty` `journal_pending` `bitlocker` `full_disk_access` `protected` `serial_mismatch`

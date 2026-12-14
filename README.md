@@ -203,6 +203,30 @@ Exit status: 0 when the command did what it was asked, 1 when it failed or refus
 arguments were wrong before the command started (a flag missing its value, no volume given). Other
 argument errors exit 1 with code `invalid_args`, so branch on `code`, not on the status.
 
+### MCP server (optional)
+
+`ntfs-ai mcp` runs a small [MCP](https://modelcontextprotocol.io) server on stdin and stdout, for AI
+clients that prefer tools to a shell. It is optional: the CLI with `--json` stays the primary
+interface, and the server only wraps it. Each tool call runs this same `ntfs-ai` binary with `--json`
+and returns its JSON as the result (`isError` is true when `ok` is false), so every guard still
+applies: serial check, protected drives, dirty and hibernation refusals, locks.
+
+Add it to a client:
+
+```sh
+claude mcp add ntfs-ai -- ntfs-ai mcp      # Claude Code
+codex mcp add ntfs-ai -- ntfs-ai mcp       # Codex
+```
+
+Any other client takes a JSON config: `{"mcpServers":{"ntfs-ai":{"command":"ntfs-ai","args":["mcp"]}}}`
+
+Tools: `drives`, `info`, `ls`, `find`, `check`, `windows_ready`, `get`, `help` (read-only), and
+`put`, `mkdir`, `mv`, `rm`, `touch`, `attrib`, `label`, `batch`, `undo` (writes). **Every write tool
+runs as a dry run unless `dry_run` is false**, so show the user the dry run first. A real disk also
+needs `expect_serial` (read it with `info`). Real disks still need root, as with the CLI: start the
+client's `ntfs-ai` under `sudo` (for example `claude mcp add ntfs-ai -- sudo ntfs-ai mcp`, with
+passwordless sudo set up for that binary).
+
 ### Drives Windows did not shut down cleanly
 
 Pull a drive out of a Windows PC without ejecting it and NTFS keeps the unfinished work in its journal.
