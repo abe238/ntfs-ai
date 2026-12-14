@@ -216,7 +216,11 @@ details p{color:var(--ink-2);margin:10px 0 0}
   .reasons,.limits{grid-template-columns:1fr}
   .pbar nav a:not(.gh){display:none}
   .hero{min-height:0;padding:56px 0 72px}
-  .hero .px-veil{background:linear-gradient(0deg,rgba(16,27,45,.97) 0%,rgba(16,27,45,.88) 55%,rgba(16,27,45,.55) 100%)}
+  .hero.px{flex-direction:column;align-items:stretch;padding:0 0 56px}
+  .hero .px-stage{position:relative;inset:auto;height:82vw;overflow:clip}
+  .hero .px-plate{inset:-4% -8% -4% -72%}
+  .hero .px-veil{background:linear-gradient(0deg,var(--night) 0%,rgba(16,27,45,0) 38%)}
+  .hero .wrap{margin-top:-8px}
   .band{height:auto;display:flex;flex-direction:column}
   .band .px-stage{position:relative;aspect-ratio:16/9;overflow:clip}
   .band .px-plate{inset:-6% -3%}
