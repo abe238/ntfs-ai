@@ -68,6 +68,7 @@ pub fn run(args: &[String], dry_run: bool) -> BoxResult<()> {
         found += 1;
         remove(t, dry_run)?;
     }
+    found += crate::skill::remove_installed(&home, dry_run)?;
     if found == 0 {
         out!("nothing to remove: ntfs-ai has not created anything on this account");
     }

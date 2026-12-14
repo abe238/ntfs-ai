@@ -54,6 +54,7 @@ pub const COMMANDS: &[Command] = &[
     c("replay-log", "<volume>", &["--undo <file>", "--dry-run"], true, "redo what the Windows journal holds, saving what it overwrites to <file>"),
     c("undo-replay", "<volume> <file>", &[], true, "put back what a replay-log overwrote"),
     c("help", "", &["--json"], false, "this list; with --json, as data"),
+    c("skill", "[install|uninstall]", &["--project <dir>", "--dry-run"], false, "print the agent skill, or add it to Claude Code, Codex, OpenCode, pi, Kiro and Antigravity"),
 ];
 
 pub fn run(rest: &[String]) -> BoxResult<()> {

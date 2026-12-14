@@ -16,6 +16,7 @@ mod help;
 mod mount;
 mod names;
 mod rust_engine;
+mod skill;
 mod uninstall;
 mod ux;
 mod winready;
@@ -124,6 +125,9 @@ repair commands:
 
 for scripts and AI agents:
   help [--json]                        this text; with --json, every command as data
+  skill [install|uninstall]            print the agent skill, or add it to Claude Code, Codex,
+                                       OpenCode, pi, Kiro and Antigravity (--project <dir>
+                                       for one project)
 
 --json          print one JSON object on stdout with ok, command and messages, plus
                 entries for ls, find, batch, undo and help; on failure also error, code
@@ -188,7 +192,7 @@ fn main() -> ExitCode {
         Err(e) => return bad_args(&args, &e),
     };
     extras_write::normalize(&mut args);
-    let one_word = args.first().is_some_and(|a| matches!(a.as_str(), "drives" | "uninstall" | "demo" | "help"));
+    let one_word = args.first().is_some_and(|a| matches!(a.as_str(), "drives" | "uninstall" | "demo" | "help" | "skill"));
     if args.is_empty() || (args.len() < 2 && !one_word) || args[0] == "-h" || args[0] == "--help" {
         if json_mode() {
             return bad_args(&args, "missing command or volume; see --help");
@@ -331,6 +335,7 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
         "uninstall" => return uninstall::run(&args[1..], dry_run),
         "demo" => return demo::run(&args[1..], dry_run),
         "help" => return help::run(&args[1..]),
+        "skill" => return skill::run(&args[1..], dry_run),
         _ => {}
     }
     if let Some(done) = drives::dispatch(args, write_mount) {
