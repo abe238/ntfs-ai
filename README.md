@@ -1,6 +1,8 @@
 # ntfs-ai
 
-Write to NTFS drives on macOS. Free, open source, pure Rust, no kernel extension.
+Let AI help you manage your old Windows (NTFS) hard drives.
+
+Read and safely write NTFS drives on macOS (and Linux). Free, open source, pure Rust, no kernel extension.
 
 macOS reads NTFS but will not write to it. `ntfs-ai` fills that gap: open a Windows drive in Finder, or
 copy files on and off it, make folders, rename, move and delete from the command line.
