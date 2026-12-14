@@ -35,7 +35,8 @@ info=$(diskutil info "$dev")
 echo "$info" | grep -qE 'Protocol: +USB' || fail "$dev is not a USB device"
 echo "$info" | grep -qE 'Removable Media: +Removable' || fail "$dev is not removable media"
 # Never a backup drive: Seagate drives, or anything holding a volume named PROTECTED.
-echo "$info" | grep -qiE 'Media Name:.*(FreeAgent|Seagate|Backup|Ultra Slim)' && fail "$dev looks like a backup drive; refusing"
+whole=$(echo "$info" | sed -nE 's/.*Part of Whole: +(disk[0-9]+).*/\1/p')
+diskutil info "/dev/${whole:-none}" | grep -qiE 'Media Name:.*(FreeAgent|Seagate|Backup|Ultra Slim)' && fail "$dev looks like a backup drive; refusing"
 diskutil list "$dev" | grep -qi PROTECTED && fail "$dev holds PROTECTED; refusing"
 size=$(echo "$info" | sed -nE 's/.*Disk Size:.*\(([0-9]+) Bytes\).*/\1/p')
 [ "${size:-0}" -lt 600000000000 ] || fail "$dev is larger than 600 GB; this script is for a spare stick"
