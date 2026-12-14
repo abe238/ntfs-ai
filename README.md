@@ -39,15 +39,15 @@ ntfs-ai rm   /dev/disk4s1 /Downloads/old-installer.exe
 ## Install
 
 Download `ntfs-ai` for macOS (Apple silicon and Intel in one binary) or Linux from the
-[releases page](https://github.com/abe238/MacOS-NTFS-Writer/releases), check it against its `.sha256`
+[releases page](https://github.com/abe238/ntfs-ai/releases), check it against its `.sha256`
 file, and put it on your `PATH`. A binary downloaded with a browser is quarantined by macOS; clear that
 with `xattr -d com.apple.quarantine ntfs-ai`.
 
 Or build it from source with Rust installed:
 
 ```sh
-git clone https://github.com/abe238/MacOS-NTFS-Writer
-cd MacOS-NTFS-Writer
+git clone https://github.com/abe238/ntfs-ai
+cd ntfs-ai
 cargo build --release          # target/release/ntfs-ai
 ```
 
