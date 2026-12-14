@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="https://ntfs-ai.abediaz.ai"><b>Website</b></a> ·
   <a href="#quick-start"><b>Quick start</b></a> ·
   <a href="#for-ai-agents"><b>For AI agents</b></a> ·
   <a href="#commands"><b>Commands</b></a> ·
