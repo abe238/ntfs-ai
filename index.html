@@ -289,13 +289,13 @@ details p{color:var(--ink-2);margin:10px 0 0}
         <p class="lede">Your old drives hold decades of photos and videos you've forgotten. Give your AI agent the right skills and it can search every one of them, bring those memories back, and organize them, <b>without putting a single file at risk</b>.</p>
         <div class="install" id="get">
           <div class="tabs" role="tablist" aria-label="Install method">
-            <button role="tab" aria-selected="true" aria-controls="p-dl" id="t-dl">download</button>
-            <button role="tab" aria-selected="false" aria-controls="p-src" id="t-src">from source</button>
+            <button role="tab" aria-selected="true" aria-controls="p-src" id="t-src">from source</button>
+            <button role="tab" aria-selected="false" aria-controls="p-dl" id="t-dl">download</button>
           </div>
-          <div class="panel" role="tabpanel" id="p-dl" aria-labelledby="t-dl"><pre><span class="c"># from the releases page, then:</span>
+          <div class="panel" role="tabpanel" id="p-dl" aria-labelledby="t-dl" hidden><pre><span class="c"># from the releases page, then:</span>
 xattr -d com.apple.quarantine ntfs-ai</pre><button class="copy" data-copy="xattr -d com.apple.quarantine ntfs-ai">Copy</button></div>
-          <div class="panel" role="tabpanel" id="p-src" aria-labelledby="t-src" hidden><pre>git clone https://github.com/abe238/ntfs-ai
-cd ntfs-ai && cargo build --release</pre><button class="copy" data-copy="git clone https://github.com/abe238/ntfs-ai&#10;cd ntfs-ai && cargo build --release">Copy</button></div>
+          <div class="panel" role="tabpanel" id="p-src" aria-labelledby="t-src"><pre>git clone https://github.com/abe238/ntfs-ai
+cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git clone https://github.com/abe238/ntfs-ai&#10;cargo install --locked --path ntfs-ai">Copy</button></div>
           <small>One file for macOS (Apple silicon and Intel) or Linux. No kernel extension, no driver to approve.</small>
         </div>
         <div class="ctas">
@@ -357,7 +357,7 @@ cd ntfs-ai && cargo build --release</pre><button class="copy" data-copy="git clo
           <li><b>One find, one batch.</b> The agent finds every match in one call, then makes thousands of changes as one batch.</li>
           <li><b>Preview, then undo.</b> <code>--dry-run</code> checks every line and shows you the list before anything is written. Changed your mind? <code>ntfs-ai undo</code> reverses the last batch.</li>
           <li><b>Errors it can act on.</b> <code>--json</code> on every command, with a stable error code and, when there is one, a fix line to tell you.</li>
-          <li><b>One command teaches your agent.</b> <code>ntfs-ai skill install</code> adds a skill for Claude Code, Codex, OpenCode, pi, Kiro and Antigravity. Any other agent reads <code>ntfs-ai help --json</code> and <code>AGENTS.md</code>.</li>
+          <li><b>One command teaches your agent.</b> <code>ntfs-ai skill install</code> adds a skill for Claude Code, Codex, OpenCode, pi, Kiro and Antigravity. Chat apps get an optional MCP server, and any other agent reads <code>ntfs-ai help --json</code> and <code>AGENTS.md</code>.</li>
           <li><b>Guardrails it can't talk its way past.</b> Writes are locked to the drive's serial number, protected drives are never written, one writer at a time, and every copy is checked.</li>
         </ul>
       </div>
@@ -400,9 +400,9 @@ cd ntfs-ai && cargo build --release</pre><button class="copy" data-copy="git clo
     <p class="eyebrow">Install</p>
     <h2>Three steps.</h2>
     <div class="steps">
-      <div class="step"><div><p>Get it: one file for macOS (Apple silicon and Intel) or Linux, from the <a href="https://github.com/abe238/ntfs-ai/releases">releases page</a>, or build it with <a href="https://rustup.rs">Rust</a>:</p>
+      <div class="step"><div><p>Get it: one file for macOS (Apple silicon and Intel) or Linux, built with <a href="https://rustup.rs">Rust</a> (release downloads come with v0.1.0):</p>
 <pre>git clone https://github.com/abe238/ntfs-ai
-cd ntfs-ai && cargo build --release</pre></div></div>
+cargo install --locked --path ntfs-ai</pre></div></div>
       <div class="step"><div><p>Teach your agent. One command adds the skill for Claude Code, Codex, OpenCode, pi, Kiro and Antigravity:</p>
 <pre>ntfs-ai skill install</pre></div></div>
       <div class="step"><div><p>Plug in an old drive and ask your agent. Or do it yourself:</p>
@@ -429,7 +429,7 @@ sudo ntfs-ai info /dev/disk4s1       # label, serial, free space</pre></div></di
       <div><code>streams</code> · <code>owner</code> · <code>changes</code><span>Hidden streams, Windows owner and permissions, and the drive's change journal.</span></div>
       <div><code>check</code> · <code>replay-log</code><span>Check the drive, and finish what Windows left unfinished, with undo.</span></div>
       <div><code>rescue</code> · <code>format</code><span>Copy everything readable into an image. Make a new NTFS drive (guarded).</span></div>
-      <div><code>skill install</code> · <code>help --json</code><span>Teach your agent, or let it read every command as data.</span></div>
+      <div><code>skill install</code> · <code>mcp</code> · <code>help --json</code><span>Teach your agent, serve chat apps over MCP, or read every command as data.</span></div>
     </div>
   </div>
 </section>
@@ -444,6 +444,8 @@ sudo ntfs-ai info /dev/disk4s1       # label, serial, free space</pre></div></di
         <tr><th>Read Windows drives</th><td class="us">Yes</td><td>Yes</td><td>Yes</td></tr>
         <tr><th>Write to them</th><td class="us">Yes</td><td>Yes</td><td>No</td></tr>
         <tr><th>Built for AI agents: skills, JSON, dry run, batch undo</th><td class="us">Yes</td><td>No</td><td>No</td></tr>
+        <tr><th>Opens in Finder automatically</th><td class="us">Preview</td><td>Yes</td><td>Read-only</td></tr>
+        <tr><th>Writes compressed, EFS or BitLocker files</th><td class="us">Not yet</td><td>Yes</td><td>No</td></tr>
         <tr><th>Open source</th><td class="us">Yes</td><td>No</td><td>No</td></tr>
         <tr><th>Cost</th><td class="us">Free</td><td>Paid license or subscription</td><td>Free</td></tr>
       </tbody>
@@ -457,7 +459,6 @@ sudo ntfs-ai info /dev/disk4s1       # label, serial, free space</pre></div></di
     <h2>Coming next.</h2>
     <p class="sub">In the works now, on the same engine and the same safety rules.</p>
     <div class="coming">
-      <div class="soon"><span class="tag">Coming</span><h3>An MCP server for chat apps</h3><p>An optional MCP server, so chat apps like Claude Desktop can use ntfs-ai too.</p></div>
       <div class="soon"><span class="tag">Coming</span><h3>Windows-ready before you eject</h3><p>One check tells you whether Windows will open the drive cleanly, or exactly why not, and fixes what it can, with undo.</p></div>
       <div class="soon"><span class="tag">Coming</span><h3>Plug in, one click</h3><p>A notice when you plug in a Windows drive, a list of every drive with <code>ntfs-ai drives</code>, and one click to open it with a single password prompt.</p></div>
       <div class="soon"><span class="tag">Coming</span><h3>A menu-bar app</h3><p>Each drive's health, a fix for drives pulled out too soon, safe eject and undo, one click away in your menu bar and in Finder's right-click menu.</p></div>
@@ -489,7 +490,7 @@ sudo ntfs-ai info /dev/disk4s1       # label, serial, free space</pre></div></di
 
 <div class="legal"><div class="wrap">
   <p>&copy; 2026 the ntfs-ai contributors. Free and open source under your choice of the <a href="https://github.com/abe238/ntfs-ai/blob/main/LICENSE-MIT">MIT</a> or <a href="https://github.com/abe238/ntfs-ai/blob/main/LICENSE-APACHE">Apache 2.0</a> license, provided as is, without warranty.</p>
-  <p>NTFS, Windows and Microsoft are trademarks of Microsoft Corporation. Apple, Mac, macOS and Finder are trademarks of Apple Inc., registered in the U.S. and other countries. Linux is the registered trademark of Linus Torvalds in the U.S. and other countries. Claude Code, Codex, OpenCode, pi, Kiro, Antigravity, Paragon, Tuxera, iBoysoft, GitHub, Hugging Face and other names are trademarks of their respective owners. ntfs-ai is an independent project that works with NTFS drives. It is not made, sponsored or endorsed by Microsoft, Apple or any company named here.</p>
+  <p>NTFS, Windows, BitLocker and Microsoft are trademarks of Microsoft Corporation. Apple, Mac, macOS and Finder are trademarks of Apple Inc., registered in the U.S. and other countries. Linux is the registered trademark of Linus Torvalds in the U.S. and other countries. Claude Code, Codex, OpenCode, pi, Kiro, Antigravity, Paragon, Tuxera, iBoysoft, GitHub, Hugging Face and other names are trademarks of their respective owners. ntfs-ai is an independent project that works with NTFS drives. It is not made, sponsored or endorsed by Microsoft, Apple or any company named here.</p>
 </div></div>
 <!-- abe-net:foot:start --><abe-net-foot><template shadowrootmode="open"><style>:host{all:initial;display:block}
 .abe-net{--an-dim:color-mix(in srgb,var(--an-ink) 66%,transparent);--an-line:var(--an-line-c,color-mix(in srgb,var(--an-ink) 16%,transparent));position:relative;z-index:60;background:var(--an-bg);color:var(--an-ink);font:500 13.5px/1.2 var(--an-font);-webkit-font-smoothing:antialiased;border-bottom:1px solid var(--an-line)}
@@ -581,7 +582,7 @@ if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
   var V='/dev/disk4s1', S='--allow-device --expect-serial 1A2B3C4D5E6F7081';
   var R=[
    ['Find every photo from the 1990s on my old drives.',
-    ['$ ntfs-ai --json find /dev/disk4s1 / --ext jpg,jpeg,gif,bmp --newer 1990 --older 2000 --type f','$ ntfs-ai --json find /dev/disk5s1 / --ext jpg,jpeg,gif,bmp --newer 1990 --older 2000 --type f','# ...one find per drive, by file date; nothing written','> 1,742 photos from 1990 to 1999 across 3 drives.','> Most are in /My Documents/Scans and /Old PC/Pictures. Want copies on your Mac?']],
+    ['$ ntfs-ai --json find /dev/disk4s1 / --ext jpg,jpeg,gif,bmp --newer 1990 --older 2000 --type f','$ ntfs-ai --json find /dev/disk5s1 / --ext jpg,jpeg,gif,bmp --newer 1990 --older 2000 --type f','# dates are file-modified dates, so copied photos may show the copy date','> 1,742 photos from 1990 to 1999 across 3 drives.','> Most are in /My Documents/Scans and /Old PC/Pictures. Want copies on your Mac?']],
    ['Find the videos I forgot I had and copy them to my Mac.',
     ['$ ntfs-ai --json find '+V+' / --ext avi,mpg,mov,mp4,wmv --type f','# 213 videos, 96 GB, oldest from 2001','$ ntfs-ai get '+V+' "/Old PC/Videos/wedding.avi" ~/Movies/wedding.avi','# ...one get per video; it never overwrites a file on your Mac','> Copied 213 videos to ~/Movies/From old drive.']],
    ['Sort twenty years of photos on this drive into folders by year.',
