@@ -251,7 +251,7 @@ details p{color:var(--ink-2);margin:10px 0 0}
       <a href="#tools">Tools</a>
       <a href="#coming">Coming</a>
       <a href="#install">Install</a>
-      <a class="gh" href="https://github.com/abe238/MacOS-NTFS-Writer">GitHub</a>
+      <a class="gh" href="https://github.com/abe238/ntfs-ai">GitHub</a>
     </nav>
   </div>
 </header>
@@ -285,12 +285,12 @@ details p{color:var(--ink-2);margin:10px 0 0}
           </div>
           <div class="panel" role="tabpanel" id="p-dl" aria-labelledby="t-dl"><pre><span class="c"># from the releases page, then:</span>
 xattr -d com.apple.quarantine ntfs-ai</pre><button class="copy" data-copy="xattr -d com.apple.quarantine ntfs-ai">Copy</button></div>
-          <div class="panel" role="tabpanel" id="p-src" aria-labelledby="t-src" hidden><pre>git clone https://github.com/abe238/MacOS-NTFS-Writer
-cd MacOS-NTFS-Writer && cargo build --release</pre><button class="copy" data-copy="git clone https://github.com/abe238/MacOS-NTFS-Writer&#10;cd MacOS-NTFS-Writer && cargo build --release">Copy</button></div>
+          <div class="panel" role="tabpanel" id="p-src" aria-labelledby="t-src" hidden><pre>git clone https://github.com/abe238/ntfs-ai
+cd ntfs-ai && cargo build --release</pre><button class="copy" data-copy="git clone https://github.com/abe238/ntfs-ai&#10;cd ntfs-ai && cargo build --release">Copy</button></div>
           <small>One file for macOS (Apple silicon and Intel) or Linux. No kernel extension, no driver to approve.</small>
         </div>
         <div class="ctas">
-          <a class="btn amber" href="https://github.com/abe238/MacOS-NTFS-Writer/releases">Download</a>
+          <a class="btn amber" href="https://github.com/abe238/ntfs-ai/releases">Download</a>
           <a class="btn line" href="#safety">Why you can trust it</a>
         </div>
       </div>
@@ -395,7 +395,7 @@ cd MacOS-NTFS-Writer && cargo build --release</pre><button class="copy" data-cop
           <li><b>One find, one batch.</b> The agent finds every match in one call, then makes thousands of changes as one batch.</li>
           <li><b>Preview, then undo.</b> <code>--dry-run</code> checks every line and shows you the list before anything is written. Changed your mind? <code>ntfs-ai undo</code> reverses the last batch.</li>
           <li><b>Errors it can act on.</b> <code>--json</code> on every command, with a stable error code and, when there is one, a fix line to tell you.</li>
-          <li><b>It reads the manual itself.</b> <code>ntfs-ai help --json</code> and an <code>AGENTS.md</code> teach any agent the rules.</li>
+          <li><b>One command teaches your agent.</b> <code>ntfs-ai skill install</code> adds a skill for Claude Code, Codex, OpenCode, pi, Kiro and Antigravity. Any other agent reads <code>ntfs-ai help --json</code> and <code>AGENTS.md</code>.</li>
           <li><b>Guardrails it can't talk its way past.</b> Writes are locked to the drive's serial number, protected drives are never written, one writer at a time, and every copy is checked.</li>
         </ul>
       </div>
@@ -440,7 +440,7 @@ cd MacOS-NTFS-Writer && cargo build --release</pre><button class="copy" data-cop
     <h2>Coming next.</h2>
     <p class="sub">In the works now, on the same engine and the same safety rules.</p>
     <div class="coming">
-      <div class="soon"><span class="tag">Coming</span><h3>Skills for every agent</h3><p>Ready-made skills that teach Claude Code, Codex, agy, pi, opencode and Kiro to use ntfs-ai well, plus an optional MCP server for chat apps.</p></div>
+      <div class="soon"><span class="tag">Coming</span><h3>An MCP server for chat apps</h3><p>An optional MCP server, so chat apps like Claude Desktop can use ntfs-ai too.</p></div>
       <div class="soon"><span class="tag">Coming</span><h3>Windows-ready before you eject</h3><p>One check tells you whether Windows will open the drive cleanly, or exactly why not, and fixes what it can, with undo.</p></div>
       <div class="soon"><span class="tag">Coming</span><h3>Plug in, one click</h3><p>A notice when you plug in a Windows drive, a list of every drive with <code>ntfs-ai drives</code>, and one click to open it with a single password prompt.</p></div>
       <div class="soon"><span class="tag">Coming</span><h3>A menu-bar app</h3><p>Each drive's health, a fix for drives pulled out too soon, safe eject and undo, one click away in your menu bar and in Finder's right-click menu.</p></div>
@@ -468,11 +468,11 @@ cd MacOS-NTFS-Writer && cargo build --release</pre><button class="copy" data-cop
     <h2>Get started.</h2>
     <p class="sub">One file for macOS (Apple silicon and Intel) or Linux.</p>
     <div class="steps">
-      <div class="step"><div><p>Download <code>ntfs-ai</code> from the <a href="https://github.com/abe238/MacOS-NTFS-Writer/releases">releases page</a> and put it on your <code>PATH</code>. macOS quarantines browser downloads; clear that once:</p>
+      <div class="step"><div><p>Download <code>ntfs-ai</code> from the <a href="https://github.com/abe238/ntfs-ai/releases">releases page</a> and put it on your <code>PATH</code>. macOS quarantines browser downloads; clear that once:</p>
 <pre>xattr -d com.apple.quarantine ntfs-ai</pre>
 <p>Or build it yourself with <a href="https://rustup.rs">Rust</a>:</p>
-<pre>git clone https://github.com/abe238/MacOS-NTFS-Writer
-cd MacOS-NTFS-Writer
+<pre>git clone https://github.com/abe238/ntfs-ai
+cd ntfs-ai
 cargo build --release</pre></div></div>
       <div class="step"><div><p>Unmount the drive's NTFS partition, then open it in Finder, read-only:</p>
 <pre>diskutil unmount /dev/disk4s1
