@@ -390,13 +390,13 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
       <div>
         <p class="eyebrow">Built for AI agents</p>
         <h2>Ask. Your agent digs up the memories.</h2>
-        <p class="sub" style="margin-bottom:22px">Plug in a drive you haven't opened in years and ask in plain words. Claude Code, Codex or any agent with the ntfs-ai skill does the searching, sorting and copying, inside guardrails it can't talk its way past.</p>
+        <p class="sub" style="margin-bottom:22px">Plug in a drive you haven't opened in years and ask in plain words. Claude Code, Codex or any agent with the ntfs-ai skill does the searching, sorting and copying, inside guardrails that keep every file safe.</p>
         <ul class="ticks">
           <li><b>One find, one batch.</b> The agent finds every match in one call, then makes thousands of changes as one batch.</li>
           <li><b>Preview, then undo.</b> <code>--dry-run</code> checks every line and shows you the list before anything is written. Changed your mind? <code>ntfs-ai undo</code> reverses the last batch.</li>
           <li><b>Errors it can act on.</b> <code>--json</code> on every command, with a stable error code and, when there is one, a fix line to tell you.</li>
           <li><b>One command teaches your agent.</b> <code>ntfs-ai skill install</code> adds a skill for Claude Code, Codex, OpenCode, pi, Kiro and Antigravity. Chat apps get an optional MCP server, and any other agent reads <code>ntfs-ai help --json</code> and <code>AGENTS.md</code>.</li>
-          <li><b>Guardrails it can't talk its way past.</b> Writes are locked to the drive's serial number, protected drives are never written, one writer at a time, and every copy is checked.</li>
+          <li><b>Guardrails built in.</b> Writes are locked to the drive's serial number, protected drives are never written, one writer at a time, and every copy is checked.</li>
         </ul>
       </div>
       <div>
@@ -417,11 +417,6 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
       <button class="ask" role="tab" data-ask="5">Clear out my private folders before I give this drive away.</button>
     </div>
   </div>
-</section>
-
-<section class="band band-safe px" aria-label="Not a single file corrupted.">
-  <div class="px-stage" aria-hidden="true"><div class="px-plate" data-speed="0.16"><img src="assets/img/safe-2400.webp" srcset="assets/img/safe-1200.webp 1200w, assets/img/safe-2400.webp 2400w" sizes="108vw" width="2400" height="1350" alt="" loading="lazy"></div></div>
-  <div class="band-copy" data-speed="-0.05"><h2>Not a single file corrupted.</h2><p>Your agent works inside guardrails: the right drive only, a preview before every change, and every file it writes read back and checked.</p></div>
 </section>
 
 <section id="safety">
