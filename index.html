@@ -5,22 +5,29 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NTFS-AI: let AI help you manage your old Windows (NTFS) hard drives</title>
 <meta name="description" content="NTFS drives on your Mac, safe for your AI agent: ntfs-ai lets Claude Code, Codex and other agents read and write Windows NTFS drives full of your photos and memories, with previews, undo and every byte checked. Free, open source, no telemetry.">
-<meta name="theme-color" content="#0f1215">
+<meta name="theme-color" content="#101B2D">
+<link rel="icon" type="image/png" href="assets/img/logo-32.png">
+<meta property="og:image" content="https://ntfs-ai.abediaz.ai/assets/img/social-preview.jpg">
+<meta property="og:title" content="NTFS-AI: let AI help you manage your old Windows (NTFS) hard drives">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" as="image" href="assets/img/hero-2400.webp" imagesrcset="assets/img/hero-1200.webp 1200w, assets/img/hero-2400.webp 2400w" imagesizes="100vw">
 <!-- abe-net:css:start --><style id="abe-net-css">
 abe-net,abe-net-foot{display:block;position:relative;z-index:60}
 abe-net,abe-net-foot{--an-bg:#0f1215;--an-ink:#e9edf6;--an-acc:#ffb020;--an-mark:linear-gradient(90deg,#ffb020,#ff7a1a);--an-font:"Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;--an-max:1080px}
 @media (prefers-color-scheme:dark){abe-net,abe-net-foot{--an-bg:#0f1215;--an-ink:#e9edf6;--an-acc:#ffb020;--an-mark:linear-gradient(90deg,#ffb020,#ff7a1a);--an-font:"Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;--an-line-c:#262c33;--an-max:1080px}}
 </style><!-- abe-net:css:end -->
 <style>
-@font-face{font-family:"Geist";src:url("assets/fonts/Geist.woff2") format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Fraunces";src:url("assets/fonts/Fraunces.woff2") format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Inter";src:url("assets/fonts/Inter.woff2") format("woff2");font-weight:100 900;font-display:swap}
 @font-face{font-family:"JetBrains Mono";src:url("assets/fonts/JetBrainsMono.woff2") format("woff2");font-weight:400 800;font-display:swap}
 :root{
-  --night:#0f1215;--night-2:#161a1f;--night-line:#262c33;
-  --paper:#f7f5f0;--panel:#efece4;--line:#dcd8cd;
-  --ink:#15181c;--ink-2:#4a505a;--ink-3:#757c87;
-  --on-night:#eef1f4;--on-night-2:#a9b1bb;--on-night-3:#6f7883;
-  --amber:#ffb020;--amber-ink:#a86400;--ok:#3ccf8e;
-  --sans:"Geist",-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  --night:#101B2D;--night-2:#1D2F4A;--night-line:#2b3d5c;
+  --paper:#FBF3E4;--panel:#f3e7cf;--line:#e5d8bf;--card:#fffaf0;
+  --ink:#101B2D;--ink-2:#44506a;--ink-3:#616b80;
+  --on-night:#FBF3E4;--on-night-2:#c8cdd8;--on-night-3:#8d97ab;
+  --amber:#F2A541;--amber-ink:#97570a;--ok:#2BA39A;--rose:#D9776B;
+  --sans:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  --serif:"Fraunces",Georgia,"Times New Roman",serif;
   --mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,monospace;
   --max:1120px;
 }
@@ -33,36 +40,53 @@ code{font-size:.88em;background:var(--panel);padding:.12em .38em;border-radius:5
 .wrap{max-width:var(--max);margin:0 auto;padding:0 24px}
 
 .draft{background:#3a2a05;color:#ffd98a;font-size:13.5px;padding:7px 0;position:relative;z-index:5}
-.draft strong{color:#fff}
+.draft strong{color:var(--paper)}
 
 /* product bar */
-.pbar{position:sticky;top:0;z-index:50;background:rgba(15,18,21,.82);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-bottom:1px solid var(--night-line)}
+.pbar{position:sticky;top:0;z-index:50;background:rgba(16,27,45,.86);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-bottom:1px solid var(--night-line)}
 .pbar .wrap{display:flex;align-items:center;gap:20px;min-height:58px}
 .logo{display:flex;align-items:center;gap:10px;color:var(--on-night);text-decoration:none;font:700 18px/1 var(--mono);letter-spacing:-.02em}
-.logo svg{flex:none}
+.logo .tile{flex:none;width:32px;height:32px;border-radius:9px;background:var(--paper);display:grid;place-items:center}.logo .tile img{width:26px;height:26px;display:block}
 .logo small{font:500 13px/1 var(--sans);color:var(--on-night-3);letter-spacing:0}
 .pbar nav{margin-left:auto;display:flex;gap:22px;align-items:center}
 .pbar nav a{color:var(--on-night-2);text-decoration:none;font-size:14.5px;font-weight:500}
 .pbar nav a:hover{color:var(--on-night)}
 .pbar nav a.gh{color:var(--night);background:var(--amber);padding:7px 14px;border-radius:999px;font-weight:600}
 
-/* hero + parallax */
-.hero{position:relative;background:var(--night);color:var(--on-night);overflow:clip;padding:72px 0 110px;isolation:isolate}
-.hero::after{content:"";position:absolute;left:0;right:0;bottom:0;height:120px;background:linear-gradient(to bottom,transparent,var(--night));z-index:1;pointer-events:none}
-.layer{position:absolute;inset:0;pointer-events:none;will-change:transform}
-.layer svg{position:absolute;display:block}
-.l-grid{background-image:linear-gradient(var(--night-line) 1px,transparent 1px),linear-gradient(90deg,var(--night-line) 1px,transparent 1px);background-size:56px 56px;opacity:.35;mask-image:radial-gradient(ellipse 80% 70% at 60% 40%,#000 30%,transparent 80%);-webkit-mask-image:radial-gradient(ellipse 80% 70% at 60% 40%,#000 30%,transparent 80%)}
-.l-platter svg{right:-180px;top:-140px;width:720px;height:720px;opacity:.5}
-.l-drive svg{right:4%;bottom:40px;width:300px;height:220px;opacity:.75}
-.chip{position:absolute;display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:10px;background:rgba(22,26,31,.9);border:1px solid var(--night-line);font:500 12.5px/1 var(--mono);color:var(--on-night-2);box-shadow:0 10px 30px -12px rgba(0,0,0,.6);white-space:nowrap}
-.chip i{width:8px;height:8px;border-radius:2px;background:var(--amber);flex:none}
-.chip.ok i{background:var(--ok);border-radius:50%}
-.hero .wrap{position:relative;z-index:2}
+/* hero + parallax: one 16:9 plate in an overscan box, page elements in front move faster */
+.hero{position:relative;background:var(--night);color:var(--on-night);overflow:clip;isolation:isolate;min-height:min(100svh,980px);display:flex;align-items:center;padding:72px 0 96px}
+.px-stage{position:absolute;inset:0;z-index:0;pointer-events:none}
+.px-plate{position:absolute;inset:-9% -6%;will-change:transform}
+.px-plate img{width:100%;height:100%;object-fit:cover;object-position:0% 42%;display:block}
+.hero .px-veil{position:absolute;inset:0;background:linear-gradient(90deg,rgba(16,27,45,.96) 0%,rgba(16,27,45,.9) 30%,rgba(16,27,45,.45) 52%,rgba(16,27,45,0) 68%),linear-gradient(0deg,var(--night) 0%,rgba(16,27,45,0) 22%)}
+.motes{position:absolute;inset:0;will-change:transform}
+.motes i{position:absolute;width:var(--s);height:var(--s);border-radius:50%;background:var(--c);box-shadow:0 0 calc(var(--s)*3) var(--c);opacity:0;animation:rise var(--d) linear var(--w) infinite}
+@keyframes rise{0%{transform:translateY(0);opacity:0}15%{opacity:.85}100%{transform:translateY(-38vh);opacity:0}}
+.hero .wrap{position:relative;z-index:2;width:100%}
+.hero-copy{max-width:560px}
+.hero-demo{background:var(--night);padding:8px 0 64px}
+.hero-demo .term{max-width:760px;margin:0 auto}
+.band{position:relative;overflow:clip;isolation:isolate;height:min(78svh,720px);border-top:0;padding:0}
+.band .px-plate{inset:-12% -4%}
+.band-copy{position:absolute;z-index:2;max-width:430px;padding:30px 32px;border-radius:18px}
+.band h2{margin:0 0 10px}
+.band p{margin:0;font-size:18px;line-height:1.5}
+.band-mem .px-plate img{object-position:30% 50%}
+.band-mem::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;background:linear-gradient(90deg,rgba(251,243,228,0) 46%,rgba(251,243,228,.9) 62%,var(--paper) 72%)}
+.band-mem .band-copy{right:4%;top:50%;transform:translateY(-50%);color:var(--ink)}
+.band-mem .band-copy p{color:var(--ink-2)}
+.band-safe{background:var(--night);color:var(--on-night)}
+.band-safe .px-plate img{object-position:40% 50%}
+.band-safe .px-plate{inset:-12% 0 -12% -22%}
+.band-safe .band-copy{right:2.5%;bottom:8%;max-width:330px}
+.band-safe .band-copy p{color:var(--on-night-2)}
+.band-safe::after{content:"";position:absolute;inset:0;z-index:1;background:radial-gradient(closest-side at 86% 78%,rgba(16,27,45,.85),rgba(16,27,45,0));pointer-events:none}
 .hero-grid{display:grid;grid-template-columns:1.1fr .9fr;gap:56px;align-items:center}
 .hero-grid>div{min-width:0}
-.kicker{display:inline-flex;align-items:center;gap:8px;font:600 13px/1 var(--mono);color:var(--amber);letter-spacing:.02em;margin:0 0 22px}
+.kicker{display:inline-flex;align-items:center;gap:8px;font:700 14px/1.3 var(--mono);color:var(--amber);letter-spacing:.02em;margin:0 0 22px}
 .kicker::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--amber);box-shadow:0 0 12px var(--amber)}
-h1{font-size:clamp(40px,6.2vw,74px);line-height:1;letter-spacing:-.04em;font-weight:800;margin:0 0 24px}
+h1,h2,h3,.band h2{font-family:var(--serif);font-variation-settings:"SOFT" 60,"WONK" 0}
+h1{font-size:clamp(40px,min(5.2vw,8.4svh),72px);line-height:1.04;letter-spacing:-.02em;font-weight:650;margin:0 0 24px}
 h1 em{font-style:normal;color:var(--amber)}
 .lede{font-size:19px;line-height:1.55;color:var(--on-night-2);max-width:33em;margin:0 0 30px}
 .lede b{color:var(--on-night);font-weight:600}
@@ -70,9 +94,9 @@ h1 em{font-style:normal;color:var(--amber)}
 .install{background:var(--night-2);border:1px solid var(--night-line);border-radius:14px;overflow:hidden;max-width:560px}
 .tabs{display:flex;gap:4px;padding:8px 8px 0}
 .tabs button{all:unset;cursor:pointer;font:600 13px/1 var(--mono);color:var(--on-night-3);padding:9px 12px;border-radius:8px 8px 0 0}
-.tabs button[aria-selected=true]{color:var(--on-night);background:#1d2228}
+.tabs button[aria-selected=true]{color:var(--on-night);background:#16243a}
 .tabs button:focus-visible{outline:2px solid var(--amber)}
-.panel{background:#1d2228;padding:14px 16px;display:flex;gap:12px;align-items:flex-start}
+.panel{background:#16243a;padding:14px 16px;display:flex;gap:12px;align-items:flex-start}
 .panel[hidden]{display:none}
 .panel pre{margin:0;flex:1;min-width:0;color:var(--on-night);font-size:13.5px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
 .panel pre .c{color:var(--on-night-3)}
@@ -86,28 +110,28 @@ h1 em{font-style:normal;color:var(--amber)}
 .btn.line{color:var(--on-night);border:1px solid var(--night-line)}
 .btn.line:hover{border-color:var(--on-night-3)}
 
-.term{background:#0b0d10;color:#d9dde3;border:1px solid var(--night-line);border-radius:14px;box-shadow:0 30px 80px -30px rgba(0,0,0,.8);overflow:hidden}
-.term .bar{display:flex;gap:7px;padding:12px 14px;background:#14181d;border-bottom:1px solid var(--night-line)}
-.term .bar i{width:11px;height:11px;border-radius:50%;background:#2d333b;display:block}
+.term{background:#0b1322;color:#e8e4da;border:1px solid var(--night-line);border-radius:14px;box-shadow:0 30px 80px -30px rgba(0,0,0,.8);overflow:hidden}
+.term .bar{display:flex;gap:7px;padding:12px 14px;background:#13203a;border-bottom:1px solid var(--night-line)}
+.term .bar i{width:11px;height:11px;border-radius:50%;background:#2b3d5c;display:block}
 .term pre{margin:0;padding:18px 20px 22px;font-size:13px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere}
-.term .p{color:#6f7883}.term .ok{color:var(--ok)}.term .c{color:#8a929c}.term .you{color:var(--amber)}
+.term .p{color:#8d97ab}.term .ok{color:#4fc7bd}.term .c{color:#9aa3b5}.term .you{color:var(--amber)}
 
 /* stats strip */
 .stats{background:var(--night);color:var(--on-night);border-top:1px solid var(--night-line);padding:34px 0 40px}
 .stats .row{display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
-.stats b{display:block;font:800 clamp(30px,3.6vw,44px)/1 var(--sans);letter-spacing:-.03em;color:var(--on-night)}
+.stats b{display:block;font:650 clamp(30px,3.6vw,44px)/1 var(--serif);letter-spacing:-.02em;color:var(--on-night)}
 .stats span{display:block;margin-top:8px;color:var(--on-night-2);font-size:14.5px;line-height:1.4}
 .stats p{margin:22px 0 0;color:var(--on-night-3);font-size:13px}
 
 section{padding:96px 0;position:relative}
 section+section{border-top:1px solid var(--line)}
 .eyebrow{font:600 12.5px/1 var(--mono);text-transform:uppercase;letter-spacing:.1em;color:var(--amber-ink);margin:0 0 14px}
-h2{font-size:clamp(30px,4vw,46px);letter-spacing:-.035em;line-height:1.05;margin:0 0 16px;font-weight:800}
+h2{font-size:clamp(30px,4vw,48px);letter-spacing:-.02em;line-height:1.08;margin:0 0 16px;font-weight:650}
 .sub{color:var(--ink-2);max-width:40em;margin:0 0 44px;font-size:18.5px}
 .drift{will-change:transform}
 
 .moments{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
-.moment{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px;min-width:0}
+.moment{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px;min-width:0}
 .moment .who{display:block;font:600 11.5px/1 var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--ink-3);margin-bottom:14px}
 .moment q{display:block;font-weight:700;font-size:18px;line-height:1.35;letter-spacing:-.01em;margin-bottom:12px}
 .moment p{margin:0;color:var(--ink-2);font-size:15.5px}
@@ -122,12 +146,12 @@ h2{font-size:clamp(30px,4vw,46px);letter-spacing:-.035em;line-height:1.05;margin
 #ask-out{min-height:380px}
 .ask{all:unset;box-sizing:border-box;cursor:pointer;display:block;border:1px solid var(--night-line);border-radius:14px;padding:18px 20px;color:var(--on-night-2);font:16px/1.45 var(--sans);transition:border-color .15s,color .15s,background .15s}
 .ask:hover,.ask:focus-visible{border-color:var(--amber);color:var(--on-night)}
-.ask[aria-selected="true"]{border-color:var(--amber);color:var(--on-night);background:rgba(255,176,32,.08)}
+.ask[aria-selected="true"]{border-color:var(--amber);color:var(--on-night);background:rgba(242,165,65,.08)}
 .asks q{display:block;quotes:none;border:1px solid var(--night-line);border-radius:14px;padding:18px 20px;color:var(--on-night);font-size:16px;line-height:1.45}
 .asks q::before{content:"\201C";color:var(--amber);font-weight:800;margin-right:2px}
 .asks q::after{content:"\201D";color:var(--amber);font-weight:800}
 @media (max-width:980px){.asks{grid-template-columns:1fr}}
-.tools .soon{border-style:solid;background:#fff}
+.tools .soon{border-style:solid;background:var(--card)}
 .cmds{display:grid;grid-template-columns:1fr 1fr;gap:10px 28px}
 .cmds div{padding:14px 0;border-bottom:1px solid var(--line);min-width:0}
 .cmds span{display:block;color:var(--ink-2);font-size:15px;margin-top:4px}
@@ -136,7 +160,7 @@ h2{font-size:clamp(30px,4vw,46px);letter-spacing:-.035em;line-height:1.05;margin
 .cmp th,.cmp td{padding:14px 16px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 .cmp thead th{font-weight:700}.cmp thead small{font-weight:400;color:var(--ink-3)}
 .cmp tbody th{font-weight:500;color:var(--ink-2)}
-.cmp .us{background:rgba(255,176,32,.12);font-weight:700}
+.cmp .us{background:rgba(242,165,65,.12);font-weight:700}
 @media (max-width:720px){.cmds{grid-template-columns:1fr}}
 .split{display:grid;grid-template-columns:1fr 1fr;gap:48px;align-items:center}
 .split>div{min-width:0}
@@ -146,23 +170,23 @@ h2{font-size:clamp(30px,4vw,46px);letter-spacing:-.035em;line-height:1.05;margin
 .ticks li::before{content:"";position:absolute;left:0;top:.55em;width:14px;height:8px;border-left:2px solid var(--ok);border-bottom:2px solid var(--ok);transform:rotate(-45deg)}
 
 .reasons{display:grid;grid-template-columns:repeat(2,1fr);gap:20px}
-.reason{background:#fff;border:1px solid var(--line);border-radius:16px;padding:28px;min-width:0}
-.reason .n{font:800 40px/1 var(--sans);color:var(--amber-ink);letter-spacing:-.04em;margin-bottom:14px}
+.reason{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px;min-width:0}
+.reason .n{font:650 40px/1 var(--serif);color:var(--amber-ink);letter-spacing:-.04em;margin-bottom:14px}
 .reason h3{margin:0 0 8px;font-size:20px;letter-spacing:-.015em}
 .reason p{margin:0 0 10px;color:var(--ink-2)}
-.reason pre{margin:12px 0 2px;background:var(--night);color:#d9dde3;padding:12px 14px;border-radius:9px;font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere}
+.reason pre{margin:12px 0 2px;background:var(--night);color:#e8e4da;padding:12px 14px;border-radius:9px;font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere}
 .reason ul{margin:4px 0 0;padding-left:1.1em;color:var(--ink-2)}.reason li{margin:4px 0}
 .proof{margin-top:24px;padding:22px 24px;border-left:3px solid var(--ok);background:#fff;border-radius:0 14px 14px 0;color:var(--ink-2)}
 .proof b{color:var(--ink)}
 
 .coming{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
-.soon{border:1px dashed #c9c3b3;border-radius:16px;padding:26px;background:rgba(255,255,255,.5);min-width:0}
-.soon .tag{display:inline-block;font:600 11.5px/1 var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--amber-ink);background:#fff2d6;padding:6px 9px;border-radius:6px;margin-bottom:14px}
+.soon{border:1px dashed #d3c3a3;border-radius:16px;padding:26px;background:rgba(255,255,255,.5);min-width:0}
+.soon .tag{display:inline-block;font:600 11.5px/1 var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--amber-ink);background:#fbe3bd;padding:6px 9px;border-radius:6px;margin-bottom:14px}
 .soon h3{margin:0 0 8px;font-size:19px;letter-spacing:-.01em}
 .soon p{margin:0;color:var(--ink-2);font-size:15.5px}
 
 .limits{display:grid;grid-template-columns:1fr 1fr;gap:18px}
-.limit{background:#fff;border:1px solid var(--line);border-radius:14px;padding:22px 24px;min-width:0}
+.limit{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px 24px;min-width:0}
 .limit h3{margin:0 0 6px;font-size:17px;display:flex;gap:9px;align-items:center}
 .limit h3::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--amber);flex:none}
 .limit p{margin:0;color:var(--ink-2);font-size:15.5px}
@@ -170,11 +194,11 @@ h2{font-size:clamp(30px,4vw,46px);letter-spacing:-.035em;line-height:1.05;margin
 .steps{display:grid;gap:16px;counter-reset:s;max-width:820px}
 .step{display:grid;grid-template-columns:36px 1fr;gap:16px;align-items:start}
 .step>div{min-width:0}
-.step::before{counter-increment:s;content:counter(s);width:32px;height:32px;border-radius:50%;background:var(--ink);color:#fff;font:700 14px/32px var(--mono);text-align:center}
+.step::before{counter-increment:s;content:counter(s);width:32px;height:32px;border-radius:50%;background:var(--ink);color:var(--paper);font:700 14px/32px var(--mono);text-align:center}
 .step p{margin:4px 0 8px}
-.step pre{margin:0 0 8px;background:var(--night);color:#d9dde3;padding:12px 16px;border-radius:10px;font-size:13px;overflow-x:auto}
+.step pre{margin:0 0 8px;background:var(--night);color:#e8e4da;padding:12px 16px;border-radius:10px;font-size:13px;overflow-x:auto}
 
-details{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin-bottom:10px;max-width:820px}
+details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin-bottom:10px;max-width:820px}
 summary{cursor:pointer;font-weight:600}
 details p{color:var(--ink-2);margin:10px 0 0}
 
@@ -187,19 +211,26 @@ details p{color:var(--ink-2);margin:10px 0 0}
   .hero-grid,.split{grid-template-columns:1fr;gap:36px}
   .reasons,.limits{grid-template-columns:1fr}
   .pbar nav a:not(.gh){display:none}
-  .l-platter svg{width:520px;height:520px;right:-220px;top:-120px}
-  .l-drive svg{display:none}
+  .hero{min-height:0;padding:56px 0 72px}
+  .hero .px-veil{background:linear-gradient(0deg,rgba(16,27,45,.97) 0%,rgba(16,27,45,.88) 55%,rgba(16,27,45,.55) 100%)}
+  .band{height:auto;display:flex;flex-direction:column}
+  .band .px-stage{position:relative;aspect-ratio:16/9;overflow:clip}
+  .band .px-plate{inset:-6% -3%}
+  .band-copy,.band-mem .band-copy,.band-safe .band-copy{position:relative;inset:auto;transform:none;max-width:none;border-radius:0;box-shadow:none;padding:28px 18px 36px}
+  .band-mem .band-copy{background:var(--card)}
+  .band-safe::after,.band-mem::after{display:none}
+  .band-safe .px-plate{inset:-6% -3%}
 }
 @media (max-width:600px){
   body{font-size:16px}
   .wrap{padding:0 18px}
   .moments,.coming{grid-template-columns:1fr}
   section{padding:68px 0}
+  section.band{padding:0}
   .hero{padding:48px 0 80px}
-  .chip.hide-sm{display:none}
   .logo small{display:none}
 }
-@media (prefers-reduced-motion:reduce){.layer,.drift{transform:none!important}}
+@media (prefers-reduced-motion:reduce){.px-plate,.motes,.hero-copy,.drift{transform:none!important}.motes{display:none}}
 </style>
 </head>
 <body>
@@ -251,7 +282,7 @@ details p{color:var(--ink-2);margin:10px 0 0}
 <header class="pbar">
   <div class="wrap">
     <a class="logo" href="#top" aria-label="ntfs-ai home">
-      <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="4" width="24" height="18" rx="4" fill="none" stroke="#eef1f4" stroke-width="2"/><circle cx="19.5" cy="13" r="2.2" fill="#ffb020"/><path d="M6 13h7" stroke="#eef1f4" stroke-width="2" stroke-linecap="round"/></svg>
+      <span class="tile"><img src="assets/img/logo-64.png" width="26" height="26" alt=""></span>
       ntfs-ai <small>Windows drives, agent-ready</small>
     </a>
     <nav aria-label="ntfs-ai">
@@ -266,27 +297,18 @@ details p{color:var(--ink-2);margin:10px 0 0}
 </header>
 
 <main id="top">
-<div class="hero">
-  <div class="layer l-grid" data-depth="0.05" aria-hidden="true"></div>
-  <div class="layer l-platter" data-depth="0.12" data-spin="1" aria-hidden="true">
-    <svg viewBox="0 0 720 720"><g fill="none" stroke="#2a3038"><circle cx="360" cy="360" r="350" stroke-width="2"/><circle cx="360" cy="360" r="300"/><circle cx="360" cy="360" r="252"/><circle cx="360" cy="360" r="206"/><circle cx="360" cy="360" r="162"/><circle cx="360" cy="360" r="120"/><circle cx="360" cy="360" r="60" stroke-width="2"/></g><path d="M360 10 A350 350 0 0 1 690 250" fill="none" stroke="#ffb020" stroke-opacity=".35" stroke-width="3"/><circle cx="360" cy="360" r="16" fill="#1b2026"/></svg>
-  </div>
-  <div class="layer l-drive" data-depth="0.22" aria-hidden="true">
-    <svg viewBox="0 0 300 220"><path d="M40 200 C 20 150, 70 120, 30 70" fill="none" stroke="#2f3640" stroke-width="5" stroke-linecap="round"/><rect x="70" y="40" width="210" height="150" rx="18" fill="#171b20" stroke="#2f3640" stroke-width="2"/><rect x="86" y="56" width="178" height="118" rx="10" fill="none" stroke="#232930"/><circle cx="250" cy="170" r="5" fill="#ffb020"/><circle cx="250" cy="170" r="12" fill="#ffb020" fill-opacity=".15"/></svg>
-  </div>
-  <div class="layer l-chips" data-depth="0.42" aria-hidden="true">
-    <span class="chip hide-sm" style="right:8%;top:16%"><i></i>/Photos/2009</span>
-    <span class="chip ok hide-sm" style="right:30%;top:8%"><i></i>verified</span>
-    <span class="chip hide-sm" style="right:3%;top:44%"><i></i>trip.mov</span>
-    <span class="chip hide-sm" style="right:26%;bottom:16%"><i></i>replay.undo</span>
+<div class="hero px">
+  <div class="px-stage" aria-hidden="true">
+    <div class="px-plate" data-speed="0.14" data-px="10"><img src="assets/img/hero-2400.webp" srcset="assets/img/hero-1200.webp 1200w, assets/img/hero-2400.webp 2400w" sizes="112vw" width="2400" height="1350" alt="" fetchpriority="high"></div>
+    <div class="px-veil"></div>
+    <div class="motes" data-speed="0.45" data-px="-26"></div>
   </div>
 
   <div class="wrap">
-    <div class="hero-grid">
-      <div>
+      <div class="hero-copy" data-speed="0.06">
         <p class="kicker">Windows NTFS drives · Mac and Linux · free and open source</p>
         <h1>Let AI help you manage your old <em>Windows (NTFS)</em> hard drives.</h1>
-        <p class="lede">Your old drives hold decades of photos and videos you've forgotten. Give your AI agent the right skills and it can search every one of them, bring those memories back, and organize them, <b>without putting a single file at risk</b>.</p>
+        <p class="lede">Your old drives hold decades of photos and videos you've forgotten. Give your AI agent the right skills and it can search every one of them, bring those memories back, and organize them, <b>without risking a single file being corrupted</b>. And the .mp3s you regret ever having? Gone, without reformatting the whole drive or finding an old Windows PC to boot it.</p>
         <div class="install" id="get">
           <div class="tabs" role="tablist" aria-label="Install method">
             <button role="tab" aria-selected="true" aria-controls="p-src" id="t-src">from source</button>
@@ -303,6 +325,9 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
           <a class="btn line" href="#agents">See what agents can do</a>
         </div>
       </div>
+  </div>
+</div>
+<div class="hero-demo"><div class="wrap">
       <div class="term" aria-label="Example terminal session">
         <div class="bar"><i></i><i></i><i></i></div>
 <pre><span class="p">$</span> diskutil unmount /dev/disk4s1
@@ -316,9 +341,7 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
 <span class="p">$</span> sudo ntfs-ai --dry-run rm /dev/disk4s1 /Downloads/old.exe
 <span class="c">would remove /Downloads/old.exe (file of 9132020 bytes)</span></pre>
       </div>
-    </div>
-  </div>
-</div>
+</div></div>
 
 <div class="stats">
   <div class="wrap">
@@ -345,6 +368,11 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
 
 
 
+
+<section class="band band-mem px" aria-label="Decades of memories, still on the drive.">
+  <div class="px-stage" aria-hidden="true"><div class="px-plate" data-speed="0.16"><img src="assets/img/memories-2400.webp" srcset="assets/img/memories-1200.webp 1200w, assets/img/memories-2400.webp 2400w" sizes="108vw" width="2400" height="1350" alt="" loading="lazy"></div></div>
+  <div class="band-copy" data-speed="-0.05"><h2>Decades of memories, still on the drive.</h2><p>The birthday videos, the road-trip photos, the recipe your mom typed up in 2004. Your agent can find them for you.</p></div>
+</section>
 
 <section id="agents" class="agents">
   <div class="wrap drift">
@@ -375,9 +403,15 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
       <button class="ask" role="tab" data-ask="2">Sort twenty years of photos into folders by year.</button>
       <button class="ask" role="tab" data-ask="3">Tell me what&#39;s on more than one of my old backup drives.</button>
       <button class="ask" role="tab" data-ask="4">Rename the camera files in /DCIM to names I can read.</button>
+      <button class="ask" role="tab" data-ask="6">Delete the .mp3s I regret ever downloading. Keep everything else.</button>
       <button class="ask" role="tab" data-ask="5">Clear out my private folders before I give this drive away.</button>
     </div>
   </div>
+</section>
+
+<section class="band band-safe px" aria-label="Not a single file corrupted.">
+  <div class="px-stage" aria-hidden="true"><div class="px-plate" data-speed="0.16"><img src="assets/img/safe-2400.webp" srcset="assets/img/safe-1200.webp 1200w, assets/img/safe-2400.webp 2400w" sizes="108vw" width="2400" height="1350" alt="" loading="lazy"></div></div>
+  <div class="band-copy" data-speed="-0.05"><h2>Not a single file corrupted.</h2><p>Your agent works inside guardrails: the right drive only, a preview before every change, and every file it writes read back and checked.</p></div>
 </section>
 
 <section id="safety">
@@ -489,8 +523,8 @@ sudo ntfs-ai info /dev/disk4s1       # label, serial, free space</pre></div></di
 </main>
 
 <div class="legal"><div class="wrap">
-  <p>&copy; 2026 the ntfs-ai contributors. Free and open source under your choice of the <a href="https://github.com/abe238/ntfs-ai/blob/main/LICENSE-MIT">MIT</a> or <a href="https://github.com/abe238/ntfs-ai/blob/main/LICENSE-APACHE">Apache 2.0</a> license, provided as is, without warranty.</p>
-  <p>NTFS, Windows, BitLocker and Microsoft are trademarks of Microsoft Corporation. Apple, Mac, macOS and Finder are trademarks of Apple Inc., registered in the U.S. and other countries. Linux is the registered trademark of Linus Torvalds in the U.S. and other countries. Claude Code, Codex, OpenCode, pi, Kiro, Antigravity, Paragon, Tuxera, iBoysoft, GitHub, Hugging Face and other names are trademarks of their respective owners. ntfs-ai is an independent project that works with NTFS drives. It is not made, sponsored or endorsed by Microsoft, Apple or any company named here.</p>
+  <p>&copy; 2026 the ntfs-ai contributors. Free and open source under your choice of the <a href="https://github.com/abe238/ntfs-ai/blob/main/LICENSE-MIT">MIT</a> or <a href="https://github.com/abe238/ntfs-ai/blob/main/LICENSE-APACHE">Apache 2.0</a> license, provided as is, without warranty. Illustrations made with Google Gemini. Fonts: Fraunces, Inter and JetBrains Mono, under the SIL Open Font License.</p>
+  <p>NTFS, Windows, BitLocker and Microsoft are trademarks of Microsoft Corporation. Apple, Mac, macOS and Finder are trademarks of Apple Inc., registered in the U.S. and other countries. Linux is the registered trademark of Linus Torvalds in the U.S. and other countries. Claude Code, Codex, OpenCode, pi, Kiro, Antigravity, Paragon, Tuxera, iBoysoft, GitHub, Hugging Face, Google, Gemini and other names are trademarks of their respective owners. ntfs-ai is an independent project that works with NTFS drives. It is not made, sponsored or endorsed by Microsoft, Apple or any company named here.</p>
 </div></div>
 <!-- abe-net:foot:start --><abe-net-foot><template shadowrootmode="open"><style>:host{all:initial;display:block}
 .abe-net{--an-dim:color-mix(in srgb,var(--an-ink) 66%,transparent);--an-line:var(--an-line-c,color-mix(in srgb,var(--an-ink) 16%,transparent));position:relative;z-index:60;background:var(--an-bg);color:var(--an-ink);font:500 13.5px/1.2 var(--an-font);-webkit-font-smoothing:antialiased;border-bottom:1px solid var(--an-line)}
@@ -543,24 +577,31 @@ const tabs=[...document.querySelectorAll('.tabs [role=tab]')];
 tabs.forEach(t=>t.addEventListener('click',()=>{tabs.forEach(o=>{const on=o===t;o.setAttribute('aria-selected',on);document.getElementById(o.getAttribute('aria-controls')).hidden=!on})}));
 document.querySelectorAll('.copy').forEach(b=>b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(b.dataset.copy);b.textContent='Copied'}catch{b.textContent='Select and copy'}setTimeout(()=>b.textContent='Copy',1600)}));
 
-/* Parallax. Every position is a pure function of scrollY and the pointer, so any
-   scroll position renders the same frame. Transforms only, one rAF per frame. */
+/* Parallax. Each [data-speed] element's offset is a pure function of where its
+   .px block sits in the viewport plus the pointer, so any scroll position renders
+   the same frame. Transforms only, one rAF per frame; static under reduced motion. */
+const motes=document.querySelector('.motes');
+if(motes&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+  for(let i=0;i<34;i++){const m=document.createElement('i');const r=(k)=>Math.random()*k;
+    m.style.cssText=`left:${38+r(60)}%;top:${30+r(70)}%;--s:${2+r(3.5)}px;--c:${i%5?'#F2A541':'#2BA39A'};--d:${7+r(9)}s;--w:-${r(14)}s`;motes.append(m)}
+}
 if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
-  const layers=[...document.querySelectorAll('.hero .layer')], hero=document.querySelector('.hero');
+  const items=[...document.querySelectorAll('.px [data-speed]')].map(el=>({el,blk:el.closest('.px'),sp:+el.dataset.speed,pp:+(el.dataset.px||0)}));
   const drifts=[...document.querySelectorAll('.drift')];
   const fine=matchMedia('(pointer: fine)').matches;
+  const narrow=matchMedia('(max-width: 860px)');
   let px=0,py=0,tx=0,ty=0,raf=0;
   const frame=()=>{
     raf=0;
-    const y=scrollY, vh=innerHeight;
+    const vh=innerHeight;
     tx+=(px-tx)*.08; ty+=(py-ty)*.08;
-    if(y<hero.offsetHeight+vh){
-      for(const l of layers){
-        const d=+l.dataset.depth;
-        const spin=l.dataset.spin?` rotate(${y*.04}deg)`:'';
-        const t=`translate3d(${tx*-80*d}px,${y*d*-1+ty*-60*d}px,0)`;
-        if(spin){l.style.transform=t;l.firstElementChild.style.transform=spin.trim()}else l.style.transform=t;
-      }
+    for(const it of items){
+      const r=it.blk.getBoundingClientRect();
+      if(r.bottom<-100||r.top>vh+100)continue;
+      if(narrow.matches&&it.el.classList.contains('band-copy')){it.el.style.transform='';continue}
+      const off=it.blk.classList.contains('hero')?-r.top:(vh/2-(r.top+r.height/2));
+      const base=it.el.classList.contains('band-copy')&&!narrow.matches&&it.blk.classList.contains('band-mem')?' translateY(-50%)':'';
+      it.el.style.transform=`translate3d(${tx*it.pp}px,${off*it.sp+ty*it.pp*.6}px,0)${base}`;
     }
     for(const w of drifts){
       const r=w.parentElement.getBoundingClientRect();
@@ -592,7 +633,9 @@ if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
    ['Rename the camera files in /DCIM to names I can read.',
     ['$ ntfs-ai --json find '+V+' /DCIM --ext jpg --type f','# 812 photos, named from their file dates','# writes plan.txt: one mv per photo','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would move /DCIM/IMG_0412.JPG to /DCIM/2009-07-04 0412.jpg','...','812 lines checked; nothing written','you > Do it.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 812 lines; to reverse it: ntfs-ai undo '+V]],
    ['Clear out my private folders before I give this drive away.',
-    ['$ ntfs-ai --json find '+V+' /Private','# 1,208 files in 37 folders','# writes plan.txt: rm each file, then each empty folder','$ ntfs-ai --dry-run batch '+V+' plan.txt',"line 1 can't be undone (rm)",'...','line 1: would remove /Private/taxes-2019.pdf','...','1,245 lines checked; nothing written','> This is permanent and undo cannot bring it back. Delete all of it?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 1,245 lines']]
+    ['$ ntfs-ai --json find '+V+' /Private','# 1,208 files in 37 folders','# writes plan.txt: rm each file, then each empty folder','$ ntfs-ai --dry-run batch '+V+' plan.txt',"line 1 can't be undone (rm)",'...','line 1: would remove /Private/taxes-2019.pdf','...','1,245 lines checked; nothing written','> This is permanent and undo cannot bring it back. Delete all of it?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 1,245 lines']],
+   ['Delete the .mp3s I regret ever downloading. Keep everything else.',
+    ['$ ntfs-ai --json find '+V+' / --ext mp3 --type f','# 4,118 songs, 19 GB, mostly from 2003 to 2008','# writes plan.txt: one rm per song','$ ntfs-ai --dry-run batch '+V+' plan.txt',"line 1 can't be undone (rm)",'...','line 1: would remove /My Music/Downloads/track01.mp3','...','4,118 lines checked; nothing written','> 19 GB back, and every photo and video stays. Delete them?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 4,118 lines','> No reformat, no Windows PC needed.']]
   ];
   var out=document.getElementById('ask-out'), btns=[].slice.call(document.querySelectorAll('.ask'));
   if(!out) return;
