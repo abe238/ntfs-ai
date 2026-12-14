@@ -285,3 +285,8 @@ The Finder mount is served by [nfsserve](https://github.com/huggingface/nfsserve
 Thanks also to the [ntfs-3g](https://github.com/tuxera/ntfs-3g) project, whose tools check our work in
 the test suite, and to the [`ntfs`](https://crates.io/crates/ntfs) crate by Colin Finck, which reads
 every test volume back independently.
+
+## Trademarks
+
+NTFS, Windows and Microsoft are trademarks of Microsoft Corporation. `ntfs-ai` is an independent project that
+works with NTFS volumes; it is not made, sponsored or endorsed by Microsoft.
