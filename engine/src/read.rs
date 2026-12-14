@@ -1295,25 +1295,38 @@ fn read_nonresident_range<T: BlockIo + ?Sized>(
     let readable = data_size.min(init_size); // bytes past this read as zero
     let mut out = vec![0u8; (end - offset) as usize];
 
-    for vcn in (offset / cs)..=((end - 1) / cs) {
+    // Clusters that sit next to each other on the disk are read in one
+    // request: one 4 KB read per cluster held a USB stick to about half
+    // its read speed. [MacOS-NTFS-Writer patch 15]
+    let last_vcn = (end - 1) / cs;
+    let mut vcn = offset / cs;
+    while vcn <= last_vcn {
         let cluster_byte = vcn * cs;
         let win_start = offset.max(cluster_byte);
-        let win_end = end.min(cluster_byte + cs).min(readable);
-        if win_end <= win_start {
-            continue; // beyond initialized_size or empty → stays zero
+        if win_start >= readable {
+            break; // beyond initialized_size: the rest stays zero
         }
-        if let Some(lcn) = data_runs::vcn_to_lcn(&runs, vcn) {
-            // Checked and bounded by the volume; see
-            // `mft_io::cluster_span`.
-            let at = crate::mft_io::cluster_span(params, lcn, 0, 0, cs, io.size())?;
-            let mut cluster = vec![0u8; cs as usize];
-            io.read_exact_at(at, &mut cluster)?;
-            let in_cluster = (win_start - cluster_byte) as usize;
-            let n = (win_end - win_start) as usize;
-            let out_off = (win_start - offset) as usize;
-            out[out_off..out_off + n].copy_from_slice(&cluster[in_cluster..in_cluster + n]);
+        let Some(lcn) = data_runs::vcn_to_lcn(&runs, vcn) else {
+            vcn += 1; // sparse hole: leave zeros
+            continue;
+        };
+        let mut k = 1u64;
+        while vcn + k <= last_vcn
+            && (vcn + k) * cs < readable
+            && data_runs::vcn_to_lcn(&runs, vcn + k) == Some(lcn + k)
+        {
+            k += 1;
         }
-        // else: sparse hole → leave zeros.
+        // Checked and bounded by the volume; see `mft_io::cluster_span`.
+        let at = crate::mft_io::cluster_span(params, lcn, 0, 0, k * cs, io.size())?;
+        let mut span = vec![0u8; (k * cs) as usize];
+        io.read_exact_at(at, &mut span)?;
+        let span_end = end.min((vcn + k) * cs).min(readable);
+        let n = (span_end - win_start) as usize;
+        let in_span = (win_start - cluster_byte) as usize;
+        let out_off = (win_start - offset) as usize;
+        out[out_off..out_off + n].copy_from_slice(&span[in_span..in_span + n]);
+        vcn += k;
     }
 
     Ok(out)

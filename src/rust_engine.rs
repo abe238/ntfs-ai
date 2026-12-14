@@ -399,7 +399,8 @@ pub(crate) fn exec(fs: &Filesystem, cmd: &str, dev: &str, rest: &[String], long:
             let mut out = File::options().write(true).create_new(true).open(&rest[1])
                 .map_err(|e| format!("{}: {e}", rest[1]))?;
             let copied = (|| -> BoxResult<()> {
-                let mut buf = vec![0u8; 1 << 20];
+                // 8 MB a read: each read looks the path up again.
+                let mut buf = vec![0u8; 8 << 20];
                 let mut off = 0u64;
                 while off < size {
                     let n = fs.read_file(&rest[0], off, &mut buf)?;

@@ -83,3 +83,6 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    multiple of 8 bytes, as Windows keeps it. Windows chkdsk reported "the master file table's
    (MFT) BITMAP attribute is incorrect" on Windows-formatted volumes after ntfs-ai added enough
    files to grow the MFT. Found by chkdsk on a power-cut test image; ntfsfix doesn't check it.
+15. `read_nonresident_range` (src/read.rs): clusters next to each other on the disk are read in one
+   request instead of one 4 KB read per cluster. Copying a file off a USB stick ran at about half
+   the stick's read speed.
