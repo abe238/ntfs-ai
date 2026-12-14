@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NTFS-AI: let AI help you manage your old Windows (NTFS) hard drives</title>
+<meta name="description" content="NTFS drives on your Mac, safe for your AI agent: ntfs-ai lets Claude Code, Codex and other agents read and write Windows NTFS drives full of your photos and memories, with previews, undo and every byte checked. Free, open source, no telemetry.">
+<meta name="theme-color" content="#0f1215">
+<!-- abe-net:css:start --><style id="abe-net-css">
+abe-net,abe-net-foot{display:block;position:relative;z-index:60}
+abe-net,abe-net-foot{--an-bg:#0f1215;--an-ink:#e9edf6;--an-acc:#ffb020;--an-mark:linear-gradient(90deg,#ffb020,#ff7a1a);--an-font:"Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;--an-max:1080px}
+@media (prefers-color-scheme:dark){abe-net,abe-net-foot{--an-bg:#0f1215;--an-ink:#e9edf6;--an-acc:#ffb020;--an-mark:linear-gradient(90deg,#ffb020,#ff7a1a);--an-font:"Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;--an-line-c:#262c33;--an-max:1080px}}
+</style><!-- abe-net:css:end -->
+<style>
+@font-face{font-family:"Geist";src:url("assets/fonts/Geist.woff2") format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"JetBrains Mono";src:url("assets/fonts/JetBrainsMono.woff2") format("woff2");font-weight:400 800;font-display:swap}
+:root{
+  --night:#0f1215;--night-2:#161a1f;--night-line:#262c33;
+  --paper:#f7f5f0;--panel:#efece4;--line:#dcd8cd;
+  --ink:#15181c;--ink-2:#4a505a;--ink-3:#757c87;
+  --on-night:#eef1f4;--on-night-2:#a9b1bb;--on-night-3:#6f7883;
+  --amber:#ffb020;--amber-ink:#a86400;--ok:#3ccf8e;
+  --sans:"Geist",-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,monospace;
+  --max:1120px;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;scroll-padding-top:64px}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:var(--amber-ink)}
+code,pre{font-family:var(--mono)}
+code{font-size:.88em;background:var(--panel);padding:.12em .38em;border-radius:5px}
+.wrap{max-width:var(--max);margin:0 auto;padding:0 24px}
+
+.draft{background:#3a2a05;color:#ffd98a;font-size:13.5px;padding:7px 0;position:relative;z-index:5}
+.draft strong{color:#fff}
+
+/* product bar */
+.pbar{position:sticky;top:0;z-index:50;background:rgba(15,18,21,.82);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-bottom:1px solid var(--night-line)}
+.pbar .wrap{display:flex;align-items:center;gap:20px;min-height:58px}
+.logo{display:flex;align-items:center;gap:10px;color:var(--on-night);text-decoration:none;font:700 18px/1 var(--mono);letter-spacing:-.02em}
+.logo svg{flex:none}
+.logo small{font:500 13px/1 var(--sans);color:var(--on-night-3);letter-spacing:0}
+.pbar nav{margin-left:auto;display:flex;gap:22px;align-items:center}
+.pbar nav a{color:var(--on-night-2);text-decoration:none;font-size:14.5px;font-weight:500}
+.pbar nav a:hover{color:var(--on-night)}
+.pbar nav a.gh{color:var(--night);background:var(--amber);padding:7px 14px;border-radius:999px;font-weight:600}
+
+/* hero + parallax */
+.hero{position:relative;background:var(--night);color:var(--on-night);overflow:clip;padding:72px 0 110px;isolation:isolate}
+.hero::after{content:"";position:absolute;left:0;right:0;bottom:0;height:120px;background:linear-gradient(to bottom,transparent,var(--night));z-index:1;pointer-events:none}
+.layer{position:absolute;inset:0;pointer-events:none;will-change:transform}
+.layer svg{position:absolute;display:block}
+.l-grid{background-image:linear-gradient(var(--night-line) 1px,transparent 1px),linear-gradient(90deg,var(--night-line) 1px,transparent 1px);background-size:56px 56px;opacity:.35;mask-image:radial-gradient(ellipse 80% 70% at 60% 40%,#000 30%,transparent 80%);-webkit-mask-image:radial-gradient(ellipse 80% 70% at 60% 40%,#000 30%,transparent 80%)}
+.l-platter svg{right:-180px;top:-140px;width:720px;height:720px;opacity:.5}
+.l-drive svg{right:4%;bottom:40px;width:300px;height:220px;opacity:.75}
+.chip{position:absolute;display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:10px;background:rgba(22,26,31,.9);border:1px solid var(--night-line);font:500 12.5px/1 var(--mono);color:var(--on-night-2);box-shadow:0 10px 30px -12px rgba(0,0,0,.6);white-space:nowrap}
+.chip i{width:8px;height:8px;border-radius:2px;background:var(--amber);flex:none}
+.chip.ok i{background:var(--ok);border-radius:50%}
+.hero .wrap{position:relative;z-index:2}
+.hero-grid{display:grid;grid-template-columns:1.1fr .9fr;gap:56px;align-items:center}
+.hero-grid>div{min-width:0}
+.kicker{display:inline-flex;align-items:center;gap:8px;font:600 13px/1 var(--mono);color:var(--amber);letter-spacing:.02em;margin:0 0 22px}
+.kicker::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--amber);box-shadow:0 0 12px var(--amber)}
+h1{font-size:clamp(40px,6.2vw,74px);line-height:1;letter-spacing:-.04em;font-weight:800;margin:0 0 24px}
+h1 em{font-style:normal;color:var(--amber)}
+.lede{font-size:19px;line-height:1.55;color:var(--on-night-2);max-width:33em;margin:0 0 30px}
+.lede b{color:var(--on-night);font-weight:600}
+
+.install{background:var(--night-2);border:1px solid var(--night-line);border-radius:14px;overflow:hidden;max-width:560px}
+.tabs{display:flex;gap:4px;padding:8px 8px 0}
+.tabs button{all:unset;cursor:pointer;font:600 13px/1 var(--mono);color:var(--on-night-3);padding:9px 12px;border-radius:8px 8px 0 0}
+.tabs button[aria-selected=true]{color:var(--on-night);background:#1d2228}
+.tabs button:focus-visible{outline:2px solid var(--amber)}
+.panel{background:#1d2228;padding:14px 16px;display:flex;gap:12px;align-items:flex-start}
+.panel[hidden]{display:none}
+.panel pre{margin:0;flex:1;min-width:0;color:var(--on-night);font-size:13.5px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
+.panel pre .c{color:var(--on-night-3)}
+.copy{all:unset;cursor:pointer;flex:none;font:600 12px/1 var(--sans);color:var(--on-night-2);border:1px solid var(--night-line);padding:7px 10px;border-radius:7px}
+.copy:hover{color:var(--on-night);border-color:var(--on-night-3)}
+.copy:focus-visible{outline:2px solid var(--amber)}
+.install small{display:block;padding:10px 16px 12px;color:var(--on-night-3);font-size:13px}
+.ctas{display:flex;flex-wrap:wrap;gap:12px;margin-top:22px}
+.btn{display:inline-block;padding:12px 20px;border-radius:10px;font-weight:600;font-size:15.5px;text-decoration:none}
+.btn.amber{background:var(--amber);color:var(--night)}
+.btn.line{color:var(--on-night);border:1px solid var(--night-line)}
+.btn.line:hover{border-color:var(--on-night-3)}
+
+.term{background:#0b0d10;color:#d9dde3;border:1px solid var(--night-line);border-radius:14px;box-shadow:0 30px 80px -30px rgba(0,0,0,.8);overflow:hidden}
+.term .bar{display:flex;gap:7px;padding:12px 14px;background:#14181d;border-bottom:1px solid var(--night-line)}
+.term .bar i{width:11px;height:11px;border-radius:50%;background:#2d333b;display:block}
+.term pre{margin:0;padding:18px 20px 22px;font-size:13px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere}
+.term .p{color:#6f7883}.term .ok{color:var(--ok)}.term .c{color:#8a929c}.term .you{color:var(--amber)}
+
+/* stats strip */
+.stats{background:var(--night);color:var(--on-night);border-top:1px solid var(--night-line);padding:34px 0 40px}
+.stats .row{display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
+.stats b{display:block;font:800 clamp(30px,3.6vw,44px)/1 var(--sans);letter-spacing:-.03em;color:var(--on-night)}
+.stats span{display:block;margin-top:8px;color:var(--on-night-2);font-size:14.5px;line-height:1.4}
+.stats p{margin:22px 0 0;color:var(--on-night-3);font-size:13px}
+
+section{padding:96px 0;position:relative}
+section+section{border-top:1px solid var(--line)}
+.eyebrow{font:600 12.5px/1 var(--mono);text-transform:uppercase;letter-spacing:.1em;color:var(--amber-ink);margin:0 0 14px}
+h2{font-size:clamp(30px,4vw,46px);letter-spacing:-.035em;line-height:1.05;margin:0 0 16px;font-weight:800}
+.sub{color:var(--ink-2);max-width:40em;margin:0 0 44px;font-size:18.5px}
+.drift{will-change:transform}
+
+.moments{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.moment{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px;min-width:0}
+.moment .who{display:block;font:600 11.5px/1 var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--ink-3);margin-bottom:14px}
+.moment q{display:block;font-weight:700;font-size:18px;line-height:1.35;letter-spacing:-.01em;margin-bottom:12px}
+.moment p{margin:0;color:var(--ink-2);font-size:15.5px}
+
+.agents{background:var(--night);color:var(--on-night);border-top:0}
+.agents .sub{color:var(--on-night-2)}
+.agents .eyebrow{color:var(--amber)}
+.asks-h{margin:56px 0 18px;font-size:20px;color:var(--on-night)}
+.asks{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.asks-h small{font-weight:400;font-size:14px;color:var(--on-night-3);margin-left:10px}
+.agents code{background:rgba(255,255,255,.08);color:var(--on-night);border-color:var(--night-line)}
+#ask-out{min-height:380px}
+.ask{all:unset;box-sizing:border-box;cursor:pointer;display:block;border:1px solid var(--night-line);border-radius:14px;padding:18px 20px;color:var(--on-night-2);font:16px/1.45 var(--sans);transition:border-color .15s,color .15s,background .15s}
+.ask:hover,.ask:focus-visible{border-color:var(--amber);color:var(--on-night)}
+.ask[aria-selected="true"]{border-color:var(--amber);color:var(--on-night);background:rgba(255,176,32,.08)}
+.asks q{display:block;quotes:none;border:1px solid var(--night-line);border-radius:14px;padding:18px 20px;color:var(--on-night);font-size:16px;line-height:1.45}
+.asks q::before{content:"\201C";color:var(--amber);font-weight:800;margin-right:2px}
+.asks q::after{content:"\201D";color:var(--amber);font-weight:800}
+@media (max-width:980px){.asks{grid-template-columns:1fr}}
+.tools .soon{border-style:solid;background:#fff}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:48px;align-items:center}
+.split>div{min-width:0}
+.ticks{list-style:none;padding:0;margin:0}
+.ticks li{position:relative;padding-left:28px;margin:12px 0;color:var(--on-night-2)}
+.ticks.light li{color:var(--ink-2)}
+.ticks li::before{content:"";position:absolute;left:0;top:.55em;width:14px;height:8px;border-left:2px solid var(--ok);border-bottom:2px solid var(--ok);transform:rotate(-45deg)}
+
+.reasons{display:grid;grid-template-columns:repeat(2,1fr);gap:20px}
+.reason{background:#fff;border:1px solid var(--line);border-radius:16px;padding:28px;min-width:0}
+.reason .n{font:800 40px/1 var(--sans);color:var(--amber-ink);letter-spacing:-.04em;margin-bottom:14px}
+.reason h3{margin:0 0 8px;font-size:20px;letter-spacing:-.015em}
+.reason p{margin:0 0 10px;color:var(--ink-2)}
+.reason pre{margin:12px 0 2px;background:var(--night);color:#d9dde3;padding:12px 14px;border-radius:9px;font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere}
+.reason ul{margin:4px 0 0;padding-left:1.1em;color:var(--ink-2)}.reason li{margin:4px 0}
+.proof{margin-top:24px;padding:22px 24px;border-left:3px solid var(--ok);background:#fff;border-radius:0 14px 14px 0;color:var(--ink-2)}
+.proof b{color:var(--ink)}
+
+.coming{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.soon{border:1px dashed #c9c3b3;border-radius:16px;padding:26px;background:rgba(255,255,255,.5);min-width:0}
+.soon .tag{display:inline-block;font:600 11.5px/1 var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--amber-ink);background:#fff2d6;padding:6px 9px;border-radius:6px;margin-bottom:14px}
+.soon h3{margin:0 0 8px;font-size:19px;letter-spacing:-.01em}
+.soon p{margin:0;color:var(--ink-2);font-size:15.5px}
+
+.limits{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.limit{background:#fff;border:1px solid var(--line);border-radius:14px;padding:22px 24px;min-width:0}
+.limit h3{margin:0 0 6px;font-size:17px;display:flex;gap:9px;align-items:center}
+.limit h3::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--amber);flex:none}
+.limit p{margin:0;color:var(--ink-2);font-size:15.5px}
+
+.steps{display:grid;gap:16px;counter-reset:s;max-width:820px}
+.step{display:grid;grid-template-columns:36px 1fr;gap:16px;align-items:start}
+.step>div{min-width:0}
+.step::before{counter-increment:s;content:counter(s);width:32px;height:32px;border-radius:50%;background:var(--ink);color:#fff;font:700 14px/32px var(--mono);text-align:center}
+.step p{margin:4px 0 8px}
+.step pre{margin:0 0 8px;background:var(--night);color:#d9dde3;padding:12px 16px;border-radius:10px;font-size:13px;overflow-x:auto}
+
+details{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin-bottom:10px;max-width:820px}
+summary{cursor:pointer;font-weight:600}
+details p{color:var(--ink-2);margin:10px 0 0}
+
+.credits p{color:var(--ink-2);max-width:46em}
+.legal{padding:28px 0 36px;color:var(--ink-3);font-size:13.5px;border-top:1px solid var(--line)}
+.legal p{margin:4px 0}
+
+@media (max-width:980px){.moments,.coming{grid-template-columns:1fr 1fr}.stats .row{grid-template-columns:1fr 1fr}}
+@media (max-width:860px){
+  .hero-grid,.split{grid-template-columns:1fr;gap:36px}
+  .reasons,.limits{grid-template-columns:1fr}
+  .pbar nav a:not(.gh){display:none}
+  .l-platter svg{width:520px;height:520px;right:-220px;top:-120px}
+  .l-drive svg{display:none}
+}
+@media (max-width:600px){
+  body{font-size:16px}
+  .wrap{padding:0 18px}
+  .moments,.coming{grid-template-columns:1fr}
+  section{padding:68px 0}
+  .hero{padding:48px 0 80px}
+  .chip.hide-sm{display:none}
+  .logo small{display:none}
+}
+@media (prefers-reduced-motion:reduce){.layer,.drift{transform:none!important}}
+</style>
+</head>
+<body>
+<!-- abe-net:top:start --><abe-net><template shadowrootmode="open"><style>:host{all:initial;display:block}
+.abe-net{--an-dim:color-mix(in srgb,var(--an-ink) 66%,transparent);--an-line:var(--an-line-c,color-mix(in srgb,var(--an-ink) 16%,transparent));position:relative;z-index:60;background:var(--an-bg);color:var(--an-ink);font:500 13.5px/1.2 var(--an-font);-webkit-font-smoothing:antialiased;border-bottom:1px solid var(--an-line)}
+.abe-net *{box-sizing:border-box}
+.abe-net a{color:inherit;text-decoration:none}
+.abe-net a:focus-visible,.abe-net summary:focus-visible{outline:2px solid var(--an-acc);outline-offset:2px;border-radius:4px}
+.abe-net__in{display:flex;align-items:center;gap:14px;min-height:36px;margin:0 auto;padding:0 16px;max-width:calc(var(--an-max,100%) + 32px)}
+.abe-net--full .abe-net__in{max-width:none;padding:0 28px}
+.abe-net__home{display:flex;align-items:center;gap:9px;font-weight:650;white-space:nowrap}
+.abe-net__home b{font-weight:650;font-family:var(--an-name-font,inherit)}
+.abe-net__mark{flex:none;width:10px;height:10px;background:var(--an-mark)}
+.abe-net__mark--sq{border-radius:3px}
+.abe-net__mark--dot{border-radius:50%}
+.abe-net__mark--hl{border-radius:1px;width:11px;height:11px}
+.abe-net__mark--bar{width:18px;height:3px;border-radius:2px}
+.abe-net__mark--tape{width:13px;height:7px;transform:rotate(-8deg);border-radius:1px}
+.abe-net__mark--hex{width:11px;height:12px;clip-path:polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%)}
+.abe-net__tag{color:var(--an-dim);font-weight:450;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.abe-net__sp{flex:1}
+.abe-net details{position:static}
+.abe-net summary{list-style:none;cursor:pointer;padding:6px 10px;margin-right:-10px;border-radius:6px;white-space:nowrap;display:flex;gap:6px;align-items:center}
+.abe-net--mono summary{font:600 11.5px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em;text-transform:uppercase}
+.abe-net summary::-webkit-details-marker{display:none}
+.abe-net summary:hover{background:var(--an-line)}
+.abe-net__chev{display:inline-block;transition:transform .15s}
+.abe-net details[open] .abe-net__chev{transform:rotate(180deg)}
+.abe-net__menu{position:absolute;right:max(16px,calc((100% - var(--an-max,100%)) / 2));top:calc(100% + 6px);width:min(360px,calc(100% - 32px));background:var(--an-bg);border:1px solid var(--an-line);border-radius:12px;box-shadow:0 14px 36px rgba(0,0,0,.28);padding:6px;max-height:min(calc(100vh - 60px),640px);overflow:auto}
+.abe-net--full .abe-net__menu{right:28px}
+.abe-net__menu a{display:grid;grid-template-columns:1fr auto;gap:3px 10px;padding:9px 10px;border-radius:8px}
+.abe-net__menu a:hover{background:var(--an-line)}
+.abe-net__menu b{font-weight:650}
+.abe-net__menu small{grid-column:1/-1;color:var(--an-dim);font-size:12.5px;font-weight:450;line-height:1.35}
+.abe-net__here{color:var(--an-acc);font-size:12px;font-weight:600}
+.abe-net__menu .abe-net__all{display:block;text-align:center;color:var(--an-acc);font-weight:600;border-top:1px solid var(--an-line);border-radius:0 0 8px 8px;margin-top:4px;padding:11px 10px}
+.abe-foot{background:var(--an-bg);color:var(--an-ink);font:450 13.5px/1.4 var(--an-font);border-top:1px solid var(--an-line)}
+.abe-foot__in{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:baseline;margin:0 auto;padding:18px 16px;max-width:calc(var(--an-max,100%) + 32px)}
+.abe-net--full+.abe-foot .abe-foot__in,.abe-foot--full .abe-foot__in{max-width:none;padding:18px 28px}
+.abe-foot a{color:var(--an-dim);text-decoration:none}
+.abe-foot a:hover{color:var(--an-acc)}
+.abe-foot__lead{font-weight:650;color:var(--an-ink)!important;margin-right:4px}
+.abe-foot a[aria-current]{color:var(--an-ink)}
+.abe-foot__own{color:var(--an-dim);margin-left:auto}
+@media (max-width:560px){.abe-net__tag{display:none}.abe-foot__own{margin-left:0}}
+@media (prefers-reduced-motion:reduce){.abe-net__chev{transition:none}}</style><nav class="abe-net" aria-label="Projects by Abe Diaz"><div class="abe-net__in"><a class="abe-net__home" href="https://abediaz.ai/"><span class="abe-net__mark abe-net__mark--bar" aria-hidden="true"></span><b>Abe Diaz</b></a><span class="abe-net__tag">Social Impact and Applied AI Product Leader</span><span class="abe-net__sp"></span><details><summary>10 projects <span class="abe-net__chev" aria-hidden="true">▾</span></summary><div class="abe-net__menu"><a href="https://decisiontune.com"><b>DecisionTune</b><span></span><small>A small open model that picks between options, on your own computer</small></a><a href="https://impactsignals.ai"><b>Impact Signals</b><span></span><small>A daily brief on AI for social impact and disaster response</small></a><a href="https://decisiontune.com/realstop/"><b>RealStop</b><span></span><small>Catches coding agents that stop before the work is done</small></a><a href="https://fastsecrets.abediaz.ai"><b>fastsecrets</b><span></span><small>Encrypted local secrets for people and agents</small></a><a href="https://secrets-index.abediaz.ai"><b>secrets-index</b><span></span><small>A public, rerunnable benchmark of local secrets tools</small></a><a href="https://sparephone.abediaz.ai"><b>sparephone</b><span></span><small>Give your spare phone to your agent, with safety rules in code</small></a><a href="https://marathon.abediaz.ai"><b>Marathon</b><span></span><small>Keeps your Mac awake while your agents work</small></a><a href="https://onionskin.abediaz.ai"><b>Onionskin</b><span></span><small>Edit Office files with your coding agent in a local editor</small></a><a href="https://ntfs-ai.abediaz.ai" aria-current="page"><b>ntfs-ai</b><span class="abe-net__here">You are here</span><small>Read and write Windows drives from your Mac or Linux</small></a><a href="https://hotin.ai"><b>hotin</b><span></span><small>What&#x27;s hot in AI today, with the evidence for every rank</small></a><a class="abe-net__all" href="https://abediaz.ai/#work">See all my work on abediaz.ai</a></div></details></div></nav></template></abe-net><script>(function(){var h=document.querySelector('abe-net'),r=h&&h.shadowRoot,d=r&&r.querySelector('details');if(!d)return;document.addEventListener('click',function(e){if(d.open&&e.composedPath().indexOf(d)<0)d.open=false});document.addEventListener('keydown',function(e){if(e.key==='Escape')d.open=false})})();</script><!-- abe-net:top:end -->
+
+<div class="draft"><div class="wrap"><strong>Draft.</strong> Links work once the repository is public.</div></div>
+
+<header class="pbar">
+  <div class="wrap">
+    <a class="logo" href="#top" aria-label="ntfs-ai home">
+      <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="4" width="24" height="18" rx="4" fill="none" stroke="#eef1f4" stroke-width="2"/><circle cx="19.5" cy="13" r="2.2" fill="#ffb020"/><path d="M6 13h7" stroke="#eef1f4" stroke-width="2" stroke-linecap="round"/></svg>
+      ntfs-ai <small>Windows drives, agent-ready</small>
+    </a>
+    <nav aria-label="ntfs-ai">
+      <a href="#finder">Finder</a>
+      <a href="#safety">Safety</a>
+      <a href="#agents">AI agents</a>
+      <a href="#tools">Tools</a>
+      <a href="#coming">Coming</a>
+      <a href="#install">Install</a>
+      <a class="gh" href="https://github.com/abe238/MacOS-NTFS-Writer">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+<div class="hero">
+  <div class="layer l-grid" data-depth="0.05" aria-hidden="true"></div>
+  <div class="layer l-platter" data-depth="0.12" data-spin="1" aria-hidden="true">
+    <svg viewBox="0 0 720 720"><g fill="none" stroke="#2a3038"><circle cx="360" cy="360" r="350" stroke-width="2"/><circle cx="360" cy="360" r="300"/><circle cx="360" cy="360" r="252"/><circle cx="360" cy="360" r="206"/><circle cx="360" cy="360" r="162"/><circle cx="360" cy="360" r="120"/><circle cx="360" cy="360" r="60" stroke-width="2"/></g><path d="M360 10 A350 350 0 0 1 690 250" fill="none" stroke="#ffb020" stroke-opacity=".35" stroke-width="3"/><circle cx="360" cy="360" r="16" fill="#1b2026"/></svg>
+  </div>
+  <div class="layer l-drive" data-depth="0.22" aria-hidden="true">
+    <svg viewBox="0 0 300 220"><path d="M40 200 C 20 150, 70 120, 30 70" fill="none" stroke="#2f3640" stroke-width="5" stroke-linecap="round"/><rect x="70" y="40" width="210" height="150" rx="18" fill="#171b20" stroke="#2f3640" stroke-width="2"/><rect x="86" y="56" width="178" height="118" rx="10" fill="none" stroke="#232930"/><circle cx="250" cy="170" r="5" fill="#ffb020"/><circle cx="250" cy="170" r="12" fill="#ffb020" fill-opacity=".15"/></svg>
+  </div>
+  <div class="layer l-chips" data-depth="0.42" aria-hidden="true">
+    <span class="chip hide-sm" style="right:8%;top:16%"><i></i>/Photos/2009</span>
+    <span class="chip ok hide-sm" style="right:30%;top:8%"><i></i>verified</span>
+    <span class="chip hide-sm" style="right:3%;top:44%"><i></i>trip.mov</span>
+    <span class="chip hide-sm" style="right:26%;bottom:16%"><i></i>replay.undo</span>
+  </div>
+
+  <div class="wrap">
+    <div class="hero-grid">
+      <div>
+        <p class="kicker">Windows NTFS drives · Mac and Linux · free and open source</p>
+        <h1>Let AI help you manage your old <em>Windows (NTFS)</em> hard drives.</h1>
+        <p class="lede">Years of photos and videos sit on old Windows drives. ntfs-ai lets Claude Code, Codex or any agent sort, copy and clean them up from your Mac, and lets you browse them in Finder, <b>with guardrails built for agents</b>: a preview before every change, one-command undo, and every byte checked.</p>
+        <div class="install" id="get">
+          <div class="tabs" role="tablist" aria-label="Install method">
+            <button role="tab" aria-selected="true" aria-controls="p-dl" id="t-dl">download</button>
+            <button role="tab" aria-selected="false" aria-controls="p-src" id="t-src">from source</button>
+          </div>
+          <div class="panel" role="tabpanel" id="p-dl" aria-labelledby="t-dl"><pre><span class="c"># from the releases page, then:</span>
+xattr -d com.apple.quarantine ntfs-ai</pre><button class="copy" data-copy="xattr -d com.apple.quarantine ntfs-ai">Copy</button></div>
+          <div class="panel" role="tabpanel" id="p-src" aria-labelledby="t-src" hidden><pre>git clone https://github.com/abe238/MacOS-NTFS-Writer
+cd MacOS-NTFS-Writer && cargo build --release</pre><button class="copy" data-copy="git clone https://github.com/abe238/MacOS-NTFS-Writer&#10;cd MacOS-NTFS-Writer && cargo build --release">Copy</button></div>
+          <small>One file for macOS (Apple silicon and Intel) or Linux. No kernel extension, no driver to approve.</small>
+        </div>
+        <div class="ctas">
+          <a class="btn amber" href="https://github.com/abe238/MacOS-NTFS-Writer/releases">Download</a>
+          <a class="btn line" href="#safety">Why you can trust it</a>
+        </div>
+      </div>
+      <div class="term" aria-label="Example terminal session">
+        <div class="bar"><i></i><i></i><i></i></div>
+<pre><span class="p">$</span> diskutil unmount /dev/disk4s1
+<span class="p">$</span> sudo ntfs-ai mount /dev/disk4s1
+<span class="c"># "Backup" opens in Finder, read-only</span>
+
+<span class="p">$</span> sudo ntfs-ai --allow-device --expect-serial 1A2B3C4D5E6F7081 \
+    put /dev/disk4s1 trip.mov /Videos/trip.mov
+<span class="ok">copied and verified 6213337088 bytes to /Videos/trip.mov</span>
+
+<span class="p">$</span> sudo ntfs-ai --dry-run rm /dev/disk4s1 /Downloads/old.exe
+<span class="c">would remove /Downloads/old.exe (file of 9132020 bytes)</span></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="stats">
+  <div class="wrap">
+    <div class="row">
+      <div><b>Free</b><span>and open source, for Mac and Linux. No license fee, no subscription.</span></div>
+      <div><b>0</b><span>drivers or kernel extensions. Nothing to approve after a macOS update.</span></div>
+      <div><b>Every byte</b><span>of every command-line copy read back and checked before it says done.</span></div>
+      <div><b>AI-ready</b><span>Claude Code, Codex and other agents run it out of the box.</span></div>
+    </div>
+  </div>
+</div>
+
+<section id="finder">
+  <div class="wrap drift">
+    <div class="split">
+      <div>
+        <p class="eyebrow">Finder</p>
+        <h2>Open it like any other drive.</h2>
+        <p class="sub" style="margin-bottom:22px"><code>ntfs-ai mount</code> shows a Windows drive in Finder using the network-drive support already built into macOS.</p>
+        <ul class="ticks light">
+          <li>Nothing to install in the system: no kernel extension, no driver, no Apple developer account.</li>
+          <li>Drag, drop, rename and delete right in Finder with <code>--write</code> (preview).</li>
+          <li>Opens read-only unless you ask, so just looking never changes a thing.</li>
+          <li>The hidden files macOS likes to leave behind never reach the Windows drive.</li>
+          <li>Nothing keeps running after you eject.</li>
+        </ul>
+      </div>
+      <div class="term" aria-label="Example mount session">
+        <div class="bar"><i></i><i></i><i></i></div>
+<pre><span class="p">$</span> diskutil unmount /dev/disk4s1
+<span class="p">$</span> sudo ntfs-ai mount /dev/disk4s1
+<span class="c"># browse in Finder, then eject as usual</span>
+
+<span class="c"># ready to drag files in? (preview)</span>
+<span class="p">$</span> sudo ntfs-ai --allow-device --expect-serial 1A2B3C4D5E6F7081 \
+    --write mount /dev/disk4s1</pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="moments">
+  <div class="wrap drift">
+    <p class="eyebrow">What it's for</p>
+    <h2>For the moments your Mac says no.</h2>
+    <p class="sub">Your Mac can look at a Windows drive. The moment you need to change something on it, you're stuck. That's where ntfs-ai comes in.</p>
+    <div class="moments">
+      <div class="moment"><span class="who">Pulled out too soon</span><q>The drive came out of a Windows PC without ejecting, and now nothing will write to it.</q><p>ntfs-ai finishes the work Windows left in the drive's journal, the same way Windows would, right on your Mac. It saves an undo file first.</p></div>
+      <div class="moment"><span class="who">The TV only reads this one</span><q>My TV, car or console reads this NTFS stick and nothing else.</q><p>Put the movie or the album on it from your Mac, and keep everything already there. No reformatting.</p></div>
+      <div class="moment"><span class="who">Too big for the stick</span><q>This 6 GB video won't fit on a FAT32 stick.</q><p>NTFS has no 4 GB file limit. Use the NTFS drive you already own.</p></div>
+      <div class="moment"><span class="who">Dad's old backup</span><q>Twenty years of files in one folder called New Folder (3).</q><p>Make folders, then move and rename files inside the drive itself. A move on the drive is instant and takes no space on your Mac.</p></div>
+      <div class="moment"><span class="who">Passing it on</span><q>I want to give this drive to my sister, minus my private folders.</q><p>Delete what's yours, check the drive, and hand it over still working in her Windows PC.</p></div>
+      <div class="moment"><span class="who">Builders</span><q>Our CI needs to write files into an NTFS image.</q><p>ntfs-ai works on image files on macOS and Linux with no root, no mounting and no Windows machine.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="safety">
+  <div class="wrap drift">
+    <p class="eyebrow">Why you can trust it</p>
+    <h2>It refuses before it risks.</h2>
+    <p class="sub">A tool that writes to someone's only copy of their photos has one job before any other: don't make it worse. So ntfs-ai checks, previews and verifies, and says no when something is off.</p>
+    <div class="reasons">
+      <div class="reason"><div class="n">1</div><h3>Every copy is checked.</h3><p>Each file is read back and compared byte for byte before ntfs-ai says done. Only then does it get its real name, so a copy cut off halfway never passes for the real file.</p></div>
+      <div class="reason"><div class="n">2</div><h3>Pulled the cable? Windows repairs it.</h3><p>While ntfs-ai writes, the drive is marked as needing a check. Pull it mid-copy and Windows repairs it the next time it sees the drive, and ntfs-ai won't write to it until then. Tested by killing a copy halfway.</p></div>
+      <div class="reason"><div class="n">3</div><h3>It won't touch a drive Windows is using.</h3><p>A drive Windows left hibernated or in Fast Startup is refused before a single byte is written, so a PC that wakes up later never finds its disk changed underneath it.</p></div>
+      <div class="reason"><div class="n">4</div><h3>A dry run for every command.</h3><p><code>--dry-run</code> opens the drive read-only and lists exactly what would change.</p><pre>would remove /Downloads/old.exe (file of 9132020 bytes)</pre></div>
+      <div class="reason"><div class="n">5</div><h3>It can't hit the wrong drive.</h3><ul><li>Writes are locked to the drive's serial number, which stays the same when disk numbers change after a replug.</li><li>It never overwrites a file by accident, removes a folder that isn't empty, or touches NTFS system files.</li><li>A protected list keeps chosen drives read-only for good.</li></ul></div>
+      <div class="reason"><div class="n">6</div><h3>It warns before a drive fills up.</h3><p>A copy that would leave less than 5% free stops and asks first. One flag changes the limit when you know better.</p></div>
+      <div class="reason" style="grid-column:1/-1"><div class="n">7</div><h3>Nothing leaves your Mac.</h3><p>No telemetry, no accounts, no phoning home. If ntfs-ai ever crashes, the next run offers a pre-filled bug report with paths, names and serial numbers stripped out. Nothing is sent unless you open it and choose to send it.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="agents" class="agents">
+  <div class="wrap drift">
+    <div class="split">
+      <div>
+        <p class="eyebrow">Built for AI agents</p>
+        <h2>Finder for you. The command line for your agent.</h2>
+        <p class="sub" style="margin-bottom:22px">Say what you want in plain words. Claude Code, Codex or any agent that runs Terminal commands does the thousand clicks, and ntfs-ai keeps it on the rails.</p>
+        <ul class="ticks">
+          <li><b>One find, one batch.</b> The agent finds every match in one call, then makes thousands of changes as one batch.</li>
+          <li><b>Preview, then undo.</b> <code>--dry-run</code> checks every line and shows you the list before anything is written. Changed your mind? <code>ntfs-ai undo</code> reverses the last batch.</li>
+          <li><b>Errors it can act on.</b> <code>--json</code> on every command, with a stable error code and, when there is one, a fix line to tell you.</li>
+          <li><b>It reads the manual itself.</b> <code>ntfs-ai help --json</code> and an <code>AGENTS.md</code> teach any agent the rules.</li>
+          <li><b>Guardrails it can't talk its way past.</b> Writes are locked to the drive's serial number, protected drives are never written, one writer at a time, and every copy is checked.</li>
+        </ul>
+      </div>
+      <div>
+        <div class="term" aria-live="polite" aria-label="What the agent runs">
+          <div class="bar"><i></i><i></i><i></i></div>
+          <pre id="ask-out"></pre>
+        </div>
+      </div>
+    </div>
+    <h3 class="asks-h">Things to ask your agent <small>click one to see what it runs</small></h3>
+    <div class="asks" role="tablist" aria-label="Example requests">
+      <button class="ask" role="tab" data-ask="0">Sort twenty years of photos on this drive into folders by year.</button>
+      <button class="ask" role="tab" data-ask="1">Find every video over 1 GB on this drive and copy it to my Mac.</button>
+      <button class="ask" role="tab" data-ask="2">Tell me what's on more than one of my old backup drives.</button>
+      <button class="ask" role="tab" data-ask="3">Load the new season onto the TV stick, one folder per show.</button>
+      <button class="ask" role="tab" data-ask="4">Clear out my private folders before I give this drive away.</button>
+      <button class="ask" role="tab" data-ask="5">Rename the camera files in /DCIM to names I can read.</button>
+    </div>
+  </div>
+</section>
+
+<section id="tools" class="tools">
+  <div class="wrap drift">
+    <p class="eyebrow">Drive tools</p>
+    <h2>Everything Windows keeps on the drive.</h2>
+    <p class="sub">Beyond copying, ntfs-ai handles the details Windows cares about, with the same dry runs and safety checks.</p>
+    <div class="coming">
+      <div class="soon"><h3>Name and format drives</h3><p>Rename "New Volume" to "Family Photos" with <code>label</code>. <code>format</code> makes a fresh NTFS drive a Windows PC can use, and won't erase a disk unless you type its device path twice, and never a drive you've protected.</p></div>
+      <div class="soon"><h3>Keep the original dates</h3><p>Set the modified and created dates with <code>touch</code>, so photos copied today still say 2009.</p></div>
+      <div class="soon"><h3>Hide and lock files</h3><p>Set the hidden, read-only and system flags Windows uses with <code>attrib</code>, and make hard and symbolic links with <code>ln</code>.</p></div>
+      <div class="soon"><h3>See what Windows sees</h3><p>Read and write a file's hidden streams, like the "downloaded from the internet" mark, and see its Windows owner and permissions.</p></div>
+      <div class="soon"><h3>What changed last time</h3><p><code>changes</code> reads the drive's own change journal: what changed, and when, the last time Windows used it.</p></div>
+      <div class="soon"><h3>Rescue what's readable</h3><p><code>rescue</code> copies everything still readable into an image, and picks up where it left off if you run it again. Needs about twice the drive's size free.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="coming">
+  <div class="wrap drift">
+    <p class="eyebrow">Coming</p>
+    <h2>Coming next.</h2>
+    <p class="sub">In the works now, on the same engine and the same safety rules.</p>
+    <div class="coming">
+      <div class="soon"><span class="tag">Coming</span><h3>Skills for every agent</h3><p>Ready-made skills that teach Claude Code, Codex, agy, pi, opencode and Kiro to use ntfs-ai well, plus an optional MCP server for chat apps.</p></div>
+      <div class="soon"><span class="tag">Coming</span><h3>Windows-ready before you eject</h3><p>One check tells you whether Windows will open the drive cleanly, or exactly why not, and fixes what it can, with undo.</p></div>
+      <div class="soon"><span class="tag">Coming</span><h3>Plug in, one click</h3><p>A notice when you plug in a Windows drive, a list of every drive with <code>ntfs-ai drives</code>, and one click to open it with a single password prompt.</p></div>
+      <div class="soon"><span class="tag">Coming</span><h3>A menu-bar app</h3><p>Each drive's health, a fix for drives pulled out too soon, safe eject and undo, one click away in your menu bar and in Finder's right-click menu.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="limits">
+  <div class="wrap drift">
+    <p class="eyebrow">What to expect</p>
+    <h2>Plan for these.</h2>
+    <p class="sub">A few things work a certain way on purpose. Knowing them up front saves you a surprise.</p>
+    <div class="limits">
+      <div class="limit"><h3>Your password when you open a drive</h3><p>macOS and Linux let only an administrator open a disk directly, so a real drive asks for your password each time you open it. Image files need nothing.</p></div>
+      <div class="limit"><h3>Finder deletes are permanent</h3><p>A drive opened this way has no Trash. Finder warns you before it deletes, so read that prompt. For files you can't replace, the command-line copy checks every byte.</p></div>
+      <div class="limit"><h3>Plain files, not special ones</h3><p>Ordinary files and folders work, big ones included. Compressed and encrypted NTFS files, and BitLocker drives, are left as they are.</p></div>
+      <div class="limit"><h3>Changes, not resizing or undelete</h3><p>ntfs-ai copies, moves, renames and deletes. It doesn't resize drives or bring back deleted files. A drive Windows flagged for a full repair goes back to Windows' <code>chkdsk</code>, and ntfs-ai tells you so.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap drift">
+    <p class="eyebrow">Install</p>
+    <h2>Get started.</h2>
+    <p class="sub">One file for macOS (Apple silicon and Intel) or Linux.</p>
+    <div class="steps">
+      <div class="step"><div><p>Download <code>ntfs-ai</code> from the <a href="https://github.com/abe238/MacOS-NTFS-Writer/releases">releases page</a> and put it on your <code>PATH</code>. macOS quarantines browser downloads; clear that once:</p>
+<pre>xattr -d com.apple.quarantine ntfs-ai</pre>
+<p>Or build it yourself with <a href="https://rustup.rs">Rust</a>:</p>
+<pre>git clone https://github.com/abe238/MacOS-NTFS-Writer
+cd MacOS-NTFS-Writer
+cargo build --release</pre></div></div>
+      <div class="step"><div><p>Unmount the drive's NTFS partition, then open it in Finder, read-only:</p>
+<pre>diskutil unmount /dev/disk4s1
+sudo ntfs-ai mount /dev/disk4s1</pre></div></div>
+      <div class="step"><div><p>To copy files on, read the drive's serial number, preview, then write:</p>
+<pre>sudo ntfs-ai info /dev/disk4s1
+sudo ntfs-ai --dry-run put /dev/disk4s1 song.flac /Music/song.flac
+sudo ntfs-ai --allow-device --expect-serial &lt;serial&gt; \
+  put /dev/disk4s1 song.flac /Music/song.flac</pre></div></div>
+      <div class="step"><div><p>Drive pulled out of Windows without ejecting? Finish its unfinished work, with an undo file:</p>
+<pre>sudo ntfs-ai --dry-run replay-log /dev/disk4s1
+sudo ntfs-ai --allow-device --expect-serial &lt;serial&gt; \
+  replay-log /dev/disk4s1 --undo replay.undo</pre></div></div>
+    </div>
+  </div>
+</section>
+
+<section id="faq">
+  <div class="wrap drift">
+    <p class="eyebrow">Questions</p>
+    <h2>Questions.</h2>
+    <details><summary>Why not just reformat the drive?</summary><p>Reformatting erases it. If the drive holds files you want to keep, or still has to work in a Windows PC, a TV or a console, it has to stay NTFS.</p></details>
+    <details><summary>Can it damage my drive?</summary><p>Any tool that writes to a disk can. ntfs-ai is built to stop first: it checks the drive before writing, refuses drives Windows left mid-session, previews every change, checks every copy, and marks the drive for Windows to repair if a write is cut off. For a drive whose files exist nowhere else, keep a backup, and put the drive on the protected list if it should never be written.</p></details>
+    <details><summary>Can my AI agent use it?</summary><p>Yes. Any agent that can run Terminal commands can run ntfs-ai, and <code>--json</code> gives it results it can read. Ask it to show you the dry run before it writes anything. Commands on a real drive need your admin password, so you stay in the loop for those.</p></details>
+    <details><summary>Does it work on Linux?</summary><p>Yes. Linux already opens NTFS drives with its own built-in driver, so ntfs-ai uses that and adds its checks, journal repair and tools. Image files work anywhere with no root.</p></details>
+    <details><summary>Does it work with Apple silicon and the latest macOS?</summary><p>Yes. It is developed and tested on an Apple silicon Mac running macOS 27. It's an ordinary program with no driver or kernel extension, so there's nothing to approve after a macOS update.</p></details>
+  </div>
+</section>
+
+<section id="credits" class="credits">
+  <div class="wrap">
+    <p class="eyebrow">Credits</p>
+    <h2>Built on open source.</h2>
+    <p>ntfs-ai is built on <a href="https://github.com/antimatter-studios/rust-fs-ntfs">rust-fs-ntfs</a> by antimatter-studios, the open-source Rust NTFS engine that does the reading and writing. ntfs-ai uses it with fixes from this project, and adds the command line, the Finder mount and the safety layer around it: the drive checks, dry runs, verified copies, journal replay with undo, and its test suite.</p>
+    <p>The Finder mount runs on <a href="https://github.com/huggingface/nfsserve">nfsserve</a> by Hugging Face. Thanks also to the <a href="https://github.com/tuxera/ntfs-3g">ntfs-3g</a> project and the <a href="https://crates.io/crates/ntfs">ntfs</a> Rust crate, whose tools double-check ntfs-ai's work throughout its tests.</p>
+  </div>
+</section>
+</main>
+
+<div class="legal"><div class="wrap">
+  <p>ntfs-ai is free and open source under MIT or Apache 2.0.</p>
+  <p>NTFS is a trademark of Microsoft Corporation. Windows is a trademark of Microsoft Corporation, and Mac and macOS are trademarks of Apple Inc. ntfs-ai works with NTFS drives and is not affiliated with, sponsored by or endorsed by either company.</p>
+</div></div>
+<!-- abe-net:foot:start --><abe-net-foot><template shadowrootmode="open"><style>:host{all:initial;display:block}
+.abe-net{--an-dim:color-mix(in srgb,var(--an-ink) 66%,transparent);--an-line:var(--an-line-c,color-mix(in srgb,var(--an-ink) 16%,transparent));position:relative;z-index:60;background:var(--an-bg);color:var(--an-ink);font:500 13.5px/1.2 var(--an-font);-webkit-font-smoothing:antialiased;border-bottom:1px solid var(--an-line)}
+.abe-net *{box-sizing:border-box}
+.abe-net a{color:inherit;text-decoration:none}
+.abe-net a:focus-visible,.abe-net summary:focus-visible{outline:2px solid var(--an-acc);outline-offset:2px;border-radius:4px}
+.abe-net__in{display:flex;align-items:center;gap:14px;min-height:36px;margin:0 auto;padding:0 16px;max-width:calc(var(--an-max,100%) + 32px)}
+.abe-net--full .abe-net__in{max-width:none;padding:0 28px}
+.abe-net__home{display:flex;align-items:center;gap:9px;font-weight:650;white-space:nowrap}
+.abe-net__home b{font-weight:650;font-family:var(--an-name-font,inherit)}
+.abe-net__mark{flex:none;width:10px;height:10px;background:var(--an-mark)}
+.abe-net__mark--sq{border-radius:3px}
+.abe-net__mark--dot{border-radius:50%}
+.abe-net__mark--hl{border-radius:1px;width:11px;height:11px}
+.abe-net__mark--bar{width:18px;height:3px;border-radius:2px}
+.abe-net__mark--tape{width:13px;height:7px;transform:rotate(-8deg);border-radius:1px}
+.abe-net__mark--hex{width:11px;height:12px;clip-path:polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%)}
+.abe-net__tag{color:var(--an-dim);font-weight:450;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.abe-net__sp{flex:1}
+.abe-net details{position:static}
+.abe-net summary{list-style:none;cursor:pointer;padding:6px 10px;margin-right:-10px;border-radius:6px;white-space:nowrap;display:flex;gap:6px;align-items:center}
+.abe-net--mono summary{font:600 11.5px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em;text-transform:uppercase}
+.abe-net summary::-webkit-details-marker{display:none}
+.abe-net summary:hover{background:var(--an-line)}
+.abe-net__chev{display:inline-block;transition:transform .15s}
+.abe-net details[open] .abe-net__chev{transform:rotate(180deg)}
+.abe-net__menu{position:absolute;right:max(16px,calc((100% - var(--an-max,100%)) / 2));top:calc(100% + 6px);width:min(360px,calc(100% - 32px));background:var(--an-bg);border:1px solid var(--an-line);border-radius:12px;box-shadow:0 14px 36px rgba(0,0,0,.28);padding:6px;max-height:min(calc(100vh - 60px),640px);overflow:auto}
+.abe-net--full .abe-net__menu{right:28px}
+.abe-net__menu a{display:grid;grid-template-columns:1fr auto;gap:3px 10px;padding:9px 10px;border-radius:8px}
+.abe-net__menu a:hover{background:var(--an-line)}
+.abe-net__menu b{font-weight:650}
+.abe-net__menu small{grid-column:1/-1;color:var(--an-dim);font-size:12.5px;font-weight:450;line-height:1.35}
+.abe-net__here{color:var(--an-acc);font-size:12px;font-weight:600}
+.abe-net__menu .abe-net__all{display:block;text-align:center;color:var(--an-acc);font-weight:600;border-top:1px solid var(--an-line);border-radius:0 0 8px 8px;margin-top:4px;padding:11px 10px}
+.abe-foot{background:var(--an-bg);color:var(--an-ink);font:450 13.5px/1.4 var(--an-font);border-top:1px solid var(--an-line)}
+.abe-foot__in{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:baseline;margin:0 auto;padding:18px 16px;max-width:calc(var(--an-max,100%) + 32px)}
+.abe-net--full+.abe-foot .abe-foot__in,.abe-foot--full .abe-foot__in{max-width:none;padding:18px 28px}
+.abe-foot a{color:var(--an-dim);text-decoration:none}
+.abe-foot a:hover{color:var(--an-acc)}
+.abe-foot__lead{font-weight:650;color:var(--an-ink)!important;margin-right:4px}
+.abe-foot a[aria-current]{color:var(--an-ink)}
+.abe-foot__own{color:var(--an-dim);margin-left:auto}
+@media (max-width:560px){.abe-net__tag{display:none}.abe-foot__own{margin-left:0}}
+@media (prefers-reduced-motion:reduce){.abe-net__chev{transition:none}}</style><footer class="abe-foot"><div class="abe-foot__in"><a class="abe-foot__lead" href="https://abediaz.ai/">More from Abe Diaz</a><a href="https://decisiontune.com">DecisionTune</a><a href="https://impactsignals.ai">Impact Signals</a><a href="https://decisiontune.com/realstop/">RealStop</a><a href="https://fastsecrets.abediaz.ai">fastsecrets</a><a href="https://secrets-index.abediaz.ai">secrets-index</a><a href="https://sparephone.abediaz.ai">sparephone</a><a href="https://marathon.abediaz.ai">Marathon</a><a href="https://onionskin.abediaz.ai">Onionskin</a><a href="https://ntfs-ai.abediaz.ai" aria-current="page">ntfs-ai</a><a href="https://hotin.ai">hotin</a><span class="abe-foot__own">Opinions are my own.</span></div></footer></template></abe-net-foot><!-- abe-net:foot:end -->
+
+<script>
+{
+/* Install tabs and copy buttons. */
+const tabs=[...document.querySelectorAll('.tabs [role=tab]')];
+tabs.forEach(t=>t.addEventListener('click',()=>{tabs.forEach(o=>{const on=o===t;o.setAttribute('aria-selected',on);document.getElementById(o.getAttribute('aria-controls')).hidden=!on})}));
+document.querySelectorAll('.copy').forEach(b=>b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(b.dataset.copy);b.textContent='Copied'}catch{b.textContent='Select and copy'}setTimeout(()=>b.textContent='Copy',1600)}));
+
+/* Parallax. Every position is a pure function of scrollY and the pointer, so any
+   scroll position renders the same frame. Transforms only, one rAF per frame. */
+if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
+  const layers=[...document.querySelectorAll('.hero .layer')], hero=document.querySelector('.hero');
+  const drifts=[...document.querySelectorAll('.drift')];
+  const fine=matchMedia('(pointer: fine)').matches;
+  let px=0,py=0,tx=0,ty=0,raf=0;
+  const frame=()=>{
+    raf=0;
+    const y=scrollY, vh=innerHeight;
+    tx+=(px-tx)*.08; ty+=(py-ty)*.08;
+    if(y<hero.offsetHeight+vh){
+      for(const l of layers){
+        const d=+l.dataset.depth;
+        const spin=l.dataset.spin?` rotate(${y*.04}deg)`:'';
+        const t=`translate3d(${tx*-80*d}px,${y*d*-1+ty*-60*d}px,0)`;
+        if(spin){l.style.transform=t;l.firstElementChild.style.transform=spin.trim()}else l.style.transform=t;
+      }
+    }
+    for(const w of drifts){
+      const r=w.parentElement.getBoundingClientRect();
+      if(r.bottom<-200||r.top>vh+200)continue;
+      w.style.transform=`translate3d(0,${((r.top+r.height/2-vh/2)/vh)*28}px,0)`;
+    }
+    if(Math.abs(px-tx)+Math.abs(py-ty)>.002)raf=requestAnimationFrame(frame);
+  };
+  const kick=()=>{if(!raf)raf=requestAnimationFrame(frame)};
+  addEventListener('scroll',kick,{passive:true});
+  addEventListener('resize',kick);
+  if(fine)addEventListener('pointermove',e=>{px=e.clientX/innerWidth-.5;py=e.clientY/innerHeight-.5;kick()},{passive:true});
+  frame();
+}
+}
+</script>
+<script>
+(function(){
+  var V='/dev/disk4s1', S='--allow-device --expect-serial 1A2B3C4D5E6F7081';
+  var R=[
+   ['Sort twenty years of photos on this drive into folders by year.',
+    ['$ ntfs-ai --json find '+V+' / --ext jpg,jpeg,heic --type f','# 2,964 photos, each with its file date','# writes plan.txt: mkdir /Photos, mkdir /Photos/2009, ..., then one mv per photo','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would create directory /Photos','line 2: would create directory /Photos/2009','line 22: would move /IMG_0412.JPG to /Photos/2009/IMG_0412.JPG','...','2,985 lines checked; nothing written','> Nothing written yet. Go ahead?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 2,985 lines; to reverse it: ntfs-ai undo '+V,'> Done. Not happy with it? One undo puts it all back.']],
+   ['Find every video over 1 GB on this drive and copy it to my Mac.',
+    ['$ ntfs-ai --json find '+V+' / --ext mp4,mov,mkv --min-size 1G','# 14 videos, 63 GB','$ ntfs-ai get '+V+' /Videos/trip.mov ~/Movies/trip.mov','# ...one get per video; it never overwrites a file on your Mac','> Copied 14 videos to ~/Movies.']],
+   ["Tell me what's on more than one of my old backup drives.",
+    ['$ ntfs-ai --json find /dev/disk4s1 / --type f > a.json','$ ntfs-ai --json find /dev/disk5s1 / --type f > b.json','# ...one find per drive, nothing written','# compare names and sizes across drives','> 41,207 files are on two or more drives (318 GB).','> The full list is in duplicates.csv.']],
+   ['Load the new season onto the TV stick, one folder per show.',
+    ['# writes plan.txt: mkdir /Shows, mkdir "/Shows/The Show", then one put per episode','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would create directory /Shows','line 2: would create directory /Shows/The Show','line 3: would copy ~/Downloads/S02E01.mkv (1234567890 bytes) to /Shows/The Show/S02E01.mkv','...','12 lines checked; nothing written','you > Go.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 12 lines; to reverse it: ntfs-ai undo '+V,'> 10 episodes copied, every one checked byte for byte.']],
+   ['Clear out my private folders before I give this drive away.',
+    ['$ ntfs-ai --json find '+V+' /Private','# 1,208 files in 37 folders','# writes plan.txt: rm each file, then each empty folder','$ ntfs-ai --dry-run batch '+V+' plan.txt',"line 1 can't be undone (rm)",'...','line 1: would remove /Private/taxes-2019.pdf','...','1,245 lines checked; nothing written','> This is permanent and undo cannot bring it back. Delete all of it?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 1,245 lines']],
+   ['Rename the camera files in /DCIM to names I can read.',
+    ['$ ntfs-ai --json find '+V+' /DCIM --ext jpg --type f','# 812 photos, named from their file dates','# writes plan.txt: one mv per photo','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would move /DCIM/IMG_0412.JPG to /DCIM/2009-07-04 0412.jpg','...','812 lines checked; nothing written','you > Do it.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 812 lines; to reverse it: ntfs-ai undo '+V]]
+  ];
+  var out=document.getElementById('ask-out'), btns=[].slice.call(document.querySelectorAll('.ask'));
+  if(!out) return;
+  function esc(t){return t.replace(/&/g,'&amp;').replace(/</g,'&lt;')}
+  function show(i){
+    btns.forEach(function(b,j){b.setAttribute('aria-selected',i===j)});
+    var r=R[i], h='<span class="you">you › '+esc(r[0])+'</span>\n\n';
+    r[1].forEach(function(l){
+      if(l.indexOf('you > ')===0) h+='\n<span class="you">you › '+esc(l.slice(6))+'</span>\n';
+      else if(l.charAt(0)==='$') h+='<span class="p">agent ›</span> '+esc(l.slice(2))+'\n';
+      else if(l.charAt(0)==='>') h+='<span class="p">agent ›</span> <span class="ok">'+esc(l.slice(2))+'</span>\n';
+      else h+='<span class="c">'+esc(l)+'</span>\n';
+    });
+    out.innerHTML=h;
+  }
+  btns.forEach(function(b,i){b.addEventListener('click',function(){show(i);if(innerWidth<900)out.parentNode.scrollIntoView({behavior:'smooth',block:'start'})})});
+  show(0);
+})();
+</script>
+</body>
+</html>
