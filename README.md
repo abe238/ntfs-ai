@@ -48,10 +48,6 @@ or kernel extension.
 
 These are memories that exist nowhere else, so every write is built to be careful.
 
-<p align="center">
-  <img src="assets/brand/safe.jpg" alt="A small warm sparkle helping old photos from an open drive into a family album" width="70%">
-</p>
-
 - **Dry run first.** Every write takes `--dry-run`, which opens the drive read-only and reports exactly
   what would change. The MCP server's write tools do a dry run unless told otherwise.
 - **Never the wrong drive.** Writes to a real disk need the drive's NTFS serial number, so a replug that

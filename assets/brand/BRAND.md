@@ -34,7 +34,6 @@ All three are free under the SIL Open Font License, on Google Fonts.
 | `social-preview.png` | GitHub social preview, 1280 x 640 |
 | `hero.jpg` | The hero scene with no text: memories rising from an old drive at night, a small warm sparkle of light at the end of its cable |
 | `memories.jpg` | Rediscovered photos, a home video, a burned CD, a recipe card |
-| `safe.jpg` | A small warm sparkle helping old photos from an open drive into a family album |
 
 The illustrations were made with Google's Gemini image model (Nano Banana 3), and carry its SynthID
 watermark and C2PA content credentials. The AI is always a small, warm sparkle that helps: never a robot, a cage or a shield.
