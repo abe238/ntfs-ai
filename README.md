@@ -1,10 +1,37 @@
+<p align="center">
+  <img src="assets/brand/banner.jpg" alt="ntfs-ai: Let AI help you manage your old Windows hard drives" width="100%">
+</p>
+
+<p align="center">
+  <a href="#quick-start"><b>Quick start</b></a> ·
+  <a href="#for-ai-agents"><b>For AI agents</b></a> ·
+  <a href="#commands"><b>Commands</b></a> ·
+  <a href="#how-it-compares"><b>How it compares</b></a> ·
+  <a href="docs/guide.md"><b>Guide</b></a>
+</p>
+
+<p align="center">
+  <img alt="License: MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-2BA39A">
+  <img alt="Pure Rust" src="https://img.shields.io/badge/pure-Rust-F2A541">
+  <img alt="macOS and Linux" src="https://img.shields.io/badge/runs%20on-macOS%20%7C%20Linux-1D2F4A">
+  <img alt="Agent skill and MCP" src="https://img.shields.io/badge/AI%20agents-skill%20%2B%20MCP-D9776B">
+</p>
+
 # ntfs-ai
 
 **Let AI help you manage your old Windows (NTFS) hard drives.**
 
-That box of old drives holds your life: photos from past decades, home videos, the movie you forgot
-you downloaded, school papers, the family recipes. `ntfs-ai` lets your AI agent open them, find what
-matters and bring it back, without risking a single file.
+Somewhere in a drawer there's a drive you haven't plugged in for years. It holds a life: photos from
+past decades, the home video of a birthday nobody remembers filming, the movie you forgot you
+downloaded, school papers, the family recipes. `ntfs-ai` lets your AI agent open that drive, find what
+matters and bring it back, without risking a single file being corrupted.
+
+It also lets you clean up. Delete the .mp3s you regret ever having without reformatting and erasing
+the whole drive, and without digging out an old Windows computer to boot it up.
+
+<p align="center">
+  <img src="assets/brand/memories.jpg" alt="Old photos, a home video, a burned CD and a recipe card, rediscovered" width="80%">
+</p>
 
 > "Find every photo from the 2000s on my old drive and copy them to my Mac."
 
@@ -18,6 +45,12 @@ and undoable where possible. Free, open source, pure Rust. Runs on macOS and Lin
 or kernel extension.
 
 ## Why agents can trust it with your drives
+
+These are memories that exist nowhere else, so every write is built to be careful.
+
+<p align="center">
+  <img src="assets/brand/safe.jpg" alt="An old drive inside a protective shield, checked by a careful AI" width="70%">
+</p>
 
 - **Dry run first.** Every write takes `--dry-run`, which opens the drive read-only and reports exactly
   what would change. The MCP server's write tools do a dry run unless told otherwise.
