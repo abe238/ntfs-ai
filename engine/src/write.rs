@@ -6610,7 +6610,9 @@ fn add_file_name_io<T: BlockIo + ?Sized>(
         });
         return Err(e.context("link: insert index entry"));
     }
-    Ok(())
+    // The new name and entry were built with sizes 0; give the entry the
+    // file's sizes, which Windows lists. [MacOS-NTFS-Writer patch 9]
+    refresh_directory_entry_sizes_io(io, target_rec)
 }
 
 /// Find the `$FILE_NAME` attribute whose parent_reference + name match

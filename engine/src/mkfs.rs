@@ -734,6 +734,12 @@ pub fn format_with_plan(dev: &mut dyn BlockIo, plan: &FormatPlan) -> Result<(), 
     // We only zero what we'll touch (not the entire device — too slow for a
     // 1 GiB+ volume in tests). The MFT region, bitmap region, MFTMirr,
     // upcase region, and backup boot all get explicit writes below.
+    // The first MiB goes to zero before anything is written there: the
+    // rest of $Boot (sectors 1-15) and whatever a previous file system left
+    // in that space. An exFAT backup boot region at sectors 12..24 made
+    // macOS call a freshly formatted stick exFAT. Nothing below is written
+    // until after this. [MacOS-NTFS-Writer patch 10]
+    write_filled(dev, 0, plan.size_bytes.min(1 << 20), 0)?;
 
     // 1. Boot sector + backup --------------------------------------------
     let boot = build_boot_sector(
@@ -3523,6 +3529,29 @@ mod tests {
     }
 
     // --- the format plan (#698) ---------------------------------------------
+
+    /// A device that held exFAT keeps no trace of it: macOS probes the
+    /// exFAT backup boot region (sectors 12..24) and called a freshly
+    /// formatted stick "ExFAT". [MacOS-NTFS-Writer patch 10]
+    #[test]
+    fn format_leaves_no_old_boot_signature() {
+        const SIZE: u64 = 16 * 1024 * 1024;
+        let mut dev = ScratchVolume::new("mkfs-wipe", SIZE);
+        let mut old = vec![0xA5u8; 1 << 20];
+        for sector in [0usize, 12] {
+            old[sector * 512 + 3..sector * 512 + 11].copy_from_slice(b"EXFAT   ");
+        }
+        dev.write_all_at(0, &old).expect("old contents");
+        let plan = plan_format(SIZE, 4096, 4096, Some("WIPE"), Some(1)).expect("plan");
+        format_with_plan(&mut dev as &mut dyn BlockIo, &plan).expect("format_with_plan");
+        let mut head = vec![0u8; 1 << 20];
+        dev.read_exact_at(0, &mut head).expect("read back");
+        assert!(
+            !head.windows(8).any(|w| w == b"EXFAT   "),
+            "an exFAT boot signature survived the format"
+        );
+        assert!(head[512..8192].iter().all(|&b| b == 0), "sectors 1-15 of $Boot are not zero");
+    }
 
     /// What `format_with_plan` wrote is the plan, as a reader that is not
     /// this crate's -- the upstream `ntfs` crate -- finds it.

@@ -79,6 +79,9 @@ fn walk<T: Read + Seek>(ntfs: &Ntfs, fs: &mut T, dir: &NtfsFile, c: &mut Counts,
                 let item = item.map_err(|e| e.to_string())?;
                 let attr = item.to_attribute().map_err(|e| e.to_string())?;
                 let mut value = attr.value(fs).map_err(|e| e.to_string())?;
+                if std::env::var_os("WALK_INDEX_SIZES").is_some() && key.data_size() != value.len() {
+                    println!("index-size-mismatch {path}/{name} index={} real={}", key.data_size(), value.len());
+                }
                 // read only the first and last 64 KB: enough to resolve the run list
                 let mut buf = vec![0u8; 1 << 16];
                 let n = value.read(fs, &mut buf).map_err(|e| e.to_string())?;

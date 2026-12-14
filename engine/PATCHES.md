@@ -59,3 +59,9 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    after every write reached the disk, so a write cut off part way leaves the volume asking
    Windows for a full check. The read-write mount checks still refuse a dirty volume, except
    the one volume (by serial) whose flag this process set itself.
+9. `add_file_name_io` (src/write.rs): a name added by a move or a hard link gets the file's
+   sizes in its directory entry. It was written with size 0, which Windows `dir` and Explorer
+   show until something on Windows opens the file. Found by Windows on a real USB stick.
+10. `format_with_plan` (src/mkfs.rs): the first MiB is zeroed before the volume is written, so
+   a previous file system leaves no boot signature behind. An exFAT backup boot region at
+   sectors 12..24 made macOS call a freshly formatted stick exFAT.

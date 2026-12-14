@@ -223,6 +223,9 @@ fn walk<T: Read + Seek>(ntfs: &Ntfs, fs: &mut T, dir: &NtfsFile, prefix: &str, o
                 bytes.extend_from_slice(&buf[..n]);
             }
             assert_eq!(bytes.len() as u64, value.len(), "{path}: short read");
+            // Windows `dir` and Explorer show the size the directory entry
+            // carries, not the file's own: the two must agree.
+            assert_eq!(key.data_size(), value.len(), "{path}: directory entry size differs from the file");
             out.insert(path, Some(bytes));
         }
     }
