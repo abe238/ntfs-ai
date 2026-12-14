@@ -33,12 +33,41 @@ the whole drive, and without digging out an old Windows computer to boot it up.
   <img src="assets/brand/memories.jpg" alt="Old photos, a home video, a burned CD and a recipe card, rediscovered" width="80%">
 </p>
 
-> "Find every photo from the 2000s on my old drive and copy them to my Mac."
+### What it looks like
+
+You just talk to your agent. It does the careful work.
+
+> **You:** Find every photo from the 2000s on my old drive and copy them to my Mac.
+>
+> **Agent:** Your drive "OLD PC" has 1,284 photos from 2000 to 2009, mostly in My Pictures. I'll copy
+> them to Pictures/Recovered on your Mac and check each copy. Nothing on the drive will change. Go ahead?
+>
+> **You:** Yes.
+>
+> **Agent:** Done. All 1,284 photos are in Pictures/Recovered, sorted by year. The drive is untouched.
+
+> **You:** Delete the old .mp3s in the Music folder. I don't want them anymore.
+>
+> **Agent:** That's 3,402 files, 14 GB. Here's the list. Deleting can't be undone, so please confirm.
+>
+> **You:** Delete them.
+>
+> **Agent:** Done. 14 GB freed, everything else exactly as it was. No reformat, no Windows PC needed.
+
+<sub>These conversations are examples. Your agent's words will vary.</sub>
+
+<details>
+<summary>What the agent runs behind the scenes</summary>
 
 ```sh
 sudo ntfs-ai --json find /dev/disk4s1 / --ext jpg,jpeg --newer 2000 --older 2010 --type f
-sudo ntfs-ai get /dev/disk4s1 "/My Pictures/2004/beach.jpg" ~/Pictures/Recovered/beach.jpg
+sudo ntfs-ai get /dev/disk4s1 "/My Pictures/2004/beach.jpg" ~/Pictures/Recovered/2004/beach.jpg
 ```
+
+One `find` lists every match, then one `get` per photo copies it off. Reading never changes the drive.
+Deleting goes through `batch` with a dry run first. You never have to type any of this.
+
+</details>
 
 Your agent plans, `ntfs-ai` does the disk work, and every change is dry-run first, verified after,
 and undoable where possible. Free, open source, pure Rust. Runs on macOS and Linux, with no driver
