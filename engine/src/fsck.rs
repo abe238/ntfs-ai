@@ -155,6 +155,8 @@ impl BlockIo for PathIo {
     }
 
     fn write_all_at(&mut self, offset: u64, buf: &[u8]) -> Result<(), String> {
+        #[cfg(feature = "crash-test")]
+        crate::block_io::crash_gate(&mut self.file, offset, buf);
         self.file
             .seek(SeekFrom::Start(offset))
             .map_err(|e| format!("seek {offset}: {e}"))?;
@@ -168,6 +170,8 @@ impl BlockIo for PathIo {
     }
 
     fn sync(&mut self) -> Result<(), String> {
+        #[cfg(feature = "crash-test")]
+        crate::block_io::crash_log_sync();
         crate::block_io::sync_file_or_device(&self.file)
     }
 }

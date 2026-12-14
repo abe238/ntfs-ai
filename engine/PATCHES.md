@@ -71,3 +71,11 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    rename or move, as Windows refreshes them when the last handle closes. Windows `dir` and
    Explorer list the entry: a file hidden on the Mac showed as visible, and a copied file showed
    the copy time instead of its own date. Found by Windows on a real USB stick.
+12. `crash_gate` (src/block_io.rs, src/fsck.rs), feature `crash-test`, off by default: power-cut
+   simulation for scripts/tests only. Lets N writes land, then ends the process at write N+1 after
+   landing only part of it, so every cut point of a command can be checked.
+13. `rename_replace_unstamped_io` (src/write.rs): a rename to a longer name in a folder whose index
+   is still all in its record, when the record can't hold it, moves the entry the way an indexed
+   folder does, through the insert that moves the root into INDX blocks. On a Windows-formatted
+   volume (1 KB records) a new folder took about six copied files, since every copy is renamed from
+   a longer temporary name; the seventh was refused with "exceeds record capacity".

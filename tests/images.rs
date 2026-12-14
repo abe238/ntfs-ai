@@ -430,6 +430,24 @@ fn basic_operations_and_unicode_names() {
 }
 
 #[test]
+fn many_short_names_into_a_new_folder() {
+    // put names the copy ".ntfs-ai-partial-<pid>" first, a longer name than
+    // "IMG_0007.JPG". On a Windows-formatted volume (1 KB records) a new
+    // folder's root holds about six names, and the seventh copy was refused
+    // with "exceeds record capacity" (engine patch 13).
+    let s = Scratch::new("shortnames");
+    let img = make_image(&s, 64, 4096);
+    let v = img.to_str().unwrap();
+    let mut m = Model::new();
+    ok(&["mkdir", v, "/DCIM"]);
+    m.insert("/DCIM".into(), None);
+    for i in 0..40 {
+        put_bytes(&s, &img, &pseudo_random(100 + i, i as u64), &format!("/DCIM/IMG_{i:04}.JPG"), &mut m);
+    }
+    check(&img, &m);
+}
+
+#[test]
 fn large_directory_btree() {
     // Thousands of names force a multi-level $INDEX_ALLOCATION B-tree, like
     // the camera and backup folders on real drives.
@@ -588,7 +606,9 @@ fn interrupted_write_leaves_volume_marked() {
     let s = Scratch::new("marked");
     let img = make_image(&s, 256, 4096);
     let v = img.to_str().unwrap();
-    let dirty = |v: &str| ok(&["check", v]).contains("dirty flag: set");
+    // A copy killed part way can also leave problems the check lists (and
+    // exits non-zero for); the dirty flag is what this test is about.
+    let dirty = |v: &str| ntfs_ai(&["check", v]).stdout.contains("dirty flag: set");
     let src = s.path("a.bin");
     fs::write(&src, pseudo_random(1 << 20, 5)).unwrap();
     ok(&["put", v, src.to_str().unwrap(), "/a.bin"]);

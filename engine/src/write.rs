@@ -9562,7 +9562,28 @@ fn rename_replace_unstamped_io<T: BlockIo + ?Sized>(
         &node[entry.record_offset..entry.record_offset + entry.length],
     )?;
 
-    if indexed {
+    // A root-only index that cannot hold the longer name in the record goes
+    // the way an indexed parent does, through the insert that moves the root
+    // into INDX blocks. A new folder on a Windows-formatted volume (1 KB
+    // records) holds about six names in its root, so a rename to a longer
+    // name there, as every `put` makes, was refused. [MacOS-NTFS-Writer patch 13]
+    let root_full = !indexed && {
+        let mut trial = parent_record_bytes.clone();
+        let old_entry = index_io::find_index_entry(&trial, &old_basename, Some(&upcase))?
+            .ok_or_else(|| Error::not_found(format!("old entry '{old_basename}' not found")))?;
+        index_io::remove_index_entry(&mut trial, &old_entry, index_io::BlockKind::IndexRoot)?;
+        match index_io::insert_entry_into_index_root_with_collation(
+            &mut trial,
+            &new_entry_bytes,
+            new_basename,
+            Some(&upcase),
+        ) {
+            Ok(()) => false,
+            Err(e) if e.contains("exceeds record capacity") => true,
+            Err(e) => return Err(e),
+        }
+    };
+    if indexed || root_full {
         let (node, entry) = index_entry_io(
             io,
             parent_rec,

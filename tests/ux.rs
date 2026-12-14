@@ -369,6 +369,10 @@ fn demo_builds_a_clean_sample_volume() {
     let got = s.path("notes.txt");
     ok(&["get", v, "/Documents/notes.txt", got.to_str().unwrap()]);
     assert!(fs::read_to_string(&got).unwrap().starts_with("Hello from ntfs-ai"));
+    // A file that isn't there leaves no empty local file behind.
+    let missing = s.path("missing.txt");
+    fails(&["get", v, "/Documents/nope.txt", missing.to_str().unwrap()], "not found");
+    assert!(!missing.exists(), "a failed get left {}", missing.display());
     assert!(ok(&["check", v]).contains("problems found: 0"));
     ntfsfix_clean(&img);
     // Refuses to overwrite, leaving the first image alone.

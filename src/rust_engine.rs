@@ -394,20 +394,29 @@ pub(crate) fn exec(fs: &Filesystem, cmd: &str, dev: &str, rest: &[String], long:
             }
         }
         "get" => {
+            // Look the file up first: a missing one leaves no empty local file behind.
+            let size = fs.stat(&rest[0])?.size;
             let mut out = File::options().write(true).create_new(true).open(&rest[1])
                 .map_err(|e| format!("{}: {e}", rest[1]))?;
-            let size = fs.stat(&rest[0])?.size;
-            let mut buf = vec![0u8; 1 << 20];
-            let mut off = 0u64;
-            while off < size {
-                let n = fs.read_file(&rest[0], off, &mut buf)?;
-                if n == 0 {
-                    return Err(format!("{}: short read at {off} of {size}", rest[0]).into());
+            let copied = (|| -> BoxResult<()> {
+                let mut buf = vec![0u8; 1 << 20];
+                let mut off = 0u64;
+                while off < size {
+                    let n = fs.read_file(&rest[0], off, &mut buf)?;
+                    if n == 0 {
+                        return Err(format!("{}: short read at {off} of {size}", rest[0]).into());
+                    }
+                    out.write_all(&buf[..n])?;
+                    off += n as u64;
                 }
-                out.write_all(&buf[..n])?;
-                off += n as u64;
+                out.sync_all()?;
+                Ok(())
+            })();
+            if let Err(e) = copied {
+                // This command made the file; a partial copy must not pass for the file.
+                let _ = std::fs::remove_file(&rest[1]);
+                return Err(e);
             }
-            out.sync_all()?;
         }
         "put" => {
             let (local, target) = (&rest[0], &rest[1]);

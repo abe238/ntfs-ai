@@ -89,6 +89,9 @@ cli = ["dep:clap", "plan-file", "rust-fs-core/cli"]
 # Saving and loading repair plans as files (#905): the SHA-256 that binds a
 # plan to its source and checks the file. The command-line tools turn it on.
 plan-file = []
+# Power-cut simulation for tests only: see `crash_gate` in src/block_io.rs.
+# [MacOS-NTFS-Writer patch 12]
+crash-test = []
 # Test-only: builds `rust-ntfs`, the test matrix's driver (see its target
 # above). Nothing a consumer or a user installs turns it on.
 harness = []

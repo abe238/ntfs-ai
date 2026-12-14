@@ -255,6 +255,44 @@ impl Drop for PathIo {
     }
 }
 
+/// Power-cut simulation for tests [MacOS-NTFS-Writer patch 12]. Built only
+/// with the `crash-test` feature. `NTFSW_CUT_AFTER_WRITES=N` lets N writes
+/// land, then ends the process (exit code 86) at write N+1 after landing only
+/// its first `NTFSW_CUT_TORN` bytes (default 0): what a drive pulled at that
+/// moment keeps, if it kept writes in order. `NTFSW_COUNT_WRITES=<file>`
+/// appends one line per write instead, to learn N, and `sync` per flush.
+#[cfg(feature = "crash-test")]
+pub(crate) fn crash_log_sync() {
+    if let Some(path) = std::env::var_os("NTFSW_COUNT_WRITES") {
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "sync");
+        }
+    }
+}
+
+#[cfg(feature = "crash-test")]
+pub(crate) fn crash_gate(file: &mut File, offset: u64, buf: &[u8]) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, Ordering::SeqCst);
+    if let Some(path) = std::env::var_os("NTFSW_COUNT_WRITES") {
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{offset} {}", buf.len());
+        }
+    }
+    let Some(cut) = std::env::var("NTFSW_CUT_AFTER_WRITES").ok().and_then(|v| v.parse::<u64>().ok()) else {
+        return;
+    };
+    if n == cut {
+        let torn = std::env::var("NTFSW_CUT_TORN").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+        if torn > 0 && file.seek(SeekFrom::Start(offset)).is_ok() {
+            let _ = file.write_all(&buf[..torn.min(buf.len())]);
+        }
+        let _ = file.sync_all();
+        std::process::exit(86);
+    }
+}
+
 impl BlockIo for PathIo {
     fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), String> {
         self.file
@@ -266,6 +304,8 @@ impl BlockIo for PathIo {
     }
 
     fn write_all_at(&mut self, offset: u64, buf: &[u8]) -> Result<(), String> {
+        #[cfg(feature = "crash-test")]
+        crash_gate(&mut self.file, offset, buf);
         self.file
             .seek(SeekFrom::Start(offset))
             .map_err(|e| format!("seek {offset}: {e}"))?;
@@ -279,6 +319,8 @@ impl BlockIo for PathIo {
     }
 
     fn sync(&mut self) -> Result<(), String> {
+        #[cfg(feature = "crash-test")]
+        crash_log_sync();
         sync_file_or_device(&self.file)
     }
 }

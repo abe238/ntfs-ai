@@ -17,6 +17,11 @@ nfsserve = { path = "vendor/nfsserve" } # 0.11.0 with local fixes: vendor/nfsser
 tokio = { version = "1", features = ["rt", "net", "signal", "time", "macros"] }
 async-trait = "0.1"
 
+[features]
+# Power-cut simulation, for scripts/power-cut.sh only. Build it into its own
+# target dir so the real binary never has it.
+crash-test = ["rust-fs-ntfs/crash-test"]
+
 [dev-dependencies]
 ntfs = "0.4.0"
 
