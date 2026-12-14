@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later (links libntfs-3g; see COPYING in this folder)
  * Test helper: give a file or folder on an NTFS image a DOS 8.3 short name,
- * as Windows does for long names when 8.3 names are on. mkntfs and ntfsw
+ * as Windows does for long names when 8.3 names are on. mkntfs and ntfs-ai
  * never make them, and the tests need volumes that look Windows-made.
- * Built against libntfs-3g by scripts/build-ntfsprogs.sh; not part of ntfsw.
+ * Built against libntfs-3g by scripts/build-ntfsprogs.sh; not part of ntfs-ai.
  *
  * usage: ntfs-set-dosname <image> </path/to/item> <SHORTNAME>
  */

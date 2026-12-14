@@ -98,7 +98,7 @@ fn check_volume(dev: &str) -> BoxResult<()> {
     Ok(())
 }
 
-/// Engine errors for a missing name read like the rest of ntfsw.
+/// Engine errors for a missing name read like the rest of ntfs-ai.
 fn nf(e: impl std::fmt::Display) -> Box<dyn std::error::Error> {
     let m = e.to_string();
     if m.contains("not found") && !m.contains("No such file") {
@@ -336,7 +336,7 @@ fn owner(dev: &str, path: &str) -> BoxResult<()> {
                     ));
                 }
                 _ => {
-                    out!("  entry of type {} that ntfsw does not decode", ace.ace_type);
+                    out!("  entry of type {} that ntfs-ai does not decode", ace.ace_type);
                     aces.push(format!("{{\"type\":{},\"ace_type\":{}}}", crate::json_str(kind), ace.ace_type));
                 }
             }
@@ -578,7 +578,7 @@ fn rescue_drive(source: &str, output: &str, map: Option<&str>, resume: bool) -> 
     out!("image {output}: {} bytes, sha256 {}", exported.bytes, hex(&exported.sha256));
     let spans = &exported.missing;
     if let Some(m) = map {
-        let mut text = format!("# ntfsw rescue map: source {source}, {} bytes; offset length, in bytes, of each range that could not be read\n", exported.bytes);
+        let mut text = format!("# ntfs-ai rescue map: source {source}, {} bytes; offset length, in bytes, of each range that could not be read\n", exported.bytes);
         for (o, l) in spans {
             text.push_str(&format!("{o} {l}\n"));
         }

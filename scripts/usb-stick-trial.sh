@@ -1,5 +1,5 @@
 #!/bin/bash
-# End-to-end trial on a spare USB stick: ERASES it, formats it NTFS with ntfsw,
+# End-to-end trial on a spare USB stick: ERASES it, formats it NTFS with ntfs-ai,
 # then exercises every write path on the real hardware and checks the volume
 # after each stage.
 #
@@ -9,16 +9,16 @@
 # Stages: format, copy a 256 MB file in and back (compared), many small files,
 # find, a batch of moves, undo, label/touch/attrib, Windows-name refusal, then a
 # Finder mount with --write (copy in, read back, eject) and a final check.
-# Any failed check stops the script. Log: ~/ntfsw-trials/usb-<time>.log
+# Any failed check stops the script. Log: ~/ntfs-ai-trials/usb-<time>.log
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-ntfsw="$root/target/release/ntfsw"
+ntfs-ai="$root/target/release/ntfs-ai"
 ntfsfix="$root/target/ntfsprogs/ntfsfix"
 dev="${1:?usage: usb-stick-trial.sh /dev/diskNsM | image}"
 
 user_home=$(eval echo "~${SUDO_USER:-$USER}")
-logdir="$user_home/ntfsw-trials"
+logdir="$user_home/ntfs-ai-trials"
 mkdir -p "$logdir"
 log="$logdir/usb-$(date +%Y%m%d-%H%M%S).log"
 work=$(mktemp -d)
@@ -38,10 +38,10 @@ exec > >(tee -a "$log") 2>&1
 step() { echo; echo "== $(date +%H:%M:%S) $*"; }
 fail() { echo "FAILED: $*"; exit 1; }
 check_clean() {
-    "$ntfsw" check "$dev" > "$work/check.txt" 2>&1 || { cat "$work/check.txt"; fail "ntfsw check ($1)"; }
-    grep -q 'problems found: 0' "$work/check.txt" || { cat "$work/check.txt"; fail "ntfsw check found problems ($1)"; }
+    "$ntfs-ai" check "$dev" > "$work/check.txt" 2>&1 || { cat "$work/check.txt"; fail "ntfs-ai check ($1)"; }
+    grep -q 'problems found: 0' "$work/check.txt" || { cat "$work/check.txt"; fail "ntfs-ai check found problems ($1)"; }
     "$ntfsfix" -n "$dev" > "$work/fix.txt" 2>&1 || { cat "$work/fix.txt"; fail "ntfsfix -n ($1)"; }
-    echo "clean: ntfsw check and ntfsfix -n ($1)"
+    echo "clean: ntfs-ai check and ntfsfix -n ($1)"
 }
 
 flags=()
@@ -55,14 +55,14 @@ if [[ "$dev" == /dev/* ]]; then
     step "unmount $dev"
     diskutil unmount "$dev" || true
     step "format $dev (erases it)"
-    "$ntfsw" format "$dev" --label NTFSTEST --allow-device --erase "$dev"
+    "$ntfs-ai" format "$dev" --label NTFSTEST --allow-device --erase "$dev"
 else
     [ -e "$dev" ] || { truncate -s 2G "$dev"; }
     step "format $dev (image)"
-    "$ntfsw" format "$dev" --label NTFSTEST --force
+    "$ntfs-ai" format "$dev" --label NTFSTEST --force
 fi
 
-serial=$("$ntfsw" info "$dev" | awk '/^serial/{print $2}')
+serial=$("$ntfs-ai" info "$dev" | awk '/^serial/{print $2}')
 [ -n "$serial" ] || fail "no serial after format"
 [[ "$dev" == /dev/* ]] && flags=(--allow-device --expect-serial "$serial")
 echo "serial $serial"
@@ -71,10 +71,10 @@ check_clean "after format"
 step "256 MB file: copy in (verified), read back, compare"
 head -c 268435456 /dev/urandom > "$work/big.bin"
 t0=$(date +%s)
-"$ntfsw" ${flags[@]+"${flags[@]}"} mkdir "$dev" /Test
-"$ntfsw" ${flags[@]+"${flags[@]}"} put "$dev" "$work/big.bin" /Test/big.bin
+"$ntfs-ai" ${flags[@]+"${flags[@]}"} mkdir "$dev" /Test
+"$ntfs-ai" ${flags[@]+"${flags[@]}"} put "$dev" "$work/big.bin" /Test/big.bin
 t1=$(date +%s)
-"$ntfsw" get "$dev" /Test/big.bin "$work/back.bin"
+"$ntfs-ai" get "$dev" /Test/big.bin "$work/back.bin"
 t2=$(date +%s)
 cmp "$work/big.bin" "$work/back.bin" || fail "read-back differs"
 echo "write+verify $((t1 - t0)) s, read $((t2 - t1)) s for 256 MB"
@@ -89,41 +89,41 @@ for i in $(seq 1 200); do
     printf 'photo %d\n' "$i" > "$work/small/IMG_$i.JPG"
     echo "put \"$work/small/IMG_$i.JPG\" /IMG_$i.JPG" >> "$batch"
 done
-"$ntfsw" ${flags[@]+"${flags[@]}"} batch "$dev" "$batch" > "$work/b1.out" || { tail "$work/b1.out"; fail "batch of puts"; }
-n=$("$ntfsw" find "$dev" / --ext jpg --type f | wc -l | tr -d ' ')
+"$ntfs-ai" ${flags[@]+"${flags[@]}"} batch "$dev" "$batch" > "$work/b1.out" || { tail "$work/b1.out"; fail "batch of puts"; }
+n=$("$ntfs-ai" find "$dev" / --ext jpg --type f | wc -l | tr -d ' ')
 [ "$n" = 200 ] || fail "find saw $n JPGs, expected 200"
 echo "find: 200 JPGs"
 check_clean "after small files"
 
 step "batch of 200 moves into year folders, then undo"
-"$ntfsw" find "$dev" / --type f > "$work/before.txt"
+"$ntfs-ai" find "$dev" / --type f > "$work/before.txt"
 : > "$work/b2.txt"
 for i in $(seq 1 200); do echo "mv /IMG_$i.JPG /Photos/$((2015 + i % 10))/IMG_$i.JPG" >> "$work/b2.txt"; done
-"$ntfsw" ${flags[@]+"${flags[@]}"} --dry-run batch "$dev" "$work/b2.txt" > /dev/null
+"$ntfs-ai" ${flags[@]+"${flags[@]}"} --dry-run batch "$dev" "$work/b2.txt" > /dev/null
 t0=$(date +%s)
-"$ntfsw" ${flags[@]+"${flags[@]}"} batch "$dev" "$work/b2.txt" > "$work/b2.out" || { tail "$work/b2.out"; fail "batch of moves"; }
+"$ntfs-ai" ${flags[@]+"${flags[@]}"} batch "$dev" "$work/b2.txt" > "$work/b2.out" || { tail "$work/b2.out"; fail "batch of moves"; }
 echo "200 moves in $(( $(date +%s) - t0 )) s"
-[ "$("$ntfsw" find "$dev" /Photos/2020 --type f | wc -l | tr -d ' ')" = 20 ] || fail "2020 folder should hold 20"
+[ "$("$ntfs-ai" find "$dev" /Photos/2020 --type f | wc -l | tr -d ' ')" = 20 ] || fail "2020 folder should hold 20"
 check_clean "after moves"
-"$ntfsw" ${flags[@]+"${flags[@]}"} undo "$dev" > "$work/undo.out" || { tail "$work/undo.out"; fail "undo"; }
-"$ntfsw" find "$dev" / --type f > "$work/after.txt"
+"$ntfs-ai" ${flags[@]+"${flags[@]}"} undo "$dev" > "$work/undo.out" || { tail "$work/undo.out"; fail "undo"; }
+"$ntfs-ai" find "$dev" / --type f > "$work/after.txt"
 diff <(cut -f1,2 "$work/before.txt") <(cut -f1,2 "$work/after.txt") || fail "undo did not restore the tree"
 echo "undo restored all 200 files"
 check_clean "after undo"
 
 step "label, touch, attrib, and a refused Windows name"
-"$ntfsw" ${flags[@]+"${flags[@]}"} label "$dev" "NTFS TEST"
-"$ntfsw" ${flags[@]+"${flags[@]}"} touch "$dev" /IMG_1.JPG --mtime 1239544980
-"$ntfsw" ls "$dev" / -l | grep -q "2009-04-12 14:03 IMG_1.JPG" || fail "touch date not shown by ls -l"
-"$ntfsw" ${flags[@]+"${flags[@]}"} attrib "$dev" /IMG_2.JPG +h
-if "$ntfsw" ${flags[@]+"${flags[@]}"} mkdir "$dev" "/bad:name" 2>/dev/null; then fail "a Windows-unsafe name was accepted"; fi
+"$ntfs-ai" ${flags[@]+"${flags[@]}"} label "$dev" "NTFS TEST"
+"$ntfs-ai" ${flags[@]+"${flags[@]}"} touch "$dev" /IMG_1.JPG --mtime 1239544980
+"$ntfs-ai" ls "$dev" / -l | grep -q "2009-04-12 14:03 IMG_1.JPG" || fail "touch date not shown by ls -l"
+"$ntfs-ai" ${flags[@]+"${flags[@]}"} attrib "$dev" /IMG_2.JPG +h
+if "$ntfs-ai" ${flags[@]+"${flags[@]}"} mkdir "$dev" "/bad:name" 2>/dev/null; then fail "a Windows-unsafe name was accepted"; fi
 echo "label, touch, attrib ok; bad name refused"
 check_clean "after metadata"
 
 step "Finder mount with --write: copy in, read back, eject"
 if [[ "$dev" == /dev/* ]]; then mnt="/Volumes/NTFSTEST-trial"; else mnt="$work/mnt"; fi
 mkdir -p "$mnt"
-"$ntfsw" ${flags[@]+"${flags[@]}"} mount --write "$dev" "$mnt" > "$work/mount.out" 2>&1 &
+"$ntfs-ai" ${flags[@]+"${flags[@]}"} mount --write "$dev" "$mnt" > "$work/mount.out" 2>&1 &
 mount_pid=$!
 for _ in $(seq 1 60); do mount | grep -q " on $(cd "$mnt" && pwd -P) " && break; sleep 0.5; done
 mount | grep -q " on $(cd "$mnt" && pwd -P) " || { cat "$work/mount.out"; fail "mount did not appear"; }
@@ -136,9 +136,9 @@ diskutil unmount "$mnt" || umount "$mnt"
 wait "$mount_pid" || { cat "$work/mount.out"; fail "mount exited with an error"; }
 mount_pid=""
 cat "$work/mount.out"
-"$ntfsw" get "$dev" /Test/from-finder.bin "$work/m2.bin"
+"$ntfs-ai" get "$dev" /Test/from-finder.bin "$work/m2.bin"
 cmp "$work/m.bin" "$work/m2.bin" || fail "file copied through Finder differs on the drive"
-if "$ntfsw" find "$dev" / --name '._*' | grep -q .; then fail "Mac ._ files reached the drive"; fi
+if "$ntfs-ai" find "$dev" / --name '._*' | grep -q .; then fail "Mac ._ files reached the drive"; fi
 echo "mount: 50 MB copy and folder ok, no ._ files on the drive"
 check_clean "after Finder mount"
 

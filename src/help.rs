@@ -1,4 +1,4 @@
-//! `ntfsw help [--json]`: the usage text, or every command as data for a
+//! `ntfs-ai help [--json]`: the usage text, or every command as data for a
 //! program (an AI agent) to read: name, arguments, its own flags, whether it
 //! changes the volume, and one line on what it does.
 
@@ -45,9 +45,9 @@ pub const COMMANDS: &[Command] = &[
     c("format", "<image-or-device>", &["--label <label>", "--cluster <bytes>", "--force", "--erase <device>", "--dry-run", "--allow-device"], true, "make a new, empty NTFS volume (erases the target)"),
     c("drives", "", &[], false, "list attached NTFS partitions (macOS, needs sudo)"),
     c("open", "<device>", &["--write"], false, "mount a drive in Finder in one step (macOS)"),
-    c("autostart", "install|uninstall|status", &[], false, "a LaunchAgent that offers `ntfsw open` when an NTFS drive is plugged in (macOS)"),
+    c("autostart", "install|uninstall|status", &[], false, "a LaunchAgent that offers `ntfs-ai open` when an NTFS drive is plugged in (macOS)"),
     c("demo", "[path]", &[], false, "make a small sample NTFS image to try commands on"),
-    c("uninstall", "", &["--dry-run"], false, "remove what ntfsw created on this account"),
+    c("uninstall", "", &["--dry-run"], false, "remove what ntfs-ai created on this account"),
     c("mount", "<volume> [mountpoint]", &["--write", "--allow-device", "--expect-serial <serial>"], false, "show the volume in Finder; read-only unless --write"),
     c("check", "<volume>", &[], false, "read-only check of the volume's structures"),
     c("replay-log", "<volume>", &["--undo <file>", "--dry-run"], true, "redo what the Windows journal holds, saving what it overwrites to <file>"),

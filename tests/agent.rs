@@ -23,7 +23,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let p = std::env::temp_dir().join(format!("ntfsw-agent-{}-{}", name, std::process::id()));
+        let p = std::env::temp_dir().join(format!("ntfs-ai-agent-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(p.join("home")).unwrap();
         Scratch(p)
@@ -37,9 +37,9 @@ impl Scratch {
     /// The undo logs this test's runs keep (under its fake home).
     fn undo_logs(&self) -> Vec<PathBuf> {
         let dir = if cfg!(target_os = "macos") {
-            self.home().join("Library/Application Support/ntfsw/undo")
+            self.home().join("Library/Application Support/ntfs-ai/undo")
         } else {
-            self.home().join(".local/state/ntfsw/undo")
+            self.home().join(".local/state/ntfs-ai/undo")
         };
         let mut v: Vec<PathBuf> = fs::read_dir(dir).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
         v.sort();
@@ -60,10 +60,10 @@ struct Run {
     stderr: String,
 }
 
-/// Run ntfsw with HOME in the scratch folder (so undo logs and crash notes stay there),
+/// Run ntfs-ai with HOME in the scratch folder (so undo logs and crash notes stay there),
 /// feeding `stdin` if given.
 fn run(s: &Scratch, args: &[&str], stdin: Option<&str>) -> Run {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ntfsw"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ntfs-ai"))
         .args(args)
         .env("HOME", s.home())
         .env_remove("SUDO_USER")
@@ -82,7 +82,7 @@ fn run(s: &Scratch, args: &[&str], stdin: Option<&str>) -> Run {
 
 fn ok(s: &Scratch, args: &[&str]) -> String {
     let r = run(s, args, None);
-    assert!(r.ok, "ntfsw {:?} failed: {}{}", args, r.stderr, r.stdout);
+    assert!(r.ok, "ntfs-ai {:?} failed: {}{}", args, r.stderr, r.stdout);
     r.stdout
 }
 
@@ -101,7 +101,7 @@ fn make_image(s: &Scratch, name: &str) -> PathBuf {
     img
 }
 
-/// ntfs-3g's checker and ntfsw's own must both find nothing wrong.
+/// ntfs-3g's checker and ntfs-ai's own must both find nothing wrong.
 fn clean(s: &Scratch, img: &Path) {
     let out = Command::new(tools().join("ntfsfix")).arg("-n").arg(img).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
@@ -293,7 +293,7 @@ fn batch_stops_at_the_first_failure() {
     clean(&s, &img);
 }
 
-/// Like `ntfsw batch ... | head` after head has quit: the batch still finishes and closes its
+/// Like `ntfs-ai batch ... | head` after head has quit: the batch still finishes and closes its
 /// write session, instead of stopping part way with the volume marked for a check.
 #[test]
 fn batch_finishes_when_stdout_is_closed() {
@@ -301,7 +301,7 @@ fn batch_finishes_when_stdout_is_closed() {
     let img = make_image(&s, "vol.img");
     let v = img.to_str().unwrap();
     let text: String = (0..50).map(|i| format!("mkdir /d{i}\n")).collect();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ntfsw"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ntfs-ai"))
         .args(["batch", v])
         .env("HOME", s.home())
         .env_remove("SUDO_USER")
@@ -567,12 +567,12 @@ fn codes_for_device_refusals() {
         let e: Box<dyn std::error::Error> = m.into();
         ux::error_code(e.as_ref())
     };
-    assert_eq!(c("/dev/disk4s1 (label \"Photos\") is on the protected list /Users/x/.config/ntfsw/protected-volumes; refusing to write"), "protected");
+    assert_eq!(c("/dev/disk4s1 (label \"Photos\") is on the protected list /Users/x/.config/ntfs-ai/protected-volumes; refusing to write"), "protected");
     assert_eq!(c("/dev/disk4s1 has serial 1A2B (label \"is mounted at \"), not 99; refusing to write"), "serial_mismatch");
     assert_eq!(c("/dev/disk4s1 is mounted at /Volumes/X; unmount it first (diskutil unmount)"), "mounted");
     assert_eq!(c(&ux::fda_message("/dev/disk4s1")), "full_disk_access");
     assert_eq!(c(&ux::bitlocker_message("/dev/disk4s1")), "bitlocker");
-    assert_eq!(c("/dev/disk4s1 is already open in ntfsw (mounted, or another command is writing); eject it or wait, then change it again"), "busy");
+    assert_eq!(c("/dev/disk4s1 is already open in ntfs-ai (mounted, or another command is writing); eject it or wait, then change it again"), "busy");
     assert_eq!(c("writing to a device needs --expect-serial; this volume's is 1A (label \"x\")"), "invalid_args");
     assert_eq!(c("/is mounted at x: File exists"), "exists", "a name that quotes another message");
     assert_eq!(c("/a: needs 2.0 MB but the volume has 1.0 MB free"), "no_space");

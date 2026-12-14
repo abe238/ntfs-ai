@@ -1,4 +1,4 @@
-//! A small, polite crash report. When ntfsw panics it saves a short note
+//! A small, polite crash report. When ntfs-ai panics it saves a short note
 //! (version, system, command name, where in the code, and the panic message
 //! with every path, quoted name and long number removed). The next time it
 //! runs it prints a link that opens a pre-filled GitHub issue, once, and
@@ -17,9 +17,9 @@ pub(crate) const COMMANDS: &[&str] = &[
 pub(crate) fn note_path() -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
     Some(if cfg!(target_os = "macos") {
-        home.join("Library/Logs/ntfsw/last-crash.txt")
+        home.join("Library/Logs/ntfs-ai/last-crash.txt")
     } else {
-        home.join(".local/state/ntfsw/last-crash.txt")
+        home.join(".local/state/ntfs-ai/last-crash.txt")
     })
 }
 
@@ -112,7 +112,7 @@ pub fn install(cmd: Option<&str>) {
             }
         }
         default(info);
-        eprintln!("ntfsw: this is a bug. Next time you run ntfsw it will show a link to report it.");
+        eprintln!("ntfs-ai: this is a bug. Next time you run ntfs-ai it will show a link to report it.");
     }));
 }
 
@@ -130,12 +130,12 @@ pub fn offer_report() {
     let Some(p) = note_path() else { return };
     let Ok(note) = std::fs::read_to_string(&p) else { return };
     let _ = std::fs::remove_file(&p);
-    let title = format!("Crash in {}", note.lines().find_map(|l| l.strip_prefix("at: ")).unwrap_or("ntfsw"));
+    let title = format!("Crash in {}", note.lines().find_map(|l| l.strip_prefix("at: ")).unwrap_or("ntfs-ai"));
     let body = format!(
-        "ntfsw crashed. This report holds no file names, drive names or paths.\n\n```\n{note}```\n\nWhat were you doing? (optional)\n"
+        "ntfs-ai crashed. This report holds no file names, drive names or paths.\n\n```\n{note}```\n\nWhat were you doing? (optional)\n"
     );
     let url = format!("{ISSUES}?title={}&body={}", encode(&title), encode(&body));
-    eprintln!("ntfsw: we noticed ntfsw crashed last time. The report holds no file names, paths or");
+    eprintln!("ntfs-ai: we noticed ntfs-ai crashed last time. The report holds no file names, paths or");
     eprintln!("drive serials:\n\n{}", note.lines().map(|l| format!("    {l}")).collect::<Vec<_>>().join("\n"));
     use std::io::IsTerminal;
     let ask = std::io::stdin().is_terminal() && std::io::stderr().is_terminal() && !crate::json_mode();

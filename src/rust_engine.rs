@@ -176,7 +176,7 @@ pub(crate) fn check_space(fs: &Filesystem, dev: &str, len: u64, target: &str) ->
     }
     let msg = format!("{target}: after this copy {}, under {pct}%; the copy may fail or slow down", low.join(" and "));
     if !crate::json_mode() && std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
-        eprint!("ntfsw: {msg}. Go on anyway? [y/N] ");
+        eprint!("ntfs-ai: {msg}. Go on anyway? [y/N] ");
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
         if matches!(answer.trim(), "y" | "Y" | "yes") {
@@ -328,7 +328,7 @@ pub fn run(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()> {
             if result.is_ok() {
                 return Err(e);
             }
-            eprintln!("ntfsw: {e}");
+            eprintln!("ntfs-ai: {e}");
         }
     }
     result
@@ -345,7 +345,7 @@ pub(crate) fn end_write_session(dev: &str, succeeded: bool) -> BoxResult<()> {
         let mut ro = fs_ntfs::block_io::PathIo::open_ro(path)?;
         let clean = fs_ntfs::fsck::check_io(&mut ro).map(|r| r.findings.is_empty()).unwrap_or(false);
         if !clean {
-            eprintln!("ntfsw: the volume stays marked for a full check: run chkdsk on Windows before writing to it again");
+            eprintln!("ntfs-ai: the volume stays marked for a full check: run chkdsk on Windows before writing to it again");
             return Ok(());
         }
     }
@@ -427,7 +427,7 @@ pub(crate) fn exec(fs: &Filesystem, cmd: &str, dev: &str, rest: &[String], long:
             // is created under its real name first, so a name the volume
             // cannot hold is refused before anything is copied.
             let (parent, base) = split(target)?;
-            let part_base = format!(".ntfsw-partial-{}", std::process::id());
+            let part_base = format!(".ntfs-ai-partial-{}", std::process::id());
             let part = if parent == "/" { format!("/{part_base}") } else { format!("{parent}/{part_base}") };
             if exists(&fs, &part) {
                 return Err(format!("{part} already exists; remove it first").into());
@@ -536,7 +536,7 @@ pub fn replay_log(dev: &str, dry_run: bool, serial: &str, undo: Option<&str>) ->
     drop(io);
     let undo = undo.ok_or("replay-log needs --undo <new file> to save what it overwrites; nothing written")?;
     save_undo(undo, serial, &writes)?;
-    out!("undo saved: {undo} (restore with: ntfsw undo-replay <volume> {undo})");
+    out!("undo saved: {undo} (restore with: ntfs-ai undo-replay <volume> {undo})");
 
     probe_device_flush(dev)?;
     let r = fs_ntfs::fsck::replay_logfile(path)?;
@@ -590,7 +590,7 @@ fn save_undo(file: &str, serial: &str, writes: &[&fs_ntfs::repair_plan::PlannedW
 /// clobbered) and the serial matches.
 pub fn undo_replay(dev: &str, serial: &str, file: &str) -> BoxResult<()> {
     let data = std::fs::read(file)?;
-    let bad = || -> Box<dyn std::error::Error> { format!("{file} is not an ntfsw undo file").into() };
+    let bad = || -> Box<dyn std::error::Error> { format!("{file} is not an ntfs-ai undo file").into() };
     let mut p = data.strip_prefix(UNDO_MAGIC).ok_or_else(bad)?;
     let mut take = |n: usize| -> BoxResult<&[u8]> {
         if p.len() < n { return Err(bad()); }

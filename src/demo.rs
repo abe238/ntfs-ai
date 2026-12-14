@@ -1,4 +1,4 @@
-//! `ntfsw demo [path]`: make a small sample NTFS image to try the commands on.
+//! `ntfs-ai demo [path]`: make a small sample NTFS image to try the commands on.
 
 use crate::BoxResult;
 use std::path::Path;
@@ -13,7 +13,7 @@ const DIRS: &[&str] = &["/Photos", "/Photos/2009", "/Photos/2024", "/Documents",
 const FILES: &[(&str, &str)] = &[
     ("/Photos/2009/README.txt", "Summer 2009. The old camera's photos go here.\n"),
     ("/Photos/2024/README.txt", "Photos from this year.\n"),
-    ("/Documents/notes.txt", "Hello from ntfsw. This file lives on an NTFS volume.\n"),
+    ("/Documents/notes.txt", "Hello from ntfs-ai. This file lives on an NTFS volume.\n"),
     ("/Mamá's recipes/flan.txt", "Flan: 5 eggs, 1 can of milk, sugar. Bake in a water bath.\n"),
 ];
 
@@ -27,22 +27,22 @@ fn shell_word(p: &str) -> String {
 }
 
 /// Run this same binary on the image, so every file goes in through the normal write path.
-fn ntfsw(args: &[&str]) -> BoxResult<()> {
+fn ntfs_ai(args: &[&str]) -> BoxResult<()> {
     let out = Command::new(std::env::current_exe()?).args(args).stdin(Stdio::null()).output()?;
     if !out.status.success() {
-        return Err(format!("ntfsw {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim()).into());
+        return Err(format!("ntfs-ai {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim()).into());
     }
     Ok(())
 }
 
 fn fill(img: &str) -> BoxResult<()> {
     for d in DIRS {
-        ntfsw(&["mkdir", img, d])?;
+        ntfs_ai(&["mkdir", img, d])?;
     }
-    let src = std::env::temp_dir().join(format!("ntfsw-demo-{}.txt", std::process::id()));
+    let src = std::env::temp_dir().join(format!("ntfs-ai-demo-{}.txt", std::process::id()));
     let result = FILES.iter().try_for_each(|(path, text)| {
         std::fs::write(&src, text)?;
-        ntfsw(&["put", img, &src.to_string_lossy(), path])
+        ntfs_ai(&["put", img, &src.to_string_lossy(), path])
     });
     let _ = std::fs::remove_file(&src);
     result
@@ -50,9 +50,9 @@ fn fill(img: &str) -> BoxResult<()> {
 
 pub fn run(args: &[String], dry_run: bool) -> BoxResult<()> {
     let path = match args {
-        [] => "./ntfsw-demo.img",
+        [] => "./ntfs-ai-demo.img",
         [p] => p.as_str(),
-        _ => return Err("usage: ntfsw demo [path]; see --help".into()),
+        _ => return Err("usage: ntfs-ai demo [path]; see --help".into()),
     };
     if std::fs::symlink_metadata(path).is_ok() {
         return Err(format!("{path} already exists; pick another path or delete it first").into());
@@ -71,10 +71,10 @@ pub fn run(args: &[String], dry_run: bool) -> BoxResult<()> {
     let img = shell_word(&full);
     out!("created {full}: {} MB (sparse), label DEMO, with Photos, Documents and Mamá's recipes", SIZE >> 20);
     out!("Try these:");
-    out!("  ntfsw info {img}");
-    out!("  ntfsw ls {img} / -l");
-    out!("  ntfsw get {img} /Documents/notes.txt ./notes.txt");
-    out!("  ntfsw put {img} ./some-file.txt /Documents/some-file.txt");
-    out!("  ntfsw mount --write {img}");
+    out!("  ntfs-ai info {img}");
+    out!("  ntfs-ai ls {img} / -l");
+    out!("  ntfs-ai get {img} /Documents/notes.txt ./notes.txt");
+    out!("  ntfs-ai put {img} ./some-file.txt /Documents/some-file.txt");
+    out!("  ntfs-ai mount --write {img}");
     Ok(())
 }

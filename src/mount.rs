@@ -85,7 +85,7 @@ impl State {
             match self.fs.stat(&path) {
                 Ok(a) if a.size > size => {
                     if let Err(e) = self.fs.truncate(&path, size) {
-                        eprintln!("ntfsw mount: trimming {path}: {e}");
+                        eprintln!("ntfs-ai mount: trimming {path}: {e}");
                     }
                 }
                 _ => {}
@@ -120,7 +120,7 @@ fn name_of(f: &filename3) -> Result<String, nfsstat3> {
 fn windows_name(name: &str) -> Result<(), nfsstat3> {
     match crate::names::refusal(name) {
         Some(msg) => {
-            eprintln!("ntfsw mount: {msg}");
+            eprintln!("ntfs-ai mount: {msg}");
             Err(nfsstat3::NFS3ERR_INVAL)
         }
         None => Ok(()),
@@ -143,7 +143,7 @@ fn err(e: impl std::fmt::Display) -> nfsstat3 {
     } else if l.contains("invalid") || l.contains("reserved") || l.contains("cannot address") {
         nfsstat3::NFS3ERR_INVAL
     } else {
-        eprintln!("ntfsw mount: {m}");
+        eprintln!("ntfs-ai mount: {m}");
         nfsstat3::NFS3ERR_IO
     }
 }
@@ -655,7 +655,7 @@ fn unmount(mountpoint: &Path, force: bool) -> bool {
 }
 
 /// Linux has NTFS read-write in the kernel (ntfs3 since 5.15), so there the
-/// system mounts the volume itself and ntfsw does not serve it.
+/// system mounts the volume itself and ntfs-ai does not serve it.
 #[cfg(target_os = "linux")]
 pub fn mount(dev: &str, mountpoint: Option<&str>, writable: bool) -> BoxResult<()> {
     let label = Filesystem::mount(dev)?.volume_info()?.volume_name;
@@ -750,7 +750,7 @@ pub fn mount(dev: &str, mountpoint: Option<&str>, writable: bool) -> BoxResult<(
             fs_ntfs::fsck::end_write_session_io(&mut io)?;
             out!("unmounted {label}; the drive checks clean and is safe to unplug");
         } else {
-            eprintln!("ntfsw: the volume stays marked for a full check: run chkdsk on Windows before writing to it again");
+            eprintln!("ntfs-ai: the volume stays marked for a full check: run chkdsk on Windows before writing to it again");
         }
     } else {
         out!("unmounted {label}");
@@ -814,14 +814,14 @@ fn serve(server: NtfsNfs, state: Arc<Mutex<State>>, mountpoint: &Path, writable:
                 let mp = mountpoint.to_path_buf();
                 let ok = tokio::task::spawn_blocking(move || unmount(&mp, false)).await.unwrap_or(false);
                 if !ok {
-                    eprintln!("ntfsw: {} is busy; close what is using it, then eject it", mountpoint.display());
+                    eprintln!("ntfs-ai: {} is busy; close what is using it, then eject it", mountpoint.display());
                     stop.store(0, Ordering::Relaxed);
                     continue;
                 }
                 break;
             }
             if !Path::new(dev).exists() {
-                eprintln!("ntfsw: {dev} went away; unmounting");
+                eprintln!("ntfs-ai: {dev} went away; unmounting");
                 let mp = mountpoint.to_path_buf();
                 let _ = tokio::task::spawn_blocking(move || unmount(&mp, true)).await;
                 break;

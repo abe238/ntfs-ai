@@ -2,13 +2,13 @@
 # First write to a real NTFS volume, done as safely as we know how.
 #
 #   diskutil unmount /dev/diskNsM
-#   sudo target/release/ntfsw info /dev/diskNsM          (shows the label and NTFS serial)
+#   sudo target/release/ntfs-ai info /dev/diskNsM          (shows the label and NTFS serial)
 #   sudo scripts/real-drive-trial.sh /dev/diskNsM <serial>
 #   scripts/real-drive-trial.sh some.img                  (rehearsal on an image, no sudo)
 #
 # 1. Checks the volume read-only: refuses a mounted volume, a serial that does
 #    not match the one given (disk numbers change when drives are replugged), a
-#    volume on ~/.config/ntfsw/protected-volumes, and a volume Windows left
+#    volume on ~/.config/ntfs-ai/protected-volumes, and a volume Windows left
 #    hibernated, dirty or with an unclean journal. Any problem stops the script
 #    here with nothing written; the serial you gave is the go-ahead.
 # 2. Saves the volume's metadata (MFT, directories, bitmaps) with ntfsclone.
@@ -29,30 +29,30 @@
 #    deletes it, and checks the drive again. A refusal here is reported, not
 #    fatal: nothing is written when a copy is refused.
 #
-# Everything is logged to ~/ntfsw-trials/trial-<time>.log.
+# Everything is logged to ~/ntfs-ai-trials/trial-<time>.log.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 tools="$root/target/ntfsprogs"
-ntfsw="$root/target/release/ntfsw"
+ntfs-ai="$root/target/release/ntfs-ai"
 walk="$root/target/release/examples/walk"
 prep_clone="$root/target/release/examples/prep_clone"
 target="${1:?usage: real-drive-trial.sh /dev/diskNsM <serial> | image}"
 serial="${2:-}"
 
-for b in "$tools/ntfsclone" "$tools/ntfsfix" "$tools/ntfsresize" "$ntfsw" "$walk" "$prep_clone"; do
+for b in "$tools/ntfsclone" "$tools/ntfsfix" "$tools/ntfsresize" "$ntfs-ai" "$walk" "$prep_clone"; do
     [ -x "$b" ] || { echo "missing $b: run scripts/build-ntfsprogs.sh and cargo build --release --bins --examples"; exit 1; }
 done
 
 home_dir=$(eval echo "~${SUDO_USER:-$USER}")
-out_dir="${NTFSW_TRIALS_DIR:-$home_dir/ntfsw-trials}"
+out_dir="${NTFSW_TRIALS_DIR:-$home_dir/ntfs-ai-trials}"
 stamp=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$out_dir"
 # under sudo, hand the logs and backups back to the user however the script ends
 [ -n "${SUDO_USER:-}" ] && trap 'chown -R "$SUDO_USER" "$out_dir"' EXIT
 log="$out_dir/trial-$stamp.log"
 exec > >(tee -a "$log") 2>&1
-echo "== ntfsw real-drive trial $stamp"
+echo "== ntfs-ai real-drive trial $stamp"
 echo "target: $target"
 
 step() { echo; echo "== $*"; }
@@ -72,19 +72,19 @@ dev="$target"
 dev_flags=()
 if [[ "$target" == /dev/* ]]; then
     is_device=1
-    dev="${target/\/dev\/rdisk//dev/disk}"   # ntfsw uses the buffered block node
-    [ -n "$serial" ] || { echo "give the NTFS serial from 'ntfsw info $dev' as the second argument"; exit 1; }
+    dev="${target/\/dev\/rdisk//dev/disk}"   # ntfs-ai uses the buffered block node
+    [ -n "$serial" ] || { echo "give the NTFS serial from 'ntfs-ai info $dev' as the second argument"; exit 1; }
     dev_flags=(--allow-device --expect-serial "$serial")
 fi
 
 step "1. read-only checks"
 echo "engine: rust-fs-ntfs (pure Rust)"
-"$ntfsw" info "$dev"
+"$ntfs-ai" info "$dev"
 # a dry run applies every refusal a real write would: mount, protected list,
 # Windows hibernation, dirty flag, journal
-"$ntfsw" --dry-run mkdir "$dev" "/ntfsw-trial-$stamp"
+"$ntfs-ai" --dry-run mkdir "$dev" "/ntfs-ai-trial-$stamp"
 if [ "$is_device" = 1 ]; then
-    got=$("$ntfsw" info "$dev" | awk '/^serial/{print $2}')
+    got=$("$ntfs-ai" info "$dev" | awk '/^serial/{print $2}')
     if [ "$(echo "$got" | tr a-z A-Z)" != "$(echo "$serial" | tr a-z A-Z)" ]; then
         echo "serial is $got, not $serial. Stopping, nothing written."
         exit 1
@@ -104,15 +104,15 @@ step "2. metadata backup (reads the volume only)"
 ls -l "$backup"
 
 new_files() {
-    local vol="$1" dir="/ntfsw-trial-$stamp"
+    local vol="$1" dir="/ntfs-ai-trial-$stamp"
     shift
     head -c 1048576 /dev/urandom > "$work/test.bin"
-    "$ntfsw" "$@" mkdir "$vol" "$dir"
-    "$ntfsw" "$@" put "$vol" "$work/test.bin" "$dir/test.bin"
-    "$ntfsw" "$@" mv "$vol" "$dir/test.bin" "$dir/test-renamed.bin"
-    "$ntfsw" ls "$vol" "$dir" -l
-    "$ntfsw" "$@" rm "$vol" "$dir/test-renamed.bin"
-    "$ntfsw" "$@" rm "$vol" "$dir"
+    "$ntfs-ai" "$@" mkdir "$vol" "$dir"
+    "$ntfs-ai" "$@" put "$vol" "$work/test.bin" "$dir/test.bin"
+    "$ntfs-ai" "$@" mv "$vol" "$dir/test.bin" "$dir/test-renamed.bin"
+    "$ntfs-ai" ls "$vol" "$dir" -l
+    "$ntfs-ai" "$@" rm "$vol" "$dir/test-renamed.bin"
+    "$ntfs-ai" "$@" rm "$vol" "$dir"
 }
 
 step "3. rehearsal on a copy of the real metadata"
@@ -132,9 +132,9 @@ nfiles=$(echo "$info" | sed -n 's/^largest-count: //p')
 echo "largest folder has $nfiles files"
 if [ -n "$first" ]; then
     src="${big_dir%/}/$first"
-    "$ntfsw" mv "$clone" "$src" "${big_dir%/}/ntfsw-renamed-$stamp"
-    "$ntfsw" mv "$clone" "${big_dir%/}/ntfsw-renamed-$stamp" "$src"
-    "$ntfsw" rm "$clone" "$src"
+    "$ntfs-ai" mv "$clone" "$src" "${big_dir%/}/ntfs-ai-renamed-$stamp"
+    "$ntfs-ai" mv "$clone" "${big_dir%/}/ntfs-ai-renamed-$stamp" "$src"
+    "$ntfs-ai" rm "$clone" "$src"
     fsck "$clone"
     want_files=$(( $(echo "$before" | awk '{print $5}') - 1 ))
     got_files=$(counts "$clone" | awk '{print $5}')
@@ -158,9 +158,9 @@ if [ "$is_device" = 1 ]; then
     step "6. speed (one 128 MB test file, created and deleted)"
     head -c 134217728 /dev/urandom > "$work/speed.bin"
     t0=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
-    if "$ntfsw" "${dev_flags[@]}" put "$dev" "$work/speed.bin" "/ntfsw-speed-$stamp.bin"; then
+    if "$ntfs-ai" "${dev_flags[@]}" put "$dev" "$work/speed.bin" "/ntfs-ai-speed-$stamp.bin"; then
         t1=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
-        "$ntfsw" "${dev_flags[@]}" rm "$dev" "/ntfsw-speed-$stamp.bin"
+        "$ntfs-ai" "${dev_flags[@]}" rm "$dev" "/ntfs-ai-speed-$stamp.bin"
         echo "speed: 128 MB written and read back in $(echo "$t1 - $t0" | bc) s, $(echo "scale=1; 128 / ($t1 - $t0)" | bc) MB/s (write plus verify)"
         fsck "$dev"
         [ "$(counts "$dev")" = "$before" ] || { echo "FILE COUNTS DIFFER AFTER THE SPEED TEST"; exit 1; }

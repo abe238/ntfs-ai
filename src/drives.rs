@@ -1,4 +1,4 @@
-//! `ntfsw drives`, `ntfsw open <device>` and `ntfsw autostart`: find NTFS partitions and
+//! `ntfs-ai drives`, `ntfs-ai open <device>` and `ntfs-ai autostart`: find NTFS partitions and
 //! open one in Finder in one step. The parsing and text builders live in drives_parse.rs
 //! (no system access, unit-tested); this file runs the system tools.
 //!
@@ -154,7 +154,7 @@ fn drives() -> BoxResult<()> {
         out!("{}  \"{}\"  {}{}", e.device, e.label, e.size_text, fs_note);
         out!("    {mounted}");
         out!("    serial: {serial_txt}");
-        out!("    protected: {}", if e.protected { "yes (ntfsw will not open or write it)" } else { "no" });
+        out!("    protected: {}", if e.protected { "yes (ntfs-ai will not open or write it)" } else { "no" });
         crate::emit_entry(format!(
             "{{\"device\":{},\"label\":{},\"size_bytes\":{},\"size\":{},\"fs\":{},\"mounted_at\":{},\"read_only\":{},\"uuid\":{},\"serial\":{serial_json},\"serial_status\":{},\"protected\":{}}}",
             json_str(&e.device),
@@ -203,23 +203,23 @@ fn user_from_uid(uid: u32) -> BoxResult<User> {
 
 fn open(args: &[String], write: bool) -> BoxResult<()> {
     if !cfg!(target_os = "macos") {
-        return Err("open is for macOS; on Linux the kernel mounts NTFS itself (use `ntfsw mount`)".into());
+        return Err("open is for macOS; on Linux the kernel mounts NTFS itself (use `ntfs-ai mount`)".into());
     }
     if args.first().map(String::as_str) == Some("--root-helper") {
         return root_helper(&args[1..], write);
     }
-    let [dev_arg] = args else { return Err("usage: ntfsw open <device> [--write], for example ntfsw open /dev/disk4s1".into()) };
+    let [dev_arg] = args else { return Err("usage: ntfs-ai open <device> [--write], for example ntfs-ai open /dev/disk4s1".into()) };
     if dev_arg.starts_with("--") {
         return Err(format!("unknown option {dev_arg}; see --help").into());
     }
     if unsafe { libc::geteuid() } == 0 {
-        return Err("run `ntfsw open` as your normal user, not with sudo: it shows the password dialog itself".into());
+        return Err("run `ntfs-ai open` as your normal user, not with sudo: it shows the password dialog itself".into());
     }
     let dev = normalize_partition(dev_arg);
     if !valid_partition(&dev) {
-        return Err(format!("{dev_arg} is not a partition like /dev/disk4s1 (see `ntfsw drives`)").into());
+        return Err(format!("{dev_arg} is not a partition like /dev/disk4s1 (see `ntfs-ai drives`)").into());
     }
-    let info = diskutil_plist(&["info", "-plist", &dev]).map(|r| parse_disk_info(&r)).map_err(|_| format!("{dev}: diskutil does not know this device (see `ntfsw drives`)"))?;
+    let info = diskutil_plist(&["info", "-plist", &dev]).map(|r| parse_disk_info(&r)).map_err(|_| format!("{dev}: diskutil does not know this device (see `ntfs-ai drives`)"))?;
     if let Some(fs) = info.fs_type.as_deref().filter(|f| *f != "ntfs") {
         return Err(format!("{dev} is {fs}, not NTFS").into());
     }
@@ -232,7 +232,7 @@ fn open(args: &[String], write: bool) -> BoxResult<()> {
     let exe = std::env::current_exe()?.canonicalize()?.to_string_lossy().into_owned();
     let shell = helper_command(&HelperArgs { exe: &exe, dev: &dev, user: &user.name, uid: user.uid, gid: user.gid, home: &user.home, write })?;
     let what = if label.is_empty() { dev.clone() } else { label.clone() };
-    let prompt = format!("ntfsw needs your password to open the Windows drive \"{what}\" in Finder.");
+    let prompt = format!("ntfs-ai needs your password to open the Windows drive \"{what}\" in Finder.");
     out!("{dev}: asking for your password (macOS dialog)...");
     let res = Command::new("/usr/bin/osascript").arg("-e").arg(admin_osascript(&shell, &prompt)).stdin(Stdio::null()).output()?;
     let stdout = String::from_utf8_lossy(&res.stdout).into_owned();
@@ -302,7 +302,7 @@ fn root_helper(args: &[String], write: bool) -> BoxResult<()> {
         format!("{why}{note}").into()
     };
 
-    let log_path = PathBuf::from(&home).join("Library/Logs").join(format!("ntfsw-{}.log", id.serial));
+    let log_path = PathBuf::from(&home).join("Library/Logs").join(format!("ntfs-ai-{}.log", id.serial));
     let opened = std::fs::create_dir_all(log_path.parent().unwrap())
         .and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(&log_path));
     let log = match opened {
@@ -388,14 +388,14 @@ fn autostart(args: &[String]) -> BoxResult<()> {
         ["uninstall"] => autostart_uninstall(),
         ["status"] => autostart_status(),
         ["run"] => autostart_run(),
-        _ => Err("usage: ntfsw autostart install|uninstall|status".into()),
+        _ => Err("usage: ntfs-ai autostart install|uninstall|status".into()),
     }
 }
 
 fn autostart_install() -> BoxResult<()> {
     let path = agent_path()?;
     let exe = std::env::current_exe()?.canonicalize()?.to_string_lossy().into_owned();
-    let log = home()?.join("Library/Logs/ntfsw-autostart.log");
+    let log = home()?.join("Library/Logs/ntfs-ai-autostart.log");
     std::fs::create_dir_all(path.parent().unwrap())?;
     std::fs::write(&path, launch_agent_plist(&exe, &log.to_string_lossy()))?;
     if agents_override().is_some() {
@@ -408,7 +408,7 @@ fn autostart_install() -> BoxResult<()> {
     if !launchctl(&["bootstrap", &domain, &path.to_string_lossy()]) {
         return Err(format!("wrote {} but launchctl could not load it; log out and in, or run: launchctl bootstrap {domain} {}", path.display(), path.display()).into());
     }
-    out!("installed {}: when an NTFS drive appears, a notification offers `ntfsw open <device>`", path.display());
+    out!("installed {}: when an NTFS drive appears, a notification offers `ntfs-ai open <device>`", path.display());
     out!("it never mounts or asks for a password by itself, and nothing stays running");
     Ok(())
 }
@@ -442,13 +442,13 @@ fn autostart_status() -> BoxResult<()> {
     out!("autostart: installed at {}", path.display());
     out!("runs: {exe} autostart run");
     if !std::path::Path::new(&exe).exists() {
-        out!("warning: {exe} no longer exists; run `ntfsw autostart install` again from the current binary");
+        out!("warning: {exe} no longer exists; run `ntfs-ai autostart install` again from the current binary");
     }
     if agents_override().is_some() {
         out!("loaded: not checked ({AGENTS_ENV} is set)");
     } else {
         let loaded = launchctl(&["print", &format!("{}/{AUTOSTART_LABEL}", gui_domain())]);
-        out!("loaded: {}", if loaded { "yes" } else { "no (log out and in, or run `ntfsw autostart install`)" });
+        out!("loaded: {}", if loaded { "yes" } else { "no (log out and in, or run `ntfs-ai autostart install`)" });
     }
     Ok(())
 }
@@ -456,7 +456,7 @@ fn autostart_status() -> BoxResult<()> {
 fn state_file() -> BoxResult<PathBuf> {
     let dir = match std::env::var_os(STATE_ENV) {
         Some(d) => PathBuf::from(d),
-        None => home()?.join("Library/Caches/ntfsw"),
+        None => home()?.join("Library/Caches/ntfs-ai"),
     };
     Ok(dir.join("autostart-notified"))
 }
@@ -482,8 +482,8 @@ fn autostart_run() -> BoxResult<()> {
             continue;
         }
         let name = if e.label.is_empty() { e.device.clone() } else { e.label.clone() };
-        let msg = format!("{name}: Open with ntfsw: run `ntfsw open {}`", e.device);
-        let _ = Command::new("/usr/bin/osascript").arg("-e").arg(notification_script("ntfsw", &msg)).stdin(Stdio::null()).status();
+        let msg = format!("{name}: Open with ntfs-ai: run `ntfs-ai open {}`", e.device);
+        let _ = Command::new("/usr/bin/osascript").arg("-e").arg(notification_script("ntfs-ai", &msg)).stdin(Stdio::null()).status();
         out!("notified: {msg}");
         seen.push(key);
         changed = true;

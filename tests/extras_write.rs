@@ -1,7 +1,7 @@
 //! End-to-end tests for label, attrib, touch, ln, stream and format.
 //!
-//! Each test formats a fresh image with mkntfs (or with `ntfsw format`), runs
-//! the real `ntfsw` binary against it, then checks the change two ways:
+//! Each test formats a fresh image with mkntfs (or with `ntfs-ai format`), runs
+//! the real `ntfs-ai` binary against it, then checks the change two ways:
 //! ntfs-3g's `ntfsfix -n` must pass (it also fails on a dirty flag left set),
 //! and the independent `ntfs` crate (no code shared with the engine or
 //! libntfs-3g) must read the change back from disk.
@@ -30,7 +30,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let p = std::env::temp_dir().join(format!("ntfsw-xw-{}-{}", name, std::process::id()));
+        let p = std::env::temp_dir().join(format!("ntfs-ai-xw-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         Scratch(p)
@@ -65,8 +65,8 @@ struct Run {
     stderr: String,
 }
 
-fn ntfsw(args: &[&str]) -> Run {
-    let out = Command::new(env!("CARGO_BIN_EXE_ntfsw")).args(args).output().unwrap();
+fn ntfs_ai(args: &[&str]) -> Run {
+    let out = Command::new(env!("CARGO_BIN_EXE_ntfs-ai")).args(args).output().unwrap();
     Run {
         ok: out.status.success(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -75,8 +75,8 @@ fn ntfsw(args: &[&str]) -> Run {
 }
 
 fn ok(args: &[&str]) -> String {
-    let r = ntfsw(args);
-    assert!(r.ok, "ntfsw {:?} failed: {}", args, r.stderr);
+    let r = ntfs_ai(args);
+    assert!(r.ok, "ntfs-ai {:?} failed: {}", args, r.stderr);
     r.stdout
 }
 
@@ -87,15 +87,15 @@ fn ok_json(args: &[&str]) -> String {
     let out = ok(&all);
     assert!(
         out.starts_with(&format!("{{\"ok\":true,\"command\":\"{}\"", args[0])) && out.trim_end().ends_with('}') && out.lines().count() == 1,
-        "ntfsw {all:?}: not one JSON object: {out}"
+        "ntfs-ai {all:?}: not one JSON object: {out}"
     );
     out
 }
 
 fn fails(args: &[&str], expect: &str) {
-    let r = ntfsw(args);
-    assert!(!r.ok, "ntfsw {:?} should have failed", args);
-    assert!(r.stderr.contains(expect), "ntfsw {:?}: wanted {:?} in {:?}", args, expect, r.stderr);
+    let r = ntfs_ai(args);
+    assert!(!r.ok, "ntfs-ai {:?} should have failed", args);
+    assert!(r.stderr.contains(expect), "ntfs-ai {:?}: wanted {:?} in {:?}", args, expect, r.stderr);
 }
 
 fn put(s: &Scratch, img: &Path, data: &[u8], target: &str) {

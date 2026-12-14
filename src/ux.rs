@@ -82,7 +82,7 @@ pub fn error_code(e: &(dyn std::error::Error + 'static)) -> &'static str {
         "serial_mismatch"
     } else if first.contains(" is mounted at ") && first.ends_with("; unmount it first (diskutil unmount)") {
         "mounted"
-    } else if first.contains(" is already open in ntfsw (mounted, or another command is writing)") {
+    } else if first.contains(" is already open in ntfs-ai (mounted, or another command is writing)") {
         "busy"
     } else if first.contains(" can't be used on Windows (") && first.ends_with("; pick another name") {
         "windows_name"
@@ -120,7 +120,7 @@ pub fn is_bitlocker(boot: &[u8]) -> bool {
 }
 
 pub fn bitlocker_message(dev: &str) -> String {
-    format!("{dev} is locked with BitLocker. Unlock it in Windows (or turn BitLocker off for this drive), then try again. ntfsw can't read BitLocker drives.")
+    format!("{dev} is locked with BitLocker. Unlock it in Windows (or turn BitLocker off for this drive), then try again. ntfs-ai can't read BitLocker drives.")
 }
 
 pub fn fda_message(dev: &str) -> String {

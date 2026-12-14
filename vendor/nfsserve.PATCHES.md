@@ -5,7 +5,7 @@ BSD-3-Clause (see vendor/nfsserve/LICENSE).
 
 1. `ALLOWED_UID` (src/lib.rs, src/rpcwire.rs): when set, every NFS and MOUNT
    call must carry AUTH_UNIX credentials for that uid or root; others get
-   AUTH_ERROR (AUTH_TOOWEAK). `ntfsw mount` sets it to the user who ran it, so
+   AUTH_ERROR (AUTH_TOOWEAK). `ntfs-ai mount` sets it to the user who ran it, so
    other accounts on the machine cannot use the mount's port.
 2. FSINFO/PATHCONF report `case_insensitive: true` (src/nfs_handlers.rs), as
    NTFS names ignore case.

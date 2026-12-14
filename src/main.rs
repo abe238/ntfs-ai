@@ -1,4 +1,4 @@
-//! ntfsw: read and write NTFS volumes on macOS from the command line.
+//! ntfs-ai: read and write NTFS volumes on macOS from the command line.
 
 /// Prints a line of human output, or in `--json` mode keeps it as a message.
 macro_rules! out {
@@ -26,9 +26,9 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const USAGE: &str = "\
-ntfsw: read and write NTFS volumes on macOS (pure Rust)
+ntfs-ai: read and write NTFS volumes on macOS (pure Rust)
 
-usage: ntfsw [--dry-run] [--allow-device --expect-serial <serial>] <command> <volume> [args]
+usage: ntfs-ai [--dry-run] [--allow-device --expect-serial <serial>] <command> <volume> [args]
 
 <volume> is an NTFS image file, or an UNMOUNTED partition such as /dev/disk9s1
 (unmount with `diskutil unmount /dev/disk9s1`; device access needs sudo).
@@ -73,7 +73,7 @@ write commands:
                                        write <local> into the named stream <path>:<name>, then verify it
   stream rm  <volume> <path> <name>    remove the named stream <path>:<name>
   batch <volume> [file|-]              run write commands, one per line (stdin by default), written as
-                                       above without `ntfsw` and the volume: mkdir /A, mv /a /A/a,
+                                       above without `ntfs-ai` and the volume: mkdir /A, mv /a /A/a,
                                        put ./x /x, rm, touch, attrib, label, ln, stream put|rm.
                                        \"Double quotes\" or backslashes for spaces; # starts a comment.
                                        Every line is checked first and one bad line refuses them all;
@@ -93,16 +93,16 @@ find and open a drive (macOS):
                                        macOS mounted them, protected or not, serial (needs sudo)
   open <device> [--write]              one step to Finder: asks for your password in the macOS
                                        dialog, takes macOS's read-only mount away, mounts the
-                                       volume with ntfsw (read-only unless --write), shows it
+                                       volume with ntfs-ai (read-only unless --write), shows it
   autostart install|uninstall|status   a per-user LaunchAgent that posts a notification when an
-                                       NTFS drive is plugged in, offering `ntfsw open <device>`.
+                                       NTFS drive is plugged in, offering `ntfs-ai open <device>`.
                                        It mounts nothing and asks for nothing by itself
 
 try it and remove it:
-  demo [path]                          make a small sample NTFS image (default ./ntfsw-demo.img,
+  demo [path]                          make a small sample NTFS image (default ./ntfs-ai-demo.img,
                                        64 MB, label DEMO, a few folders and text files) and print
                                        commands to try on it. Refuses to overwrite
-  uninstall                            remove what ntfsw created on this account (the plug-in
+  uninstall                            remove what ntfs-ai created on this account (the plug-in
                                        notice agent, crash note, logs); with --dry-run, list only.
                                        Your protected-volumes list stays. Then delete the binary
 
@@ -133,21 +133,21 @@ for scripts and AI agents:
 --min-free <pct> before a copy, warn when it would leave less than this percentage
                 of the volume free (and, for an image file, of the disk holding it);
                 a terminal asks whether to go on, a script stops. Default 5; 0 turns it off
---expect-serial required with --allow-device: the NTFS serial number that `ntfsw info` shows
+--expect-serial required with --allow-device: the NTFS serial number that `ntfs-ai info` shows
                 for the drive you mean. Disk numbers change when drives are replugged.
 
 The volume is refused if Windows left it hibernated, dirty or with an unclean journal; the
 message says how to fix it. A BitLocker drive is refused until it is unlocked in Windows.
 New names Windows can't use (a trailing dot or space, one of < > : \" \\ | ? *, or CON, NUL, COM1...)
 are refused.
-A device listed in ~/.config/ntfsw/protected-volumes is never written. One entry per line:
+A device listed in ~/.config/ntfs-ai/protected-volumes is never written. One entry per line:
 label:<volume label>, serial:<NTFS serial>, or a volume UUID as `diskutil info` shows it.
 ";
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if matches!(args.first().map(String::as_str), Some("--version" | "-V")) {
-        println!("ntfsw {}", env!("CARGO_PKG_VERSION"));
+        println!("ntfs-ai {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
@@ -217,7 +217,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("ntfsw: {e}");
+            eprintln!("ntfs-ai: {e}");
             ExitCode::FAILURE
         }
     }
@@ -237,7 +237,7 @@ fn error_fields(e: &(dyn std::error::Error + 'static)) -> String {
 /// An argument error found before any command runs: exit code 2, and with
 /// `--json` the usual failure object, code `invalid_args`.
 fn bad_args(args: &[String], msg: &str) -> ExitCode {
-    eprintln!("ntfsw: {msg}");
+    eprintln!("ntfs-ai: {msg}");
     if json_mode() {
         let cmd = args.first().map(|c| json_str(c)).unwrap_or_else(|| "null".into());
         println!("{{\"ok\":false,\"command\":{cmd},\"messages\":[],\"code\":\"invalid_args\",\"message\":{m},\"error\":{m}}}", m = json_str(msg));
@@ -317,7 +317,7 @@ fn own_volume(dev: &str, cmd: &str) -> BoxResult<File> {
     let f = File::open(dev).map_err(|e| format!("{dev}: {e}"))?;
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         let what = if cmd == "mount" { "mount it" } else { "change it" };
-        return Err(format!("{dev} is already open in ntfsw (mounted, or another command is writing); eject it or wait, then {what} again").into());
+        return Err(format!("{dev} is already open in ntfs-ai (mounted, or another command is writing); eject it or wait, then {what} again").into());
     }
     Ok(f)
 }
@@ -471,18 +471,16 @@ fn identity(dev: &str) -> BoxResult<Identity> {
     Ok(Identity { label, serial })
 }
 
-/// Refuse to write to a device listed in ~/.config/ntfsw/protected-volumes.
+/// Refuse to write to a device listed in ~/.config/ntfs-ai/protected-volumes.
 /// Entries: `label:<label>` (case-insensitive), `serial:<NTFS serial>`, or a
 /// volume UUID as `diskutil info` shows it (only visible while macOS has the
 /// volume mounted). `#` starts a comment. The list lives outside the
 /// repository so it can name real drives.
 fn check_not_protected(dev: &str, id: &Identity) -> BoxResult<()> {
-    let list = protected_list_path();
-    let text = match std::fs::read_to_string(&list) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("{}: {e}", list.display()).into()),
-    };
+    let (list, text) = read_protected_lists(&user_home())?;
+    if text.is_empty() {
+        return Ok(());
+    }
     let block = dev.replacen("/dev/rdisk", "/dev/disk", 1);
     // Volume UUIDs come from diskutil, so they match on macOS only; label and
     // serial entries match everywhere.
@@ -509,11 +507,53 @@ fn check_not_protected(dev: &str, id: &Identity) -> BoxResult<()> {
     Ok(())
 }
 
-fn protected_list_path() -> std::path::PathBuf {
-    user_home().join(".config/ntfsw/protected-volumes")
+/// Every protected-volumes list under `home`, joined, and the path to name
+/// in a refusal. The list from before the rename (~/.config/ntfsw) still
+/// counts: a rename must never drop a drive's protection.
+fn read_protected_lists(home: &std::path::Path) -> BoxResult<(std::path::PathBuf, String)> {
+    let paths = [home.join(".config/ntfs-ai/protected-volumes"), home.join(".config/ntfsw/protected-volumes")];
+    let mut text = String::new();
+    let mut named = paths[0].clone();
+    for path in paths {
+        match std::fs::read_to_string(&path) {
+            Ok(t) => {
+                if text.is_empty() {
+                    named = path;
+                }
+                text.push_str(&t);
+                text.push('\n');
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", path.display()).into()),
+        }
+    }
+    Ok((named, text))
 }
 
-/// The home folder of the person running ntfsw: under sudo, the invoking
+#[cfg(test)]
+mod protected_tests {
+    #[test]
+    fn the_list_from_before_the_rename_still_protects() {
+        let home = std::env::temp_dir().join(format!("ntfs-ai-prot-{}", std::process::id()));
+        let old = home.join(".config/ntfsw");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("protected-volumes"), "label:Keep\n").unwrap();
+        let (named, text) = super::read_protected_lists(&home).unwrap();
+        assert!(text.contains("label:Keep") && named.starts_with(&old), "{named:?} {text}");
+        let new = home.join(".config/ntfs-ai");
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("protected-volumes"), "serial:AB\n").unwrap();
+        let (_, text) = super::read_protected_lists(&home).unwrap();
+        assert!(text.contains("label:Keep") && text.contains("serial:AB"), "{text}");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+}
+
+fn protected_list_path() -> std::path::PathBuf {
+    user_home().join(".config/ntfs-ai/protected-volumes")
+}
+
+/// The home folder of the person running ntfs-ai: under sudo, the invoking
 /// user's, not root's.
 pub(crate) fn user_home() -> std::path::PathBuf {
     let home = std::env::var("SUDO_USER")

@@ -1,15 +1,15 @@
-# MacOS-NTFS-Writer
+# ntfs-ai
 
 Write to NTFS drives on macOS. Free, open source, pure Rust, no kernel extension.
 
-macOS reads NTFS but will not write to it. `ntfsw` fills that gap: open a Windows drive in Finder, or
+macOS reads NTFS but will not write to it. `ntfs-ai` fills that gap: open a Windows drive in Finder, or
 copy files on and off it, make folders, rename, move and delete from the command line.
 
 ```sh
-ntfsw ls   /dev/disk4s1 /Photos
-ntfsw put  /dev/disk4s1 trip.mov /Videos/2024/trip.mov
-ntfsw mv   /dev/disk4s1 /Videos/2024/trip.mov /Videos/Archive/trip.mov
-ntfsw rm   /dev/disk4s1 /Downloads/old-installer.exe
+ntfs-ai ls   /dev/disk4s1 /Photos
+ntfs-ai put  /dev/disk4s1 trip.mov /Videos/2024/trip.mov
+ntfs-ai mv   /dev/disk4s1 /Videos/2024/trip.mov /Videos/Archive/trip.mov
+ntfs-ai rm   /dev/disk4s1 /Downloads/old-installer.exe
 ```
 
 ## Why it is safe to point at a real drive
@@ -21,13 +21,13 @@ ntfsw rm   /dev/disk4s1 /Downloads/old-installer.exe
   Windows session that later resumes never finds its disk changed underneath it.
 - **It cannot hit the wrong drive.** Writes to a device need the volume's NTFS serial number, which
   follows the drive when disk numbers change after a replug. Drives you list in
-  `~/.config/ntfsw/protected-volumes` are never written at all.
+  `~/.config/ntfs-ai/protected-volumes` are never written at all.
 - **It never overwrites by accident.** Copying onto an existing name, removing a non-empty folder, and
   touching NTFS system files are refused.
 - **Dry runs.** `--dry-run` opens the volume read-only and reports exactly what a command would do.
 - **An interrupted write is never mistaken for a clean one.** The drive is marked "needs checking" before
   the first write and unmarked only after everything reached the disk. Pull the cable mid-copy and
-  Windows runs a full check the next time it sees the drive; `ntfsw` refuses to write to it until then.
+  Windows runs a full check the next time it sees the drive; `ntfs-ai` refuses to write to it until then.
 - **Built for scripts and AI agents.** `--json` prints one JSON object per command (folder listings
   included), with a stable error `code` on failure, and never stops to ask a question. `find`, `batch`
   and `undo` cover whole-drive jobs in a few calls; see [AGENTS.md](AGENTS.md).
@@ -36,37 +36,37 @@ ntfsw rm   /dev/disk4s1 /Downloads/old-installer.exe
 
 ## Install
 
-Download `ntfsw` for macOS (Apple silicon and Intel in one binary) or Linux from the
+Download `ntfs-ai` for macOS (Apple silicon and Intel in one binary) or Linux from the
 [releases page](https://github.com/abe238/MacOS-NTFS-Writer/releases), check it against its `.sha256`
 file, and put it on your `PATH`. A binary downloaded with a browser is quarantined by macOS; clear that
-with `xattr -d com.apple.quarantine ntfsw`.
+with `xattr -d com.apple.quarantine ntfs-ai`.
 
 Or build it from source with Rust installed:
 
 ```sh
 git clone https://github.com/abe238/MacOS-NTFS-Writer
 cd MacOS-NTFS-Writer
-cargo build --release          # target/release/ntfsw
+cargo build --release          # target/release/ntfs-ai
 ```
 
 ## Use
 
 ```sh
-ntfsw info  <volume>                         # label, serial, size, free space, writable or not
-ntfsw ls    <volume> [path] [-l]             # list a folder
-ntfsw get   <volume> <ntfs-path> <local>     # copy a file off the drive
-ntfsw put   <volume> <local> <ntfs-path>     # copy a file onto the drive, then verify it
-ntfsw mkdir <volume> <ntfs-path>
-ntfsw mv    <volume> <old> <new>             # rename or move, files and folders
-ntfsw rm    <volume> <ntfs-path>             # a file or an empty folder
+ntfs-ai info  <volume>                         # label, serial, size, free space, writable or not
+ntfs-ai ls    <volume> [path] [-l]             # list a folder
+ntfs-ai get   <volume> <ntfs-path> <local>     # copy a file off the drive
+ntfs-ai put   <volume> <local> <ntfs-path>     # copy a file onto the drive, then verify it
+ntfs-ai mkdir <volume> <ntfs-path>
+ntfs-ai mv    <volume> <old> <new>             # rename or move, files and folders
+ntfs-ai rm    <volume> <ntfs-path>             # a file or an empty folder
 ```
 
 `<volume>` is an NTFS disk image or an unmounted partition. For a USB drive:
 
 ```sh
 diskutil unmount /dev/disk4s1
-sudo ntfsw info /dev/disk4s1                 # shows the serial
-sudo ntfsw --allow-device --expect-serial <serial> put /dev/disk4s1 song.flac /Music/song.flac
+sudo ntfs-ai info /dev/disk4s1                 # shows the serial
+sudo ntfs-ai --allow-device --expect-serial <serial> put /dev/disk4s1 song.flac /Music/song.flac
 ```
 
 Writes go through the block device (`/dev/diskNsM`); the raw `/dev/rdiskNsM` node is not used.
@@ -74,21 +74,21 @@ Writes go through the block device (`/dev/diskNsM`); the raw `/dev/rdiskNsM` nod
 ### In Finder
 
 ```sh
-ntfsw mount disk.img                         # read-only; shows up in Finder
-ntfsw mount --write disk.img                 # read-write (preview, see below)
+ntfs-ai mount disk.img                         # read-only; shows up in Finder
+ntfs-ai mount --write disk.img                 # read-write (preview, see below)
 diskutil unmount /dev/disk4s1                # a USB drive: take it from macOS first
-sudo ntfsw mount /dev/disk4s1
+sudo ntfs-ai mount /dev/disk4s1
 ```
 
 The drive appears in Finder like any other. Eject it in Finder (or press Ctrl-C) before unplugging;
-`ntfsw` then checks the volume and tells you it is safe to unplug. Nothing keeps running after the
+`ntfs-ai` then checks the volume and tells you it is safe to unplug. Nothing keeps running after the
 eject, and nothing needs installing: macOS's own network-drive support does the mounting, so there is
 no kernel extension, driver or Apple-signed component. Finder's hidden `._*` and `.DS_Store` files are
 kept off the Windows drive. On Linux, `mount` uses the kernel's own NTFS driver.
 
-Plug-and-go on a Mac: `ntfsw drives` lists attached NTFS partitions, and `ntfsw open /dev/disk4s1`
+Plug-and-go on a Mac: `ntfs-ai drives` lists attached NTFS partitions, and `ntfs-ai open /dev/disk4s1`
 asks for your password in the standard macOS dialog, takes macOS's read-only mount away, mounts the
-volume with `ntfsw` (read-only unless `--write`) and shows it in Finder. `ntfsw autostart install` adds a
+volume with `ntfs-ai` (read-only unless `--write`) and shows it in Finder. `ntfs-ai autostart install` adds a
 per-user LaunchAgent that only posts a notification when an NTFS drive appears, offering that command;
 it mounts nothing and keeps nothing running. Protected volumes are never opened.
 
@@ -100,28 +100,28 @@ Windows `chkdsk` and every file's checksum intact. Until then it stays opt-in (`
 What to expect:
 
 - Deleting in Finder deletes for good: Finder asks first, and there is no Trash on the drive.
-- While a drive is mounted, other `ntfsw` commands that change it wait their turn: they refuse until it
+- While a drive is mounted, other `ntfs-ai` commands that change it wait their turn: they refuse until it
   is ejected.
-- If `ntfsw` is killed while a copy is running, Finder reports an error for that copy within seconds,
+- If `ntfs-ai` is killed while a copy is running, Finder reports an error for that copy within seconds,
   and the drive stays marked "needs checking" until Windows checks it.
 - A USB drive needs your password once each time you open it, as any tool reading a raw disk does.
   Disk images need nothing.
 
 ### Try it first
 
-`ntfsw demo` makes a 64 MB sample NTFS image (`./ntfsw-demo.img`, labeled DEMO, with a few folders and text
+`ntfs-ai demo` makes a 64 MB sample NTFS image (`./ntfs-ai-demo.img`, labeled DEMO, with a few folders and text
 files) and prints five commands to try on it, with the real path filled in. It never overwrites an
-existing file. When you are done with `ntfsw`, `ntfsw uninstall` removes what it created on your account:
+existing file. When you are done with `ntfs-ai`, `ntfs-ai uninstall` removes what it created on your account:
 the plug-in notice agent, the crash note and its logs. Add `--dry-run` to list them first. Your
 protected-volumes list stays, and it tells you where the binary is so you can delete it.
 
-### When `ntfsw` refuses a drive
+### When `ntfs-ai` refuses a drive
 
 Every refusal says why and what to do next:
 
 - Windows left the drive hibernated (Fast Startup) or dirty, or its journal holds unfinished work: the
   message gives the Windows command that fixes it, `powercfg /h off` or `chkdsk /f`.
-- A BitLocker drive is refused until you unlock it in Windows. `ntfsw` can't read BitLocker drives.
+- A BitLocker drive is refused until you unlock it in Windows. `ntfs-ai` can't read BitLocker drives.
 - On macOS, if the system blocks the disk even under `sudo`, the message points you to System Settings >
   Privacy & Security > Full Disk Access for your terminal app.
 - A new name Windows can't use is refused, in the CLI and in Finder: the characters `< > : " \ | ? *`,
@@ -131,10 +131,10 @@ Every refusal says why and what to do next:
 ### Many changes at once, and undo
 
 ```sh
-ntfsw find  <volume> /Photos --ext jpg,heic --older 2010    # everything under a folder, filtered
-ntfsw --dry-run batch <volume> plan.txt                     # what each line would do; writes nothing
-ntfsw batch <volume> plan.txt                               # run it (or pipe the lines on stdin)
-ntfsw undo  <volume>                                        # reverse the last batch
+ntfs-ai find  <volume> /Photos --ext jpg,heic --older 2010    # everything under a folder, filtered
+ntfs-ai --dry-run batch <volume> plan.txt                     # what each line would do; writes nothing
+ntfs-ai batch <volume> plan.txt                               # run it (or pipe the lines on stdin)
+ntfs-ai undo  <volume>                                        # reverse the last batch
 ```
 
 `find` prints one line per match, `path TAB size TAB YYYY-MM-DD HH:MM` (UTC; a folder's size is `-`).
@@ -142,7 +142,7 @@ Filters: `--name` (a glob with `*` and `?`, any case), `--ext jpg,png`, `--min-s
 (bytes, or `10K` `5M` `1G` with K = 1024), `--newer`/`--older` (`YYYY` or `YYYY-MM-DD`, UTC: on or
 after, and before, that day), `--type f|d`.
 
-A batch file holds one command per line, written as on the command line without `ntfsw` and the
+A batch file holds one command per line, written as on the command line without `ntfs-ai` and the
 volume: `mkdir`, `mv`, `put`, `rm`, `touch`, `attrib`, `label`, `ln`, `ln -s`, `stream put`,
 `stream rm`. Names with spaces go in double quotes or take a backslash; a line starting with `#` is a
 comment. Every line is checked before anything is written, and one bad line refuses the whole batch
@@ -150,7 +150,7 @@ with its line number. The volume is then locked and checked once, the lines run 
 write session, and the batch stops at the first line that fails, saying how many ran.
 
 Each batch keeps an undo log on the Mac, never on the drive:
-`~/Library/Application Support/ntfsw/undo/<serial>.json` (Linux: `~/.local/state/ntfsw/undo/`).
+`~/Library/Application Support/ntfs-ai/undo/<serial>.json` (Linux: `~/.local/state/ntfs-ai/undo/`).
 `undo` reverses the last batch, newest line first: folders it made are removed if still empty, moves
 go back, copies it made are deleted, and times, attributes and the label are restored. `rm` and
 `stream` lines can't be undone; `batch` says so before it runs. A line whose undo is blocked by a later
@@ -168,10 +168,10 @@ without the how-to-fix line) and `fix` when there is one. Codes:
 | `journal_pending` | the Windows journal holds unfinished work (`fix`: chkdsk) |
 | `bitlocker` | a BitLocker drive; unlock it in Windows |
 | `full_disk_access` | macOS blocked the disk; give the terminal Full Disk Access |
-| `protected` | the drive is on `~/.config/ntfsw/protected-volumes` |
+| `protected` | the drive is on `~/.config/ntfs-ai/protected-volumes` |
 | `serial_mismatch` | `--expect-serial` (or an undo file) names a different volume |
 | `mounted` | the device is mounted; unmount it first |
-| `busy` | another ntfsw command or mount holds the volume |
+| `busy` | another ntfs-ai command or mount holds the volume |
 | `not_found` | the path (or undo log) does not exist |
 | `exists` | the new name is taken |
 | `not_empty` | the folder is not empty |
@@ -183,7 +183,7 @@ without the how-to-fix line) and `fix` when there is one. Codes:
 
 `batch` and `undo` also list each line in `entries` as `{line, cmd, ok, error, code}`; an undo line
 that can never be reversed has code `irreversible`, one blocked for now `undo_blocked`.
-`ntfsw help --json` lists every command with its arguments, flags and whether it writes.
+`ntfs-ai help --json` lists every command with its arguments, flags and whether it writes.
 
 Exit status: 0 when the command did what it was asked, 1 when it failed or refused, 2 when the
 arguments were wrong before the command started (a flag missing its value, no volume given). Other
@@ -192,17 +192,17 @@ argument errors exit 1 with code `invalid_args`, so branch on `code`, not on the
 ### Drives Windows did not shut down cleanly
 
 Pull a drive out of a Windows PC without ejecting it and NTFS keeps the unfinished work in its journal.
-Windows replays that journal the next time it mounts the drive. `ntfsw` does the same replay on your
+Windows replays that journal the next time it mounts the drive. `ntfs-ai` does the same replay on your
 Mac, with a safety net:
 
 ```sh
-ntfsw check <volume>                              # read-only check of the volume's structures
-ntfsw --dry-run replay-log <volume>               # how much the replay will write
-ntfsw replay-log <volume> --undo replay.undo      # replay, saving every byte it overwrites
-ntfsw undo-replay <volume> replay.undo            # put the volume back exactly as it was
+ntfs-ai check <volume>                              # read-only check of the volume's structures
+ntfs-ai --dry-run replay-log <volume>               # how much the replay will write
+ntfs-ai replay-log <volume> --undo replay.undo      # replay, saving every byte it overwrites
+ntfs-ai undo-replay <volume> replay.undo            # put the volume back exactly as it was
 ```
 
-After a replay, `ntfsw` checks that the drive holds exactly what it planned to write. The replay is
+After a replay, `ntfs-ai` checks that the drive holds exactly what it planned to write. The replay is
 the same one Windows performs: on volumes Windows was cut off while writing to, every file comes back
 identical to what Windows itself recovered. A volume marked dirty still wants Windows' `chkdsk /f`,
 since that flag asks for a full repair pass.
@@ -222,7 +222,7 @@ same name typed on a PC.
 
 `put` copies and verifies in 8 MB chunks, so memory use does not grow with the file: a 4.4 GB copy
 onto a copy of a real 500 GB drive's structures peaked at 30 MB. The copy is written under a temporary name,
-`.ntfsw-partial-<number>`, and gets its real name only after it reads back identical, so a copy that
+`.ntfs-ai-partial-<number>`, and gets its real name only after it reads back identical, so a copy that
 is cut off is easy to spot.
 
 Current limit: a file that would be scattered into more than about 100 fragments is refused cleanly,
@@ -245,7 +245,7 @@ every check clean afterward. Details for contributors are in [TESTING.md](TESTIN
 
 ## License
 
-`ntfsw` is licensed under either of
+`ntfs-ai` is licensed under either of
 
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 - MIT license ([LICENSE-MIT](LICENSE-MIT))
@@ -261,8 +261,8 @@ The test suite uses separate tools under their own licenses; see [TESTING.md](TE
 
 ## Credits
 
-The NTFS engine inside `ntfsw` is [rust-fs-ntfs](https://github.com/antimatter-studios/rust-fs-ntfs)
-by antimatter-studios, a pure-Rust NTFS library (MIT or Apache-2.0). `ntfsw` carries a few fixes to
+The NTFS engine inside `ntfs-ai` is [rust-fs-ntfs](https://github.com/antimatter-studios/rust-fs-ntfs)
+by antimatter-studios, a pure-Rust NTFS library (MIT or Apache-2.0). `ntfs-ai` carries a few fixes to
 it, listed in `engine/PATCHES.md`, and keeps the engine with its history and tests in `engine/`.
 
 The Finder mount is served by [nfsserve](https://github.com/huggingface/nfsserve) from Hugging Face

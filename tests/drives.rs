@@ -65,16 +65,16 @@ fn device_names_are_validated_and_normalized() {
 
 #[test]
 fn osascript_text_survives_hostile_paths_and_labels() {
-    let exe = "/Users/o'brien/My \"Tools\"/ntfsw";
+    let exe = "/Users/o'brien/My \"Tools\"/ntfs-ai";
     let cmd = helper_command(&HelperArgs { exe, dev: "/dev/disk4s1", user: "o.brien", uid: 501, gid: 20, home: "/Users/o'brien", write: true }).unwrap();
     assert_eq!(
         cmd,
-        "'/Users/o'\\''brien/My \"Tools\"/ntfsw' open --root-helper '/dev/disk4s1' --user 'o.brien' --uid 501 --gid 20 --home '/Users/o'\\''brien' --write"
+        "'/Users/o'\\''brien/My \"Tools\"/ntfs-ai' open --root-helper '/dev/disk4s1' --user 'o.brien' --uid 501 --gid 20 --home '/Users/o'\\''brien' --write"
     );
-    let script = admin_osascript(&cmd, "ntfsw needs your password to open the Windows drive \"A\\B\" in Finder.");
+    let script = admin_osascript(&cmd, "ntfs-ai needs your password to open the Windows drive \"A\\B\" in Finder.");
     assert!(script.starts_with(r#"do shell script "'/Users/o'\\''brien/My"#), "{script}");
     assert!(script.contains("My \\\"Tools\\\""));
-    assert!(script.contains("with prompt \"ntfsw needs your password to open the Windows drive \\\"A\\\\B\\\" in Finder.\" with administrator privileges"));
+    assert!(script.contains("with prompt \"ntfs-ai needs your password to open the Windows drive \\\"A\\\\B\\\" in Finder.\" with administrator privileges"));
     // refuses anything that is not a plain partition or user name
     let mk = |dev: &str, user: &str| helper_command(&HelperArgs { exe, dev, user, uid: 1, gid: 1, home: "/", write: false });
     assert!(mk("/dev/disk4s1; reboot", "u").is_err());
@@ -96,21 +96,21 @@ fn helper_output_and_mount_table() {
 
 #[test]
 fn launch_agent_plist_content() {
-    let text = launch_agent_plist("/Users/a&b/ntfsw", "/Users/a&b/Library/Logs/ntfsw-autostart.log");
+    let text = launch_agent_plist("/Users/a&b/ntfs-ai", "/Users/a&b/Library/Logs/ntfs-ai-autostart.log");
     let p = parse_plist(&text).unwrap();
-    assert_eq!(p.str("Label").as_deref(), Some("com.ntfsw.autostart"));
+    assert_eq!(p.str("Label").as_deref(), Some("com.ntfs-ai.autostart"));
     assert_eq!(p.bool("StartOnMount"), Some(true));
     assert_eq!(p.bool("RunAtLoad"), Some(false));
     assert_eq!(p.bool("KeepAlive"), None); // no resident process
     let args: Vec<_> = p.array("ProgramArguments").iter().map(|a| if let Pv::Str(s) = a { s.as_str() } else { "" }).collect();
-    assert_eq!(args, ["/Users/a&b/ntfsw", "autostart", "run"]);
+    assert_eq!(args, ["/Users/a&b/ntfs-ai", "autostart", "run"]);
 }
 
 #[test]
 fn notification_and_state_helpers() {
     assert_eq!(
-        notification_script("ntfsw", "X \"y\": run `ntfsw open /dev/disk4s1`"),
-        "display notification \"X \\\"y\\\": run `ntfsw open /dev/disk4s1`\" with title \"ntfsw\""
+        notification_script("ntfs-ai", "X \"y\": run `ntfs-ai open /dev/disk4s1`"),
+        "display notification \"X \\\"y\\\": run `ntfs-ai open /dev/disk4s1`\" with title \"ntfs-ai\""
     );
     assert_eq!(parse_boottime("{ sec = 1765000000, usec = 123456 } Sat Dec  6 00:00:00 2025"), Some(1765000000));
     assert_eq!(parse_boottime("garbage"), None);
@@ -123,26 +123,26 @@ fn notification_and_state_helpers() {
 
 #[test]
 fn autostart_install_writes_only_to_the_override_dir() {
-    let tmp: PathBuf = std::env::temp_dir().join(format!("ntfsw-drives-test-{}", std::process::id()));
+    let tmp: PathBuf = std::env::temp_dir().join(format!("ntfs-ai-drives-test-{}", std::process::id()));
     let agents = tmp.join("LaunchAgents");
-    let ntfsw = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_ntfsw"))
+    let ntfs_ai = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ntfs-ai"))
             .args(args)
             .env("NTFSW_LAUNCHAGENTS_DIR", &agents)
             .env("HOME", &tmp)
             .output()
             .unwrap()
     };
-    let st = String::from_utf8_lossy(&ntfsw(&["autostart", "status"]).stdout).into_owned();
+    let st = String::from_utf8_lossy(&ntfs_ai(&["autostart", "status"]).stdout).into_owned();
     assert!(st.contains("not installed"), "{st}");
-    let o = ntfsw(&["autostart", "install"]);
+    let o = ntfs_ai(&["autostart", "install"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let plist = agents.join("com.ntfsw.autostart.plist");
+    let plist = agents.join("com.ntfs-ai.autostart.plist");
     let p = parse_plist(&std::fs::read_to_string(&plist).unwrap()).unwrap();
     assert_eq!(p.bool("StartOnMount"), Some(true));
-    let st = String::from_utf8_lossy(&ntfsw(&["autostart", "status"]).stdout).into_owned();
+    let st = String::from_utf8_lossy(&ntfs_ai(&["autostart", "status"]).stdout).into_owned();
     assert!(st.contains("installed at") && st.contains("autostart run") && st.contains("not checked"), "{st}");
-    assert!(ntfsw(&["autostart", "uninstall"]).status.success());
+    assert!(ntfs_ai(&["autostart", "uninstall"]).status.success());
     assert!(!plist.exists());
     let _ = std::fs::remove_dir_all(&tmp);
 }

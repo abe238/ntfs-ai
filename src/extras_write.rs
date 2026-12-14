@@ -79,7 +79,7 @@ fn nfc(s: &str) -> String {
 
 fn arity(cmd: &str, args: &[String], n: usize, shape: &str) -> BoxResult<()> {
     if args.len() != n {
-        return Err(format!("usage: ntfsw {cmd} <volume> {shape}; see --help").into());
+        return Err(format!("usage: ntfs-ai {cmd} <volume> {shape}; see --help").into());
     }
     Ok(())
 }
@@ -106,7 +106,7 @@ pub(crate) fn parse(cmd: &str, rest: &[String]) -> BoxResult<Op> {
         }
         "attrib" => {
             if rest.is_empty() {
-                return Err("usage: ntfsw attrib <volume> <path> [+h|-h] [+r|-r] [+s|-s]; see --help".into());
+                return Err("usage: ntfs-ai attrib <volume> <path> [+h|-h] [+r|-r] [+s|-s]; see --help".into());
             }
             let path = nfc(&rest[0]);
             if rest.len() == 1 {
@@ -146,7 +146,7 @@ pub(crate) fn parse(cmd: &str, rest: &[String]) -> BoxResult<Op> {
                     _ => return Err(format!("touch: unexpected argument {a}").into()),
                 }
             }
-            let path = path.ok_or("usage: ntfsw touch <volume> <path> --mtime <unix-seconds> [--ctime-created <unix-seconds>]")?;
+            let path = path.ok_or("usage: ntfs-ai touch <volume> <path> --mtime <unix-seconds> [--ctime-created <unix-seconds>]")?;
             if mtime.is_none() && created.is_none() {
                 return Err("touch needs --mtime and/or --ctime-created".into());
             }
@@ -169,7 +169,7 @@ pub(crate) fn parse(cmd: &str, rest: &[String]) -> BoxResult<Op> {
                 arity("stream rm", &rest[1..], 2, "<path> <stream-name>")?;
                 Ok(Op::StreamRm { path: nfc(&rest[1]), name: nfc(&rest[2]) })
             }
-            _ => Err("usage: ntfsw stream put|rm <volume> ...; see --help".into()),
+            _ => Err("usage: ntfs-ai stream put|rm <volume> ...; see --help".into()),
         },
         _ => unreachable!(),
     }
@@ -206,7 +206,7 @@ pub fn run(cmd: &str, dev: &str, rest: &[String], dry_run: bool) -> BoxResult<()
         if result.is_ok() {
             return Err(e);
         }
-        eprintln!("ntfsw: {e}");
+        eprintln!("ntfs-ai: {e}");
     }
     result
 }

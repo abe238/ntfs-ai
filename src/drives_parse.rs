@@ -544,7 +544,7 @@ pub struct HelperArgs<'a> {
     pub write: bool,
 }
 
-/// The shell command the password dialog runs: ntfsw's own hidden root-side step.
+/// The shell command the password dialog runs: ntfs-ai's own hidden root-side step.
 pub fn helper_command(a: &HelperArgs) -> Result<String, String> {
     if !valid_partition(a.dev) {
         return Err(format!("{} is not a /dev/diskNsM partition", a.dev));
@@ -580,7 +580,7 @@ pub fn notification_script(title: &str, message: &str) -> String {
     format!("display notification {} with title {}", applescript_str(message), applescript_str(title))
 }
 
-/// The directory name under /Volumes that `ntfsw mount` picks for a volume label.
+/// The directory name under /Volumes that `ntfs-ai mount` picks for a volume label.
 pub fn volume_dir_name(label: &str) -> String {
     let l: String = label.chars().filter(|c| !matches!(c, '/' | '\0')).collect();
     if l.trim().is_empty() { "NTFS".to_string() } else { l }
@@ -600,9 +600,9 @@ pub fn parse_helper_output(out: &str) -> Option<String> {
 // ---------------------------------------------------------------------------------------------
 // autostart
 
-pub const AUTOSTART_LABEL: &str = "com.ntfsw.autostart";
+pub const AUTOSTART_LABEL: &str = "com.ntfs-ai.autostart";
 
-/// A per-user LaunchAgent that starts `ntfsw autostart run` whenever a filesystem mounts.
+/// A per-user LaunchAgent that starts `ntfs-ai autostart run` whenever a filesystem mounts.
 pub fn launch_agent_plist(exe: &str, log: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\

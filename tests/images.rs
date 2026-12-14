@@ -1,6 +1,6 @@
 //! End-to-end tests on NTFS disk images.
 //!
-//! Each test formats a fresh image with mkntfs, runs the real `ntfsw` binary
+//! Each test formats a fresh image with mkntfs, runs the real `ntfs-ai` binary
 //! against it, and after every phase checks the image two ways:
 //!   1. `ntfsfix -n` (ntfs-3g's checker, no changes made) must pass;
 //!   2. an independent NTFS parser (the pure-Rust `ntfs` crate, which shares
@@ -72,7 +72,7 @@ impl Scratch {
         Scratch::make(name, DiskTurn::Alone(DISK.write().unwrap_or_else(|e| e.into_inner())))
     }
     fn make(name: &str, turn: DiskTurn) -> Scratch {
-        let p = std::env::temp_dir().join(format!("ntfsw-test-{}-{}", name, std::process::id()));
+        let p = std::env::temp_dir().join(format!("ntfs-ai-test-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         let (free, floor) = (disk_bytes(&p).0, free_floor(&p));
@@ -118,8 +118,8 @@ struct Run {
     stderr: String,
 }
 
-fn ntfsw(args: &[&str]) -> Run {
-    let out = Command::new(env!("CARGO_BIN_EXE_ntfsw")).args(args).output().unwrap();
+fn ntfs_ai(args: &[&str]) -> Run {
+    let out = Command::new(env!("CARGO_BIN_EXE_ntfs-ai")).args(args).output().unwrap();
     Run {
         ok: out.status.success(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -128,15 +128,15 @@ fn ntfsw(args: &[&str]) -> Run {
 }
 
 fn ok(args: &[&str]) -> String {
-    let r = ntfsw(args);
-    assert!(r.ok, "ntfsw {:?} failed: {}", args, r.stderr);
+    let r = ntfs_ai(args);
+    assert!(r.ok, "ntfs-ai {:?} failed: {}", args, r.stderr);
     r.stdout
 }
 
 fn fails(args: &[&str], expect: &str) {
-    let r = ntfsw(args);
-    assert!(!r.ok, "ntfsw {:?} should have failed", args);
-    assert!(r.stderr.contains(expect), "ntfsw {:?}: wanted {:?} in {:?}", args, expect, r.stderr);
+    let r = ntfs_ai(args);
+    assert!(!r.ok, "ntfs-ai {:?} should have failed", args);
+    assert!(r.stderr.contains(expect), "ntfs-ai {:?}: wanted {:?} in {:?}", args, expect, r.stderr);
 }
 
 fn put_bytes(s: &Scratch, img: &Path, data: &[u8], target: &str, model: &mut Model) {
@@ -374,7 +374,7 @@ fn basic_operations_and_unicode_names() {
     // The same move spelled in another case must be refused too (the Rust
     // engine looks names up case-insensitively, ntfs-3g does not find them)
     for dest in ["/docs/2007/inside", "/DOCS/inside"] {
-        let r = ntfsw(&["mv", v, "/Docs", dest]);
+        let r = ntfs_ai(&["mv", v, "/Docs", dest]);
         assert!(!r.ok && (r.stderr.contains("Invalid argument") || r.stderr.contains("No such file")),
             "mv /Docs {dest}: {}", r.stderr);
     }
@@ -478,7 +478,7 @@ fn full_volume_and_fragmentation() {
         let data = pseudo_random(1 << 20, 100 + i);
         fs::write(&src, &data).unwrap();
         let target = format!("/fill{i:03}.bin");
-        let r = ntfsw(&["put", v, src.to_str().unwrap(), &target]);
+        let r = ntfs_ai(&["put", v, src.to_str().unwrap(), &target]);
         if !r.ok {
             assert!(r.stderr.contains("free") || r.stderr.contains("No space"), "{}", r.stderr);
             break;
@@ -517,7 +517,7 @@ fn large_copy_into_small_holes() {
         let data = pseudo_random(256 << 10, 300 + i);
         fs::write(&src, &data).unwrap();
         let target = format!("/p{i:03}.bin");
-        if !ntfsw(&["put", v, src.to_str().unwrap(), &target]).ok {
+        if !ntfs_ai(&["put", v, src.to_str().unwrap(), &target]).ok {
             break;
         }
         m.insert(target, Some(data));
@@ -554,13 +554,13 @@ fn min_free_warns_and_can_be_overridden() {
     let src = s.path("big.bin");
     let data = pseudo_random(len, 77);
     fs::write(&src, &data).unwrap();
-    let r = ntfsw(&["put", v, src.to_str().unwrap(), "/big.bin"]);
+    let r = ntfs_ai(&["put", v, src.to_str().unwrap(), "/big.bin"]);
     assert!(!r.ok, "a copy under the floor must stop without a terminal");
     assert!(r.stderr.contains("--min-free 0"), "the refusal names the override: {}", r.stderr);
-    let r = ntfsw(&["--dry-run", "put", v, src.to_str().unwrap(), "/big.bin"]);
+    let r = ntfs_ai(&["--dry-run", "put", v, src.to_str().unwrap(), "/big.bin"]);
     assert!(!r.ok && r.stderr.contains("--min-free"), "a dry run predicts the same refusal: {}", r.stderr);
     check(&img, &m);
-    let r = ntfsw(&["--min-free", "abc", "put", v, src.to_str().unwrap(), "/big.bin"]);
+    let r = ntfs_ai(&["--min-free", "abc", "put", v, src.to_str().unwrap(), "/big.bin"]);
     assert!(!r.ok && r.stderr.contains("whole percentage"), "{}", r.stderr);
     ok(&["--min-free", "0", "put", v, src.to_str().unwrap(), "/big.bin"]);
     m.insert("/big.bin".into(), Some(data));
@@ -581,12 +581,12 @@ fn interrupted_write_leaves_volume_marked() {
     fs::write(&src, pseudo_random(1 << 20, 5)).unwrap();
     ok(&["put", v, src.to_str().unwrap(), "/a.bin"]);
     assert!(!dirty(v), "a finished copy clears its mark");
-    assert!(!ntfsw(&["put", v, src.to_str().unwrap(), "/a.bin"]).ok);
+    assert!(!ntfs_ai(&["put", v, src.to_str().unwrap(), "/a.bin"]).ok);
     assert!(!dirty(v), "a copy refused before writing leaves the volume clean");
     // Kill a large copy part way, as a pulled cable would stop it.
     let big = s.path("big.bin");
     fs::write(&big, pseudo_random(160 << 20, 6)).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ntfsw"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ntfs-ai"))
         .args(["--min-free", "0", "put", v, big.to_str().unwrap(), "/big.bin"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -598,7 +598,7 @@ fn interrupted_write_leaves_volume_marked() {
     child.wait().unwrap();
     assert!(!finished, "the copy finished before it could be interrupted; use a larger file");
     assert!(dirty(v), "a copy cut off part way leaves the volume marked for a full check");
-    let r = ntfsw(&["mkdir", v, "/after"]);
+    let r = ntfs_ai(&["mkdir", v, "/after"]);
     assert!(!r.ok && r.stderr.contains("dirty"), "a marked volume refuses writes: {}", r.stderr);
 }
 
@@ -612,7 +612,7 @@ fn json_output_for_agents() {
     let src = s.path("a.txt");
     fs::write(&src, b"hello").unwrap();
     ok(&["mkdir", v, "/Mamá's 2024"]);
-    let r = ntfsw(&["--json", "put", v, src.to_str().unwrap(), "/a.txt"]);
+    let r = ntfs_ai(&["--json", "put", v, src.to_str().unwrap(), "/a.txt"]);
     assert!(r.ok, "{}", r.stderr);
     assert!(r.stdout.starts_with(r#"{"ok":true,"command":"put","messages":["copied and verified 5 bytes"#), "{}", r.stdout);
     let out = ok(&["--json", "ls", v, "/", "-l"]);
@@ -628,7 +628,7 @@ fn json_output_for_agents() {
     let text = ok(&["ls", v, "/", "-l"]);
     assert!(text.contains("2009-04-12 14:03 old.jpg"), "{text}");
     assert_eq!(out.lines().count(), 1, "one JSON document: {out}");
-    let r = ntfsw(&["--json", "put", v, src.to_str().unwrap(), "/a.txt"]);
+    let r = ntfs_ai(&["--json", "put", v, src.to_str().unwrap(), "/a.txt"]);
     assert!(!r.ok);
     assert!(r.stdout.contains(r#""ok":false"#) && r.stdout.contains(r#""error":"/a.txt: already exists"}"#), "{}", r.stdout);
 }
@@ -646,7 +646,7 @@ fn put_names_at_the_limits() {
     let src = s.path("src.bin");
     fs::write(&src, pseudo_random(10 << 20, 22)).unwrap();
     for bad in ["/report.", "/trailing ", "/NUL"] {
-        let r = ntfsw(&["put", v, src.to_str().unwrap(), bad]);
+        let r = ntfs_ai(&["put", v, src.to_str().unwrap(), bad]);
         assert!(!r.ok, "put to {bad:?} should be refused");
     }
     check(&img, &m); // no partial copy, no clusters kept
@@ -669,7 +669,7 @@ fn extreme_fragmentation() {
         let data = pseudo_random(4096, 1000 + i);
         fs::write(&src, &data).unwrap();
         let target = format!("/f/c{i:05}.bin");
-        let r = ntfsw(&["put", v, src.to_str().unwrap(), &target]);
+        let r = ntfs_ai(&["put", v, src.to_str().unwrap(), &target]);
         if !r.ok {
             break;
         }
@@ -685,19 +685,19 @@ fn extreme_fragmentation() {
         }
     }
     check(&img, &m);
-    let free = || ntfsw(&["info", v]).stdout.lines().find(|l| l.starts_with("free ")).unwrap().to_string();
+    let free = || ntfs_ai(&["info", v]).stdout.lines().find(|l| l.starts_with("free ")).unwrap().to_string();
     // Either stored whole, or refused with no file and no clusters kept.
     let mut try_put = |name: &str, clusters: usize, seed: u64| -> bool {
         let before = free();
         let data = pseudo_random(clusters * 4096, seed);
         let src = s.path("big.bin");
         fs::write(&src, &data).unwrap();
-        let r = ntfsw(&["put", v, src.to_str().unwrap(), name]);
+        let r = ntfs_ai(&["put", v, src.to_str().unwrap(), name]);
         if r.ok {
             m.insert(name.into(), Some(data));
         } else {
             eprintln!("{name} ({clusters} clusters) refused: {}", r.stderr.trim());
-            assert!(!ntfsw(&["ls", v, "/"]).stdout.contains(&name[1..]), "refused put left a file");
+            assert!(!ntfs_ai(&["ls", v, "/"]).stdout.contains(&name[1..]), "refused put left a file");
             assert_eq!(free(), before, "a refused put kept clusters");
         }
         check(&img, &m);
@@ -735,7 +735,7 @@ fn refuses_hibernated_windows_volume() {
     let mut m = Model::new();
     put_bytes(&s, &img, b"keep me", "/keep.txt", &mut m);
     // A hibernated (or Fast Startup) Windows leaves hiberfil.sys starting with "hibr".
-    // Planted with ntfs-3g's ntfscp, not ntfsw: a write engine may (rightly)
+    // Planted with ntfs-3g's ntfscp, not ntfs-ai: a write engine may (rightly)
     // refuse a volume while a half-written hiberfil.sys exists.
     let mut hib = b"hibr".to_vec();
     hib.resize(8192, 0);
@@ -918,7 +918,7 @@ fn windows_style_short_names() {
     check(&img, &m);
     // A long name and its 8.3 partner held as two $FILE_NAMEs give the file a
     // link count of 2, as here and on drives preformatted at the factory;
-    // chkdsk accepts it, so ntfsw's own check must too.
+    // chkdsk accepts it, so ntfs-ai's own check must too.
     ok(&["check", v]);
 
     let pics = "/Documents and Settings/My Pictures";
@@ -967,7 +967,7 @@ fn keeps_mtime_and_gives_space_back() {
     let s = Scratch::new("mtime");
     let img = make_image(&s, 64, 4096);
     let v = img.to_str().unwrap();
-    let free = || ntfsw(&["info", v]).stdout.lines().find(|l| l.starts_with("free ")).unwrap().to_string();
+    let free = || ntfs_ai(&["info", v]).stdout.lines().find(|l| l.starts_with("free ")).unwrap().to_string();
     // The first write may grow $MFT and a directory index, which keep their
     // space; after one warm-up cycle, a create and delete must give back
     // every cluster it took.
@@ -1055,7 +1055,7 @@ fn put_streams_large_files() {
     let mac = cfg!(target_os = "macos");
     let out = Command::new("/usr/bin/time")
         .arg(if mac { "-l" } else { "-v" })
-        .arg(env!("CARGO_BIN_EXE_ntfsw"))
+        .arg(env!("CARGO_BIN_EXE_ntfs-ai"))
         .args(["put", v, src.to_str().unwrap(), "/big.bin"])
         .output()
         .unwrap();
@@ -1088,15 +1088,15 @@ fn guarded_stops_a_runaway_writer() {
 
 /// Real volumes that Windows chkdsk passed, kept as ntfsclone metadata images
 /// in a private folder outside the repository (`NTFSW_CORPUS`, by default
-/// `~/ntfsw-trials/corpus`): their file names are their owners' data. Each is
-/// restored to a sparse image and `ntfsw check` must find no problems, so a
+/// `~/ntfs-ai-trials/corpus`): their file names are their owners' data. Each is
+/// restored to a sparse image and `ntfs-ai check` must find no problems, so a
 /// check that ever disagreed with chkdsk on a real drive cannot again. The
 /// trial scripts save a candidate whenever the check stops them. With no
 /// corpus folder the test has nothing to do.
 #[test]
 fn chkdsk_passed_corpus_checks_clean() {
     let dir = std::env::var_os("NTFSW_CORPUS").map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(std::env::var_os("HOME").unwrap()).join("ntfsw-trials/corpus")
+        PathBuf::from(std::env::var_os("HOME").unwrap()).join("ntfs-ai-trials/corpus")
     });
     let Ok(entries) = fs::read_dir(&dir) else {
         eprintln!("no corpus at {}: nothing to check", dir.display());
@@ -1126,7 +1126,7 @@ fn chkdsk_passed_corpus_checks_clean() {
         let mut reset = Command::new(&prep);
         reset.arg(&clone);
         assert!(guarded(reset, &clone, cap), "prep_clone {}", image.display());
-        let mut check = Command::new(env!("CARGO_BIN_EXE_ntfsw"));
+        let mut check = Command::new(env!("CARGO_BIN_EXE_ntfs-ai"));
         check.arg("check").arg(&clone);
         if !guarded(check, &clone, cap) {
             let out = fs::read_to_string(clone.with_extension("log")).unwrap_or_default();
@@ -1135,7 +1135,7 @@ fn chkdsk_passed_corpus_checks_clean() {
         fs::remove_file(&clone).unwrap();
     }
     eprintln!("corpus: {} volumes checked", images.len());
-    assert!(failed.is_empty(), "ntfsw check disagrees with chkdsk on:\n{}", failed.join("\n"));
+    assert!(failed.is_empty(), "ntfs-ai check disagrees with chkdsk on:\n{}", failed.join("\n"));
 }
 
 /// A journal that is already clean (here mkntfs's, an LFS 1.x log like the one
@@ -1155,7 +1155,7 @@ fn replay_log_on_clean_journal_writes_nothing() {
 
 /// A volume Windows was cut off while writing to: its journal holds work.
 /// `replay-log` must make every file read back as Windows' own recovery left
-/// it, and leave a volume the checkers pass and ntfsw can write to.
+/// it, and leave a volume the checkers pass and ntfs-ai can write to.
 #[test]
 fn replay_log_matches_windows_recovery() {
     let s = Scratch::new("replay");
@@ -1252,7 +1252,7 @@ fn mount_in_finder() {
     }
     let _guard = Guard(mp.clone());
     let start = |extra: &[&str]| {
-        let child = Command::new(env!("CARGO_BIN_EXE_ntfsw"))
+        let child = Command::new(env!("CARGO_BIN_EXE_ntfs-ai"))
             .args(extra)
             .args(["mount", v, mp.to_str().unwrap()])
             .stdout(Stdio::null())
@@ -1298,7 +1298,7 @@ fn mount_in_finder() {
     fs::write(mp.join("._a.txt"), b"appledouble").unwrap();
     assert_eq!(fs::read(mp.join("Mamá 2024/big.bin")).unwrap(), big);
     assert_eq!(fs::read(mp.join("A.TXT")).unwrap(), b"hello", "names ignore case, as on Windows");
-    fails(&["mkdir", v, "/while-mounted"], "already open in ntfsw");
+    fails(&["mkdir", v, "/while-mounted"], "already open in ntfs-ai");
     eject(child);
 
     ntfsfix_clean(&img);
@@ -1322,7 +1322,7 @@ fn crash_report_link_has_no_personal_data() {
     let home = s.path("home");
     fs::create_dir(&home).unwrap();
     let run = |panic: bool| {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_ntfsw"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ntfs-ai"));
         c.env("HOME", &home).args(["info", "/nonexistent.img"]);
         if panic {
             c.env("NTFSW_TEST_PANIC", "1");

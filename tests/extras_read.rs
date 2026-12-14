@@ -2,9 +2,9 @@
 //!
 //! Each test formats a small image with mkntfs, makes the data with an
 //! independent writer where one exists (ntfscp for named streams), runs the
-//! real `ntfsw` binary, and checks the answer against an independent reader
+//! real `ntfs-ai` binary, and checks the answer against an independent reader
 //! (ntfscat, ntfsinfo, or a few lines of parsing in this file), never against
-//! `ntfsw`'s own output. Needs scripts/build-ntfsprogs.sh run first.
+//! `ntfs-ai`'s own output. Needs scripts/build-ntfsprogs.sh run first.
 //! Images live in a fresh temp directory and are deleted afterwards. Every
 //! image is 16 MB, so nothing here writes more than a few tens of MB.
 
@@ -26,7 +26,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let p = std::env::temp_dir().join(format!("ntfsw-extras-{}-{}", name, std::process::id()));
+        let p = std::env::temp_dir().join(format!("ntfs-ai-extras-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         Scratch(p)
@@ -62,8 +62,8 @@ struct Run {
     stderr: String,
 }
 
-fn ntfsw(args: &[&str]) -> Run {
-    let out = Command::new(env!("CARGO_BIN_EXE_ntfsw")).args(args).output().unwrap();
+fn ntfs_ai(args: &[&str]) -> Run {
+    let out = Command::new(env!("CARGO_BIN_EXE_ntfs-ai")).args(args).output().unwrap();
     Run {
         ok: out.status.success(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -72,15 +72,15 @@ fn ntfsw(args: &[&str]) -> Run {
 }
 
 fn ok(args: &[&str]) -> String {
-    let r = ntfsw(args);
-    assert!(r.ok, "ntfsw {:?} failed: {}", args, r.stderr);
+    let r = ntfs_ai(args);
+    assert!(r.ok, "ntfs-ai {:?} failed: {}", args, r.stderr);
     r.stdout
 }
 
 fn fails(args: &[&str], expect: &str) {
-    let r = ntfsw(args);
-    assert!(!r.ok, "ntfsw {:?} should have failed", args);
-    assert!(r.stderr.contains(expect), "ntfsw {:?}: wanted {:?} in {:?}", args, expect, r.stderr);
+    let r = ntfs_ai(args);
+    assert!(!r.ok, "ntfs-ai {:?} should have failed", args);
+    assert!(r.stderr.contains(expect), "ntfs-ai {:?}: wanted {:?} in {:?}", args, expect, r.stderr);
 }
 
 fn s(p: &Path) -> &str {
@@ -99,7 +99,7 @@ fn pseudo_random(len: usize, seed: u64) -> Vec<u8> {
         .collect()
 }
 
-/// Copy `data` into the image as `target` with ntfsw, so the file exists.
+/// Copy `data` into the image as `target` with ntfs-ai, so the file exists.
 fn put(sc: &Scratch, img: &Path, data: &[u8], target: &str) {
     let src = sc.path("put-src.bin");
     fs::write(&src, data).unwrap();
@@ -239,7 +239,7 @@ fn sd_owner_group(d: &[u8]) -> (String, String) {
     (sid_at(4), sid_at(8))
 }
 
-/// The owner and group of `file`, found without ntfsw: the security id
+/// The owner and group of `file`, found without ntfs-ai: the security id
 /// ntfsinfo reports, looked up in `$Secure:$SDS` (entry header: hash, id,
 /// offset, length); or, for a file that carries its own descriptor, the
 /// `$SECURITY_DESCRIPTOR` attribute ntfscat prints.
@@ -419,7 +419,7 @@ fn rescue_copies_an_image_byte_for_byte() {
     let map_text = fs::read_to_string(&map).unwrap();
     assert!(map_text.lines().all(|l| l.starts_with('#')), "{map_text}");
     assert!(!sc.path("copy.img.rescue").exists());
-    // and the copy is an NTFS volume ntfsw reads
+    // and the copy is an NTFS volume ntfs-ai reads
     let ls = ok(&["ls", s(&out)]);
     assert!(ls.contains("data.bin"), "{ls}");
 

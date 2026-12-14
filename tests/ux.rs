@@ -26,7 +26,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let p = std::env::temp_dir().join(format!("ntfsw-ux-{}-{}", name, std::process::id()));
+        let p = std::env::temp_dir().join(format!("ntfs-ai-ux-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         Scratch(p)
@@ -48,25 +48,25 @@ struct Run {
     stderr: String,
 }
 
-fn ntfsw_in(args: &[&str], envs: &[(&str, &Path)]) -> Run {
-    let out = Command::new(env!("CARGO_BIN_EXE_ntfsw")).args(args).envs(envs.iter().map(|(k, v)| (*k, *v))).output().unwrap();
+fn ntfs_ai_in(args: &[&str], envs: &[(&str, &Path)]) -> Run {
+    let out = Command::new(env!("CARGO_BIN_EXE_ntfs-ai")).args(args).envs(envs.iter().map(|(k, v)| (*k, *v))).output().unwrap();
     Run { ok: out.status.success(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() }
 }
 
-fn ntfsw(args: &[&str]) -> Run {
-    ntfsw_in(args, &[])
+fn ntfs_ai(args: &[&str]) -> Run {
+    ntfs_ai_in(args, &[])
 }
 
 fn ok(args: &[&str]) -> String {
-    let r = ntfsw(args);
-    assert!(r.ok, "ntfsw {:?} failed: {}", args, r.stderr);
+    let r = ntfs_ai(args);
+    assert!(r.ok, "ntfs-ai {:?} failed: {}", args, r.stderr);
     r.stdout
 }
 
 fn fails(args: &[&str], expect: &str) -> String {
-    let r = ntfsw(args);
-    assert!(!r.ok, "ntfsw {:?} should have failed", args);
-    assert!(r.stderr.contains(expect), "ntfsw {:?}: wanted {:?} in {:?}", args, expect, r.stderr);
+    let r = ntfs_ai(args);
+    assert!(!r.ok, "ntfs-ai {:?} should have failed", args);
+    assert!(r.stderr.contains(expect), "ntfs-ai {:?}: wanted {:?} in {:?}", args, expect, r.stderr);
     r.stderr
 }
 
@@ -194,7 +194,7 @@ fn bitlocker_volume_is_refused_before_anything_opens_it() {
     f.seek(SeekFrom::Start(3)).unwrap();
     f.write_all(b"-FVE-FS-").unwrap();
     drop(f);
-    let want = format!("{v} is locked with BitLocker. Unlock it in Windows (or turn BitLocker off for this drive), then try again. ntfsw can't read BitLocker drives.");
+    let want = format!("{v} is locked with BitLocker. Unlock it in Windows (or turn BitLocker off for this drive), then try again. ntfs-ai can't read BitLocker drives.");
     for args in [vec!["info", v], vec!["ls", v], vec!["check", v], vec!["mkdir", v, "/x"], vec!["--dry-run", "mkdir", v, "/x"]] {
         let err = fails(&args, &want);
         assert!(!err.contains("boot sector"), "{err}");
@@ -301,48 +301,48 @@ fn plant(p: &Path) {
 }
 
 #[test]
-fn uninstall_removes_only_what_ntfsw_made() {
+fn uninstall_removes_only_what_ntfs_ai_made() {
     let s = Scratch::new("uninstall");
     let home = s.path("home");
     let agents = s.path("LaunchAgents"); // also keeps launchctl from running
     let mac = cfg!(target_os = "macos");
     let ours: Vec<PathBuf> = if mac {
         vec![
-            agents.join("com.ntfsw.autostart.plist"),
-            home.join("Library/Logs/ntfsw/last-crash.txt"),
-            home.join("Library/Logs/ntfsw-autostart.log"),
-            home.join("Library/Logs/ntfsw-0123456789ABCDEF.log"),
-            home.join("Library/Caches/ntfsw/autostart-notified"),
+            agents.join("com.ntfs-ai.autostart.plist"),
+            home.join("Library/Logs/ntfs-ai/last-crash.txt"),
+            home.join("Library/Logs/ntfs-ai-autostart.log"),
+            home.join("Library/Logs/ntfs-ai-0123456789ABCDEF.log"),
+            home.join("Library/Caches/ntfs-ai/autostart-notified"),
         ]
     } else {
-        vec![home.join(".local/state/ntfsw/last-crash.txt")]
+        vec![home.join(".local/state/ntfs-ai/last-crash.txt")]
     };
-    let others = [home.join("Library/Logs/other.log"), home.join("Library/LaunchAgents/com.other.plist"), home.join("Documents/ntfsw-notes.txt")];
-    let protected = home.join(".config/ntfsw/protected-volumes");
+    let others = [home.join("Library/Logs/other.log"), home.join("Library/LaunchAgents/com.other.plist"), home.join("Documents/ntfs-ai-notes.txt")];
+    let protected = home.join(".config/ntfs-ai/protected-volumes");
     for p in ours.iter().chain(others.iter()).chain([&protected]) {
         plant(p);
     }
     let env: [(&str, &Path); 2] = [("HOME", &home), ("NTFSW_LAUNCHAGENTS_DIR", &agents)];
 
     // --dry-run lists and removes nothing.
-    let r = ntfsw_in(&["--dry-run", "uninstall"], &env);
+    let r = ntfs_ai_in(&["--dry-run", "uninstall"], &env);
     assert!(r.ok, "{}", r.stderr);
     assert!(ours.iter().all(|p| p.exists()), "dry run removed something");
     assert!(r.stdout.contains("would remove") && !r.stdout.contains("\nremoved "), "{}", r.stdout);
-    assert!(r.stdout.contains("last-crash.txt") || r.stdout.contains("/ntfsw\n"), "{}", r.stdout);
+    assert!(r.stdout.contains("last-crash.txt") || r.stdout.contains("/ntfs-ai\n"), "{}", r.stdout);
 
     // The real run, as JSON.
-    let r = ntfsw_in(&["--json", "uninstall"], &env);
+    let r = ntfs_ai_in(&["--json", "uninstall"], &env);
     assert!(r.ok, "{}", r.stderr);
     assert!(r.stdout.starts_with("{\"ok\":true,\"command\":\"uninstall\",\"messages\":["), "{}", r.stdout);
-    assert!(r.stdout.contains("removed ") && r.stdout.contains("To finish, delete the ntfsw binary:"), "{}", r.stdout);
+    assert!(r.stdout.contains("removed ") && r.stdout.contains("To finish, delete the ntfs-ai binary:"), "{}", r.stdout);
     assert!(ours.iter().all(|p| !p.exists()), "left behind: {:?}", ours.iter().filter(|p| p.exists()).collect::<Vec<_>>());
-    assert!(others.iter().all(|p| p.exists()) && protected.exists(), "removed something that is not ntfsw's");
+    assert!(others.iter().all(|p| p.exists()) && protected.exists(), "removed something that is not ntfs-ai's");
     assert!(r.stdout.contains("left in place") && r.stdout.contains("protected-volumes"), "{}", r.stdout);
 
     // Plain output; a second run finds nothing.
-    let r = ntfsw_in(&["uninstall"], &env);
-    assert!(r.ok && r.stdout.contains("nothing to remove") && r.stdout.contains("To finish, delete the ntfsw binary:"), "{}", r.stdout);
+    let r = ntfs_ai_in(&["uninstall"], &env);
+    assert!(r.ok && r.stdout.contains("nothing to remove") && r.stdout.contains("To finish, delete the ntfs-ai binary:"), "{}", r.stdout);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -354,7 +354,7 @@ fn demo_builds_a_clean_sample_volume() {
     let img = s.path("sample.img");
     let v = img.to_str().unwrap();
     let out = ok(&["demo", v]);
-    for want in ["ntfsw info ", "ntfsw ls ", "ntfsw get ", "ntfsw put ", "ntfsw mount --write "] {
+    for want in ["ntfs-ai info ", "ntfs-ai ls ", "ntfs-ai get ", "ntfs-ai put ", "ntfs-ai mount --write "] {
         assert!(out.contains(want), "{want} missing from:\n{out}");
     }
     let real = img.canonicalize().unwrap();
@@ -368,7 +368,7 @@ fn demo_builds_a_clean_sample_volume() {
     assert!(ok(&["ls", v, "/Mamá's recipes"]).contains("flan.txt"));
     let got = s.path("notes.txt");
     ok(&["get", v, "/Documents/notes.txt", got.to_str().unwrap()]);
-    assert!(fs::read_to_string(&got).unwrap().starts_with("Hello from ntfsw"));
+    assert!(fs::read_to_string(&got).unwrap().starts_with("Hello from ntfs-ai"));
     assert!(ok(&["check", v]).contains("problems found: 0"));
     ntfsfix_clean(&img);
     // Refuses to overwrite, leaving the first image alone.

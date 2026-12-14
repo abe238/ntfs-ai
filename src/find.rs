@@ -1,4 +1,4 @@
-//! `ntfsw find`: every file and folder under a folder, in one call, with
+//! `ntfs-ai find`: every file and folder under a folder, in one call, with
 //! filters. Read-only.
 
 use fs_ntfs::block_io::PathIo;
@@ -203,8 +203,8 @@ pub fn run(dev: &str, rest: &[String]) -> BoxResult<()> {
         stack.extend(subdirs.into_iter().rev());
     }
     if unreadable > 0 {
-        let note = format!("{unreadable} entries could not be read and were skipped (run `ntfsw check`)");
-        if crate::json_mode() { crate::emit(note) } else { eprintln!("ntfsw: {note}") }
+        let note = format!("{unreadable} entries could not be read and were skipped (run `ntfs-ai check`)");
+        if crate::json_mode() { crate::emit(note) } else { eprintln!("ntfs-ai: {note}") }
     }
     if crate::json_mode() {
         crate::emit(format!("{found} found"));

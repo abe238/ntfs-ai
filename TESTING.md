@@ -11,7 +11,7 @@ The tests keep 5% of the disk that holds the temp folder free: they refuse to st
 stop any image restore that would bring free space under it. Set `NTFSW_TEST_FREE_PCT` to another
 percentage, or 0 to turn the floor off.
 
-Every test builds a fresh NTFS volume, runs the real `ntfsw` binary against it, and after each step
+Every test builds a fresh NTFS volume, runs the real `ntfs-ai` binary against it, and after each step
 checks the volume four independent ways:
 
 1. `ntfsfix -n`, the ntfs-3g project's checker;
@@ -33,17 +33,17 @@ itself, then a timed 128 MB write, with every check clean afterward.
 
 Real volumes keep the check honest too. When the read-only check stops a trial, the script saves the
 volume's metadata (reading only). If Windows `chkdsk` passes that volume, the file goes into a private
-corpus folder outside the repository (`~/ntfsw-trials/corpus`, or `NTFSW_CORPUS`), and the test
-`chkdsk_passed_corpus_checks_clean` requires `ntfsw check` to pass every volume there from then on.
+corpus folder outside the repository (`~/ntfs-ai-trials/corpus`, or `NTFSW_CORPUS`), and the test
+`chkdsk_passed_corpus_checks_clean` requires `ntfs-ai check` to pass every volume there from then on.
 
-The ntfs-3g tools serve only as an outside referee in the tests. They are not part of `ntfsw`.
+The ntfs-3g tools serve only as an outside referee in the tests. They are not part of `ntfs-ai`.
 
 ## Licenses of the test tooling
 
 Test tooling only: the ntfs-3g submodule (`vendor/ntfs-3g`) and the test helper
 `tests/tools/ntfs-set-dosname.c`, which links it, are GPL-2.0-or-later (see
 [tests/tools/COPYING](tests/tools/COPYING)). They build the reference checkers for the test suite and
-are never linked into `ntfsw`.
+are never linked into `ntfs-ai`.
 
 ## The engine
 

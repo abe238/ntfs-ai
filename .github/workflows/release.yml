@@ -20,16 +20,16 @@ jobs:
           cargo build --release --target aarch64-apple-darwin
           cargo build --release --target x86_64-apple-darwin
           mkdir dist
-          lipo -create -output dist/ntfsw \
-            target/aarch64-apple-darwin/release/ntfsw target/x86_64-apple-darwin/release/ntfsw
+          lipo -create -output dist/ntfs-ai \
+            target/aarch64-apple-darwin/release/ntfs-ai target/x86_64-apple-darwin/release/ntfs-ai
           cp README.md LICENSE-MIT LICENSE-APACHE dist/ && mkdir dist/rust-fs-ntfs && cp engine/{LICENSE-MIT,LICENSE-APACHE,NOTICE,THIRD-PARTY-LICENSES.md} dist/rust-fs-ntfs/
-          name="ntfsw-${GITHUB_REF_NAME}-macos-universal"
+          name="ntfs-ai-${GITHUB_REF_NAME}-macos-universal"
           tar -czf "$name.tar.gz" -C dist .
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: ntfsw-*
+          path: ntfs-ai-*
 
   linux:
     runs-on: ubuntu-latest
@@ -40,15 +40,15 @@ jobs:
         run: |
           cargo build --release
           mkdir dist
-          cp target/release/ntfsw README.md LICENSE-MIT LICENSE-APACHE dist/
+          cp target/release/ntfs-ai README.md LICENSE-MIT LICENSE-APACHE dist/
           mkdir dist/rust-fs-ntfs && cp engine/{LICENSE-MIT,LICENSE-APACHE,NOTICE,THIRD-PARTY-LICENSES.md} dist/rust-fs-ntfs/
-          name="ntfsw-${GITHUB_REF_NAME}-linux-x86_64"
+          name="ntfs-ai-${GITHUB_REF_NAME}-linux-x86_64"
           tar -czf "$name.tar.gz" -C dist .
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: linux
-          path: ntfsw-*
+          path: ntfs-ai-*
 
   publish:
     needs: [macos, linux]
@@ -60,4 +60,4 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes ntfsw-*
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes ntfs-ai-*

@@ -1,8 +1,8 @@
-//! `ntfsw batch` runs many write commands on one volume in one go, and
-//! `ntfsw undo` reverses the last batch.
+//! `ntfs-ai batch` runs many write commands on one volume in one go, and
+//! `ntfs-ai undo` reverses the last batch.
 //!
 //! A batch reads one command per line, written as on the command line
-//! without `ntfsw` and the volume. Every line is checked before anything is
+//! without `ntfs-ai` and the volume. Every line is checked before anything is
 //! written (a bad line refuses the whole batch), then main.rs's safety gate
 //! runs once (lock, device identity, Windows state) and the lines run in
 //! order inside one write session, stopping at the first failure. Each line
@@ -209,10 +209,10 @@ pub fn run(dev: &str, rest: &[String], dry_run: bool, serial: &str) -> BoxResult
         if result.is_ok() {
             return Err(e);
         }
-        eprintln!("ntfsw: {e}");
+        eprintln!("ntfs-ai: {e}");
     }
     if result.is_ok() {
-        out!("batch done: {} lines; to reverse it: ntfsw undo {dev}", lines.len());
+        out!("batch done: {} lines; to reverse it: ntfs-ai undo {dev}", lines.len());
     }
     result
 }
@@ -589,7 +589,7 @@ impl Step {
 }
 
 /// The keys and values of one flat JSON object (strings unescaped; numbers
-/// and booleans as written). Enough for the undo log, which only ntfsw writes.
+/// and booleans as written). Enough for the undo log, which only ntfs-ai writes.
 /// An object cut off after a comma (the log's first line) is taken as it is.
 fn flat(s: &str) -> Option<HashMap<String, String>> {
     fn string(it: &mut std::iter::Peekable<std::str::Chars>) -> Option<String> {
@@ -646,8 +646,8 @@ fn flat(s: &str) -> Option<HashMap<String, String>> {
 }
 
 /// The last batch's undo log for one volume, kept on this computer:
-/// `~/Library/Application Support/ntfsw/undo/<serial>.json` on macOS,
-/// `~/.local/state/ntfsw/undo/<serial>.json` elsewhere.
+/// `~/Library/Application Support/ntfs-ai/undo/<serial>.json` on macOS,
+/// `~/.local/state/ntfs-ai/undo/<serial>.json` elsewhere.
 struct UndoLog {
     serial: String,
     volume: String,
@@ -657,13 +657,13 @@ struct UndoLog {
 fn undo_dir() -> PathBuf {
     let home = crate::user_home();
     if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/ntfsw/undo")
+        home.join("Library/Application Support/ntfs-ai/undo")
     } else {
-        home.join(".local/state/ntfsw/undo")
+        home.join(".local/state/ntfs-ai/undo")
     }
 }
 
-/// Under sudo, leave what ntfsw made readable and removable by the user.
+/// Under sudo, leave what ntfs-ai made readable and removable by the user.
 fn give_to_user(p: &Path) {
     let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u32>().ok());
     if let (Some(u), Some(g)) = (env("SUDO_UID"), env("SUDO_GID")) {
@@ -699,7 +699,7 @@ impl UndoLog {
         let path = Self::path(&self.serial);
         let steps: Vec<String> = self.steps.iter().map(Step::to_json).collect();
         let text = format!(
-            "{{\"ntfsw_undo\":1,\"serial\":{},\"volume\":{},\n\"steps\":[\n{}\n]}}\n",
+            "{{\"ntfs_ai_undo\":1,\"serial\":{},\"volume\":{},\n\"steps\":[\n{}\n]}}\n",
             json_str(&self.serial), json_str(&self.volume), steps.join(",\n")
         );
         let tmp = path.with_extension("json.tmp");
@@ -718,10 +718,10 @@ impl UndoLog {
             }
             Err(e) => return Err(format!("{}: {e}", path.display()).into()),
         };
-        let bad = || coded("other", format!("{} is not an ntfsw undo log", path.display()));
+        let bad = || coded("other", format!("{} is not an ntfs-ai undo log", path.display()));
         let mut lines = text.lines();
         let head = flat(lines.next().unwrap_or("")).ok_or_else(bad)?;
-        if head.get("ntfsw_undo").map(String::as_str) != Some("1") {
+        if head.get("ntfs_ai_undo").map(String::as_str) != Some("1") {
             return Err(bad());
         }
         let logged = head.get("serial").cloned().unwrap_or_default();
@@ -869,7 +869,7 @@ pub fn undo(dev: &str, rest: &[String], dry_run: bool, serial: &str) -> BoxResul
         if result.is_ok() {
             return Err(e);
         }
-        eprintln!("ntfsw: {e}");
+        eprintln!("ntfs-ai: {e}");
     }
     result?;
     let path = UndoLog::path(serial);
@@ -907,8 +907,8 @@ mod tests {
         assert_eq!((back.line, back.cmd.as_str()), (7, "mv \"/a b\" /c\\d\t"));
         let Undo::Times { path, rec, mtime, created } = back.undo else { panic!() };
         assert_eq!((path.as_str(), rec, mtime, created), ("/Mamá's\n", 42, Some(1), None));
-        let head = flat("{\"ntfsw_undo\":1,\"serial\":\"AB\",\"volume\":\"/x\",").unwrap();
+        let head = flat("{\"ntfs_ai_undo\":1,\"serial\":\"AB\",\"volume\":\"/x\",").unwrap();
         assert_eq!(head["serial"], "AB");
-        assert_eq!(head["ntfsw_undo"], "1");
+        assert_eq!(head["ntfs_ai_undo"], "1");
     }
 }
