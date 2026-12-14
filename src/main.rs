@@ -18,6 +18,7 @@ mod names;
 mod rust_engine;
 mod uninstall;
 mod ux;
+mod winready;
 
 use std::fs::File;
 use std::io::Read;
@@ -42,6 +43,9 @@ read-only commands:
                                        --min-size/--max-size <n> (bytes, or 10K 5M 1G: K = 1024),
                                        --newer <date> (modified on or after), --older <date> (before),
                                        dates YYYY or YYYY-MM-DD in UTC, --type f|d
+  windows-ready <volume> [--plan <file>]   will Windows open it cleanly? names, case clashes, paths
+                                       over 260 characters, Mac clutter, dirty flag; --plan writes a
+                                       batch file that fixes what it can
   get   <volume> <ntfs-path> <local>   copy a file out (refuses to overwrite <local>)
   streams <volume> <path>              list a file's named data streams (e.g. Zone.Identifier) with sizes
   stream get <volume> <path> <name> <local>   copy one named stream out (refuses to overwrite)
@@ -202,7 +206,7 @@ fn main() -> ExitCode {
         let entries = ENTRIES.with(|e| list(&e.borrow(), false));
         let mut doc = format!("{{\"ok\":{},\"command\":{},\"messages\":{messages}", result.is_ok(), json_str(&args[0]));
         // batch and undo list every line they ran, the failed one included.
-        if (matches!(args[0].as_str(), "ls" | "drives" | "streams" | "xattrs" | "owner" | "changes" | "rescue" | "find" | "help") && result.is_ok())
+        if (matches!(args[0].as_str(), "ls" | "drives" | "streams" | "xattrs" | "owner" | "changes" | "rescue" | "find" | "windows-ready" | "help") && result.is_ok())
             || matches!(args[0].as_str(), "batch" | "undo")
         {
             doc.push_str(&format!(",\"entries\":{entries}"));
@@ -404,6 +408,7 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
     }
     match cmd {
         "find" => return find::run(dev, rest),
+        "windows-ready" => return winready::run(dev, rest),
         "batch" => return batch::run(dev, rest, dry_run, &boot_serial(dev)?),
         "undo" => return batch::undo(dev, rest, dry_run, &boot_serial(dev)?),
         _ => {}

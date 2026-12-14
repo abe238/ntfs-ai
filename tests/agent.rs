@@ -604,3 +604,73 @@ fn help_json_lists_every_command() {
     let text = ok(&s, &["help"]);
     assert!(text.contains("find  <volume> [dir] [filters]") && text.contains("batch <volume> [file|-]"), "{text}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// windows-ready
+
+/// Copy `local` onto the volume as `dest` with ntfs-3g, which takes names ntfs-ai refuses.
+fn plant(img: &Path, local: &str, dest: &str) {
+    let out = Command::new(tools().join("ntfscp")).args(["-f", "-q"]).arg(img).args([local, dest]).output().unwrap();
+    assert!(out.status.success(), "ntfscp {dest}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// Every kind of problem is found; the plan removes the clutter and renames
+/// the bad names in an order that works; afterwards the drive is ready, every
+/// good file is untouched, and undo puts the renamed names back.
+#[test]
+fn windows_ready_finds_problems_and_its_plan_fixes_them() {
+    let s = Scratch::new("winready");
+    let img = make_image(&s, "vol.img");
+    let v = img.to_str().unwrap();
+    let small = local(&s, "small", 100);
+    let long = "d".repeat(200);
+    let r = batch(&s, &[], v, &format!(
+        "mkdir /Photos\nmkdir /.fseventsd\nmkdir /{long}\nmkdir /Photos/__MACOSX\nput {small} /Photos/__MACOSX/._a.jpg\n\
+         put {small} /Photos/ok.jpg\nput {small} /Photos/._ok.jpg\nput {small} /Photos/.DS_Store\nput {small} /Photos/trailing\n\
+         put {small} /.fseventsd/0001\nput {small} /{long}/{}\n", "f".repeat(60)
+    ));
+    assert!(r.ok, "{}{}", r.stderr, r.stdout);
+    plant(&img, &small, "/Photos/x?.jpg");
+    plant(&img, &small, "/Photos/trailing.");
+    plant(&img, &small, "/aux.txt");
+
+    let out = run(&s, &["windows-ready", v], None);
+    assert!(out.ok, "{}{}", out.stderr, out.stdout);
+    assert!(out.stdout.contains("Windows-ready: no, 3 problem(s)"), "{}", out.stdout);
+    assert!(out.stdout.contains("/Photos/x?.jpg (it contains ?); rename to x_.jpg"), "{}", out.stdout);
+    assert!(out.stdout.contains("/Photos/trailing. (it ends with a dot); rename to trailing (2)"), "{}", out.stdout);
+    assert!(out.stdout.contains("/aux.txt (AUX is a reserved name); rename to _aux.txt"), "{}", out.stdout);
+    assert!(out.stdout.contains("paths over 260 characters (Explorer may not open them): 1"), "{}", out.stdout);
+    assert!(out.stdout.contains("Mac clutter (._ files, .DS_Store, Spotlight and Trash folders): 6"), "{}", out.stdout);
+
+    let json = ok(&s, &["--json", "windows-ready", v]);
+    assert!(json.contains(r#"{"kind":"bad_name","path":"/Photos/x?.jpg","why":"it contains ?","rename_to":"/Photos/x_.jpg"}"#), "{json}");
+    assert!(json.contains(r#"{"kind":"mac_clutter","path":"/.fseventsd"}"#), "{json}");
+
+    let plan = s.path("fix.txt");
+    let p = plan.to_str().unwrap();
+    ok(&s, &["windows-ready", v, "--plan", p]);
+    let again = run(&s, &["windows-ready", v, "--plan", p], None);
+    assert!(!again.ok && again.stderr.contains("never overwrites"), "{}", again.stderr);
+    let text = fs::read_to_string(&plan).unwrap();
+    let r = run(&s, &["batch", v, p], None);
+    assert!(r.ok, "plan failed:\n{text}\n{}{}", r.stderr, r.stdout);
+    clean(&s, &img);
+
+    let after = ok(&s, &["windows-ready", v]);
+    assert!(after.contains("Windows-ready: yes") && after.contains("Mac clutter (._ files, .DS_Store, Spotlight and Trash folders): 0"), "{after}");
+    let mut t = tree(&s, v);
+    t.sort();
+    for w in ["/Photos", "/Photos/ok.jpg", "/Photos/trailing", "/Photos/trailing (2)", "/Photos/x_.jpg", "/_aux.txt"] {
+        assert!(t.iter().any(|l| l.starts_with(&format!("{w}\t"))), "{w} missing: {t:?}");
+    }
+    assert!(!t.iter().any(|l| l.contains("._") || l.contains(".DS_Store") || l.contains(".fseventsd") || l.contains("__MACOSX")), "{t:?}");
+
+    // Undo never writes a name Windows can't use back: those lines stay done.
+    let u = run(&s, &["undo", v], None);
+    assert!(!u.ok && u.stderr.contains("3 line(s) could not be undone"), "{}{}", u.stderr, u.stdout);
+    assert!(u.stdout.contains("\"aux.txt\" can't be used on Windows (AUX is a reserved name)"), "{}", u.stdout);
+    let back = ok(&s, &["find", v]);
+    assert!(back.contains("/_aux.txt\t") && back.contains("/Photos/x_.jpg\t") && back.contains("/Photos/trailing (2)\t"), "{back}");
+    clean(&s, &img);
+}

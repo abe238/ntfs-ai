@@ -784,7 +784,13 @@ fn undo_apply(fs: &Filesystem, dev: &str, u: &Undo) -> BoxResult<()> {
     match u {
         Undo::Rmdir { path, .. } => fs.rmdir(path)?,
         Undo::Unlink { path, .. } => fs.unlink(path)?,
-        Undo::Mv { from, to, .. } => rust_engine::exec(fs, "mv", dev, &[from.clone(), to.clone()], false)?,
+        Undo::Mv { from, to, .. } => {
+            // Never a name Windows can't use back, even one the file had before.
+            if let Some(msg) = crate::names::refusal(crate::names::last_component(to)) {
+                return Err(msg.into());
+            }
+            rust_engine::exec(fs, "mv", dev, &[from.clone(), to.clone()], false)?
+        }
         Undo::Times { path, mtime, created, .. } => {
             write::set_times(vol, path, FileTimes { modification: *mtime, creation: *created, ..Default::default() })?
         }

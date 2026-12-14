@@ -128,6 +128,20 @@ Every refusal says why and what to do next:
   control characters, a trailing dot or space, and the reserved names CON, PRN, AUX, NUL, COM1 to COM9
   and LPT1 to LPT9 (with any extension).
 
+### Before you eject: will Windows open it cleanly?
+
+```sh
+ntfs-ai windows-ready <volume>                    # read-only: yes, or exactly why not
+ntfs-ai windows-ready <volume> --plan fix.txt     # also write a batch that fixes what it can
+ntfs-ai --dry-run batch <volume> fix.txt          # preview the fixes, then run them with batch
+```
+
+One pass checks the volume and its dirty flag, names Windows can't open (another tool may have
+written them), two names in one folder that differ only by case (Windows shows one of them), paths
+over 260 characters (Explorer may not open them), and Mac clutter (`._` files, `.DS_Store`,
+`.Spotlight-V100`, `.fseventsd`, `.Trashes`, `__MACOSX`). The plan removes the clutter and renames each bad name
+to the nearest name Windows can use. `undo` never gives a file back a name Windows can't use.
+
 ### Many changes at once, and undo
 
 ```sh

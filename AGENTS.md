@@ -40,11 +40,16 @@ ntfs-ai --dry-run batch VOL plan.txt                 # check and describe every 
 ntfs-ai batch VOL plan.txt                           # run them (or pipe lines on stdin: batch VOL -)
 ntfs-ai undo  VOL                                    # reverse the last batch
 ntfs-ai check VOL                                    # read-only structure check
+ntfs-ai --json windows-ready VOL --plan fix.txt      # will Windows open it cleanly? plan = fix batch
 ```
 
 `find` filters: `--name` glob (`*`, `?`, any case), `--ext a,b`, `--min-size`/`--max-size` (`10K`
 `5M` `1G`, K = 1024), `--newer`/`--older` (`YYYY` or `YYYY-MM-DD`, UTC, on/after and before),
 `--type f|d`. JSON entries: `{path, dir, size, mtime}` (size null for folders, mtime Unix seconds).
+
+`windows-ready` JSON entries: `{kind, path}` with kind `dirty`, `bad_name` (plus `why`, `rename_to`),
+`case_clash` (plus `clashes_with`), `long_path` or `mac_clutter`; the first message is
+`Windows-ready: yes` or `Windows-ready: no, N problem(s)`. Run the `--plan` file with `batch`.
 
 ## Batch files
 

@@ -25,6 +25,7 @@ pub const COMMANDS: &[Command] = &[
     c("info", "<volume>", &[], false, "volume label, serial, size, free space, and whether it can be written"),
     c("ls", "<volume> [path]", &["-l"], false, "list a directory (default /)"),
     c("find", "<volume> [dir]", &["--name <glob>", "--ext <a,b>", "--min-size <n>", "--max-size <n>", "--newer <date>", "--older <date>", "--type f|d"], false, "list everything under a directory, recursively, with filters"),
+    c("windows-ready", "<volume>", &["--plan <file>"], false, "will Windows open this drive cleanly? names, case clashes, long paths, Mac clutter, dirty flag; --plan writes a fix batch"),
     c("get", "<volume> <ntfs-path> <local>", &[], false, "copy a file out (refuses to overwrite <local>)"),
     c("streams", "<volume> <path>", &[], false, "list a file's named data streams with sizes"),
     c("stream", "get|put|rm <volume> <path> <name> [<local>]", W, true, "copy a named stream out (get, read-only), write one in (put) or remove one (rm)"),
