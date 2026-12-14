@@ -1242,6 +1242,62 @@ pub(crate) fn set_index_entry_reparse(
     Ok(true)
 }
 
+/// What a file's directory entries duplicate from it, as Windows refreshes
+/// them when the last handle closes: its four times and flags from
+/// `$STANDARD_INFORMATION`, and its sizes from the unnamed `$DATA` (none for
+/// a directory). [MacOS-NTFS-Writer patch 11]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Duplicated {
+    /// creation, modification, MFT-record modification, access
+    pub times: Option<[u64; 4]>,
+    pub attributes: Option<u32>,
+    pub sizes: Option<(u64, u64)>,
+}
+
+/// Write `dup` into the `$FILE_NAME` key of the entry at `entry` in `buf`.
+/// The two directory-index bits of the entry's flags (0x1000_0000 and
+/// 0x2000_0000) are the entry's own and are kept. Returns whether anything
+/// changed.
+pub(crate) fn set_index_entry_duplicated(
+    buf: &mut [u8],
+    entry: &IndexEntryLocation,
+    dup: &Duplicated,
+) -> Result<bool, Error> {
+    const TIMES: usize = 0x08;
+    const ATTRIBUTES: usize = 0x38;
+    const OWN_BITS: u32 = 0x3000_0000;
+    let key = entry.record_offset + IE_KEY_START;
+    if entry.key_length < ATTRIBUTES + 4 || key + ATTRIBUTES + 4 > buf.len() {
+        return Err(Error::io(format!(
+            "index entry at {} has a {}-byte key, too short to hold a $FILE_NAME's duplicated information",
+            entry.record_offset, entry.key_length
+        )));
+    }
+    let mut changed = false;
+    if let Some(times) = dup.times {
+        for (i, t) in times.iter().enumerate() {
+            let at = key + TIMES + 8 * i;
+            if buf[at..at + 8] != t.to_le_bytes() {
+                buf[at..at + 8].copy_from_slice(&t.to_le_bytes());
+                changed = true;
+            }
+        }
+    }
+    if let Some(attributes) = dup.attributes {
+        let at = key + ATTRIBUTES;
+        let old = u32::from_le_bytes(buf[at..at + 4].try_into().unwrap());
+        let new = (old & OWN_BITS) | (attributes & !OWN_BITS);
+        if new != old {
+            buf[at..at + 4].copy_from_slice(&new.to_le_bytes());
+            changed = true;
+        }
+    }
+    if let Some((allocated, size)) = dup.sizes {
+        changed |= set_index_entry_file_sizes(buf, entry, allocated, size)?;
+    }
+    Ok(changed)
+}
+
 /// Write `allocated` and `data_size` into the duplicated information of
 /// the `$FILE_NAME` key of the entry at `entry` in `buf` (#506). Returns
 /// whether that changed anything, so a caller can skip writing back an

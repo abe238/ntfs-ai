@@ -59,6 +59,9 @@ fn walk<T: Read + Seek>(ntfs: &Ntfs, fs: &mut T, dir: &NtfsFile, c: &mut Counts,
         }
         let rec = entry.file_reference().file_record_number();
         let name = key.name().to_string_lossy();
+        if std::env::var_os("WALK_INDEX_ATTRS").is_some() {
+            println!("index-attrs {path}/{name} {:#x}", key.file_attributes().bits());
+        }
         if (depth == 0 && rec < 24) || name == "." {
             continue;
         }

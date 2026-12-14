@@ -65,3 +65,9 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
 10. `format_with_plan` (src/mkfs.rs): the first MiB is zeroed before the volume is written, so
    a previous file system leaves no boot signature behind. An exFAT backup boot region at
    sectors 12..24 made macOS call a freshly formatted stick exFAT.
+11. `refresh_directory_entry_sizes_io`, `set_times`, `set_file_attributes`, `rename_replace_io`,
+   `move_to_io` (src/write.rs, src/index_io.rs): a file's directory entries carry its times and
+   flags as well as its sizes, refreshed after a path-based times or flags change and after a
+   rename or move, as Windows refreshes them when the last handle closes. Windows `dir` and
+   Explorer list the entry: a file hidden on the Mac showed as visible, and a copied file showed
+   the copy time instead of its own date. Found by Windows on a real USB stick.

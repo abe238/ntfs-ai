@@ -77,7 +77,11 @@ const SI_SECURITY_ID: usize = 0x34;
 /// them on rename/create).
 pub fn set_times(path: &Path, file_path: &str, times: FileTimes) -> Result<(), Error> {
     let mut io = open_for_write(path)?;
-    set_times_io(&mut io, file_path, times)
+    set_times_io(&mut io, file_path, times)?;
+    // Done with the file: its directory entries list the new times, as
+    // Windows refreshes them when the last handle closes. [patch 11]
+    let rec = resolve_path_to_record_number_io(&mut io, file_path)?;
+    refresh_directory_entry_sizes_io(&mut io, rec)
 }
 
 pub fn set_times_io<T: BlockIo + ?Sized>(
@@ -463,7 +467,10 @@ pub fn set_file_attributes(
     change: FileAttributesChange,
 ) -> Result<(), Error> {
     let mut io = open_for_write(path)?;
-    set_file_attributes_io(&mut io, file_path, change)
+    set_file_attributes_io(&mut io, file_path, change)?;
+    // Done with the file: its directory entries list the new flags. [patch 11]
+    let rec = resolve_path_to_record_number_io(&mut io, file_path)?;
+    refresh_directory_entry_sizes_io(&mut io, rec)
 }
 
 pub fn set_file_attributes_io<T: BlockIo + ?Sized>(
@@ -5655,9 +5662,11 @@ pub fn refresh_directory_entry_sizes_io<T: BlockIo + ?Sized>(
     rec: u64,
 ) -> Result<(), Error> {
     let (_, record) = read_mft_record_io(io, rec)?;
-    let Some((allocated, size)) = duplicated_data_sizes(&record) else {
+    let (times, attributes) = duplicated_standard_info(&record).unzip();
+    let dup = index_io::Duplicated { times, attributes, sizes: duplicated_data_sizes(&record) };
+    if dup.times.is_none() && dup.sizes.is_none() {
         return Ok(());
-    };
+    }
     let names = file_names_io(io, rec, &record)?;
     if names.is_empty() {
         return Ok(());
@@ -5665,7 +5674,7 @@ pub fn refresh_directory_entry_sizes_io<T: BlockIo + ?Sized>(
     let upcase = crate::upcase::UpcaseTable::load_io(io)?;
     for name in names {
         let parent_rec = name.parent_reference & 0x0000_FFFF_FFFF_FFFF;
-        refresh_entry_sizes_io(io, parent_rec, rec, &name.name, allocated, size, &upcase).map_err(
+        refresh_entry_sizes_io(io, parent_rec, rec, &name.name, &dup, &upcase).map_err(
             |e| {
                 e.map_message(|m| {
                     format!(
@@ -5678,6 +5687,28 @@ pub fn refresh_directory_entry_sizes_io<T: BlockIo + ?Sized>(
         )?;
     }
     Ok(())
+}
+
+/// The four times and the flags a `$FILE_NAME` duplicates from the record's
+/// `$STANDARD_INFORMATION`. [MacOS-NTFS-Writer patch 11]
+fn duplicated_standard_info(record: &[u8]) -> Option<([u64; 4], u32)> {
+    let loc = attr_io::find_attribute(record, AttrType::StandardInformation, None)?;
+    let start = attr_io::resident_value_start(&loc)?;
+    if (loc.resident_value_length? as usize) < SI_FILE_ATTRIBUTES + 4 {
+        return None;
+    }
+    let u64_at = |off: usize| -> Option<u64> {
+        Some(u64::from_le_bytes(record.get(start + off..start + off + 8)?.try_into().ok()?))
+    };
+    let times = [
+        u64_at(SI_CREATION)?,
+        u64_at(SI_MODIFICATION)?,
+        u64_at(SI_MFT_MODIFICATION)?,
+        u64_at(SI_ACCESS)?,
+    ];
+    let at = start + SI_FILE_ATTRIBUTES;
+    let attributes = u32::from_le_bytes(record.get(at..at + 4)?.try_into().ok()?);
+    Some((times, attributes))
 }
 
 /// The (allocated, data) sizes a `$FILE_NAME` duplicates from the
@@ -5722,8 +5753,7 @@ fn refresh_entry_sizes_io<T: BlockIo + ?Sized>(
     parent_rec: u64,
     rec: u64,
     name: &str,
-    allocated: u64,
-    size: u64,
+    dup: &index_io::Duplicated,
     upcase: &crate::upcase::UpcaseTable,
 ) -> Result<(), Error> {
     let (_, mut parent) = read_mft_record_io(io, parent_rec)?;
@@ -5732,14 +5762,14 @@ fn refresh_entry_sizes_io<T: BlockIo + ?Sized>(
     };
     if let Some(entry) = index_io::find_index_entry(&parent, name, Some(upcase))? {
         if entry.file_record_number != rec
-            || !index_io::set_index_entry_file_sizes(&mut parent, &entry, allocated, size)?
+            || !index_io::set_index_entry_duplicated(&mut parent, &entry, dup)?
         {
             return Ok(());
         }
         return update_mft_record_io(io, parent_rec, |record| {
             let entry = index_io::find_index_entry(record, name, Some(upcase))?
                 .ok_or_else(|| Error::io("race: $INDEX_ROOT entry vanished"))?;
-            index_io::set_index_entry_file_sizes(record, &entry, allocated, size).map(|_| ())
+            index_io::set_index_entry_duplicated(record, &entry, dup).map(|_| ())
         });
     }
     if flags & index_io::IH_FLAG_HAS_SUBNODES == 0 {
@@ -5750,14 +5780,14 @@ fn refresh_entry_sizes_io<T: BlockIo + ?Sized>(
         let mut block = idx_block::read_indx_block_io(io, &ia, vcn)?;
         if let Some(entry) = index_io::find_entry_in_indx_block(&block, name, Some(upcase))? {
             if entry.file_record_number != rec
-                || !index_io::set_index_entry_file_sizes(&mut block, &entry, allocated, size)?
+                || !index_io::set_index_entry_duplicated(&mut block, &entry, dup)?
             {
                 return Ok(());
             }
             return idx_block::update_indx_block_io(io, &ia, vcn, |block| {
                 let entry = index_io::find_entry_in_indx_block(block, name, Some(upcase))?
                     .ok_or_else(|| Error::io("race: INDX entry vanished"))?;
-                index_io::set_index_entry_file_sizes(block, &entry, allocated, size).map(|_| ())
+                index_io::set_index_entry_duplicated(block, &entry, dup).map(|_| ())
             });
         }
     }
@@ -9193,7 +9223,10 @@ pub fn rename_replace_io<T: BlockIo + ?Sized>(
         io,
         &format!("{}/{new_basename}", parent_path.trim_end_matches('/')),
     )?;
-    stamp_changed_io(io, file)
+    stamp_changed_io(io, file)?;
+    // The renamed entry was written with "now" for every time; give it the
+    // file's own, which Windows lists. [MacOS-NTFS-Writer patch 11]
+    refresh_directory_entry_sizes_io(io, file)
 }
 
 /// Move the regular file at `old_path` to `new_parent_path/new_basename`,
@@ -9333,7 +9366,8 @@ pub fn move_to_io<T: BlockIo + ?Sized>(
     }
     stamp_written_io(io, old_parent)?;
     stamp_written_io(io, new_parent)?;
-    stamp_changed_io(io, file_rec)
+    stamp_changed_io(io, file_rec)?;
+    refresh_directory_entry_sizes_io(io, file_rec) // [patch 11]
 }
 
 /// `$FILE_NAME.namespace` of a DOS 8.3 alias kept beside a WIN32 name.

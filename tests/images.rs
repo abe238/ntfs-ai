@@ -226,6 +226,18 @@ fn walk<T: Read + Seek>(ntfs: &Ntfs, fs: &mut T, dir: &NtfsFile, prefix: &str, o
             // Windows `dir` and Explorer show the size the directory entry
             // carries, not the file's own: the two must agree.
             assert_eq!(key.data_size(), value.len(), "{path}: directory entry size differs from the file");
+            // The same goes for the flags and modified date Windows lists.
+            let si = file.info().unwrap();
+            assert_eq!(
+                key.file_attributes().bits() & 0x27,
+                si.file_attributes().bits() & 0x27,
+                "{path}: directory entry flags differ from the file"
+            );
+            assert_eq!(
+                key.modification_time().nt_timestamp(),
+                si.modification_time().nt_timestamp(),
+                "{path}: directory entry modified date differs from the file"
+            );
             out.insert(path, Some(bytes));
         }
     }
