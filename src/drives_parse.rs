@@ -546,25 +546,155 @@ pub struct HelperArgs<'a> {
 
 /// The shell command the password dialog runs: ntfs-ai's own hidden root-side step.
 pub fn helper_command(a: &HelperArgs) -> Result<String, String> {
+    let mut c = helper_words(a, "open --root-helper")?;
+    if a.write {
+        c.push_str(" --write");
+    }
+    Ok(c)
+}
+
+/// The root-side step of `ntfs-ai admin <action>`, with the serial the user side was given.
+pub fn admin_helper_command(a: &HelperArgs, action: &str, serial: Option<&str>) -> Result<String, String> {
+    if !ADMIN_ACTIONS.contains(&action) {
+        return Err(format!("unknown admin step {action:?}"));
+    }
+    let mut c = helper_words(a, &format!("admin --root-helper {action}"))?;
+    if let Some(s) = serial {
+        if !valid_serial(s) {
+            return Err(format!("{s:?} is not an NTFS serial number (16 hex digits)"));
+        }
+        c.push_str(&format!(" --serial {s}"));
+    }
+    Ok(c)
+}
+
+pub const ADMIN_ACTIONS: &[&str] = &["health", "repair", "undo", "eject"];
+
+/// An NTFS volume serial number as `ntfs-ai info` prints it.
+pub fn valid_serial(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn helper_words(a: &HelperArgs, mode: &str) -> Result<String, String> {
     if !valid_partition(a.dev) {
         return Err(format!("{} is not a /dev/diskNsM partition", a.dev));
     }
     if !valid_user(a.user) {
         return Err(format!("user name {:?} is not usable", a.user));
     }
-    let mut c = format!(
-        "{} open --root-helper {} --user {} --uid {} --gid {} --home {}",
+    Ok(format!(
+        "{} {mode} {} --user {} --uid {} --gid {} --home {}",
         sh_quote(a.exe),
         sh_quote(a.dev),
         sh_quote(a.user),
         a.uid,
         a.gid,
         sh_quote(a.home)
-    );
-    if a.write {
-        c.push_str(" --write");
+    ))
+}
+
+// The root side's answer travels through `do shell script`, which turns line feeds into
+// carriage returns and drops the last one, and through osascript's own printing. So it is one
+// line of plain ASCII: a marker and the answer in hex. Only a FIRST line counts, so nothing a
+// drive's label or a file name puts in later output can pass for an answer.
+const ANSWER: &str = "NTFS-AI-ANSWER ";
+
+pub fn encode_answer(json: &str) -> String {
+    let hex: String = json.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("{ANSWER}{hex}")
+}
+
+pub fn decode_answer(out: &str) -> Option<String> {
+    let hex = out.split(['\r', '\n']).next()?.strip_prefix(ANSWER)?.trim_end().as_bytes();
+    if hex.is_empty() || hex.len() % 2 != 0 {
+        return None;
     }
-    Ok(c)
+    let bytes: Option<Vec<u8>> = hex.chunks(2).map(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok()).collect();
+    String::from_utf8(bytes?).ok()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Which volumes ntfs-ai itself has open: its live processes, from `ps -o pid=,uid=,command=`.
+
+/// A running ntfs-ai that names a partition on its command line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Proc {
+    pub pid: i32,
+    pub uid: u32,
+    pub dev: String,
+    /// `Some` for `mount`: the mount point as typed, "" when it was left out.
+    pub mount: Option<String>,
+    pub serial: Option<String>,
+}
+
+/// File names the ntfs-ai binary goes by (the app carries it as ntfs-ai-cli).
+pub fn is_our_exe(path: &str) -> bool {
+    matches!(path.rsplit('/').next(), Some("ntfs-ai" | "ntfs-ai-cli"))
+}
+
+/// Parse one `ps` line. `ps` joins the arguments with spaces, so the mount point is whatever
+/// follows the device; the caller accepts it only if the mount table has that very path. The
+/// caller also confirms the process's executable: a shell whose script mentions ntfs-ai can
+/// get through here.
+pub fn parse_ps_line(line: &str) -> Option<Proc> {
+    let (pid, rest) = line.trim_start().split_once(' ')?;
+    let (uid, cmd) = rest.trim_start().split_once(' ')?;
+    let (pid, uid) = (pid.parse().ok()?, uid.parse().ok()?);
+    let cmd = cmd.trim_start();
+    // The end of argv[0], which may hold spaces itself.
+    let end = cmd.match_indices("ntfs-ai").find_map(|(i, m)| {
+        let after = &cmd[i + m.len()..];
+        let len = if after.starts_with("-cli ") { m.len() + 4 } else { m.len() };
+        let starts = i == 0 || cmd.as_bytes()[i - 1] == b'/';
+        (starts && cmd[i + len..].starts_with(' ')).then_some(i + len)
+    })?;
+    let mut rest = cmd[end..].trim_start();
+    let mut serial = None;
+    loop {
+        let (word, tail) = rest.split_once(' ').unwrap_or((rest, ""));
+        match word {
+            "--json" | "--write" | "--dry-run" | "--allow-device" | "-l" => rest = tail,
+            "--expect-serial" | "--min-free" => {
+                let (v, t) = tail.split_once(' ').unwrap_or((tail, ""));
+                if word == "--expect-serial" {
+                    serial = Some(v.to_string());
+                }
+                rest = t;
+            }
+            _ => break,
+        }
+    }
+    // The first partition named; later words may be file names that merely look like one.
+    let at = rest.find("/dev/disk").or_else(|| rest.find("/dev/rdisk"))?;
+    let word = rest[at..].split(' ').next()?;
+    let dev = normalize_partition(word);
+    if !valid_partition(&dev) {
+        return None;
+    }
+    let mount = (rest[..at].trim_end() == "mount").then(|| {
+        let mut t = rest[at + word.len()..].trim_start_matches(' ');
+        // Flags may also come last.
+        while let Some(s) = ["--write", "--json", "--allow-device"].iter().find_map(|f| t.strip_suffix(f)) {
+            t = s.trim_end_matches(' ');
+        }
+        t.to_string()
+    });
+    if rest.starts_with("admin eject ") || rest.starts_with("admin --root-helper eject ") {
+        return None; // an eject waits for the others; it never holds the drive
+    }
+    Some(Proc { pid, uid, dev, mount, serial })
+}
+
+/// `/dev/disk4s1` to `/dev/disk4`.
+pub fn whole_disk(dev: &str) -> Option<String> {
+    let rest = dev.strip_prefix("/dev/disk").filter(|_| valid_partition(dev))?;
+    Some(format!("/dev/disk{}", rest.split_once('s')?.0))
+}
+
+/// Did the mount process say, when it closed, that the volume checked clean? `log` is what it
+/// wrote after the eject was asked for. The drive's label is in the line, so both ends count.
+pub fn closed_clean(log: &str) -> bool {
+    log.lines().any(|l| l.starts_with("unmounted ") && l.ends_with("; the drive checks clean and is safe to unplug"))
 }
 
 /// The `osascript -e` program that shows the standard macOS password dialog and runs `shell`.
@@ -582,8 +712,9 @@ pub fn notification_script(title: &str, message: &str) -> String {
 
 /// The directory name under /Volumes that `ntfs-ai mount` picks for a volume label.
 pub fn volume_dir_name(label: &str) -> String {
-    let l: String = label.chars().filter(|c| !matches!(c, '/' | '\0')).collect();
-    if l.trim().is_empty() { "NTFS".to_string() } else { l }
+    let l: String = label.chars().filter(|c| *c != '/' && !c.is_control()).collect();
+    // "." and ".." would mount over the folder itself or its parent.
+    if matches!(l.trim(), "" | "." | "..") { "NTFS".to_string() } else { l }
 }
 
 /// Is `mountpoint` an entry in `mount` output?
