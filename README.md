@@ -206,8 +206,7 @@ at your option. Copyright 2026 the ntfs-ai contributors. Any contribution you su
 same way, without additional terms.
 
 Third-party code and its licenses are listed in [NOTICE](NOTICE) and
-[THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md). The test suite also uses GPL tools that are never
-linked into `ntfs-ai`; see [TESTING.md](TESTING.md).
+[THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
 
 ## Credits
 
