@@ -1,11 +1,17 @@
+<h1 align="center">ntfs-ai</h1>
+
+<p align="center"><b>Old drive in. Memories out.</b><br>Let AI help you manage your old Windows (NTFS) hard drives.</p>
+
 <p align="center">
-  <img src="assets/brand/banner.jpg" alt="ntfs-ai: Let AI help you manage your old Windows hard drives" width="100%">
+  <img src="assets/brand/old-drive-in.gif" alt="You ask your agent to find every photo from the 2000s on your old drive. It finds 1,284 and asks before copying them. You say yes, the photos fly from the drive into Pictures, and the drive is untouched." width="640"><br>
+  <sub>An illustration. Your agent's words will vary.</sub>
 </p>
 
 <p align="center">
   <a href="https://ntfs-ai.abediaz.ai"><b>Website</b></a> ·
   <a href="#quick-start"><b>Quick start</b></a> ·
   <a href="#for-ai-agents"><b>For AI agents</b></a> ·
+  <a href="#what-leaves-your-computer"><b>Privacy</b></a> ·
   <a href="#commands"><b>Commands</b></a> ·
   <a href="#how-it-compares"><b>How it compares</b></a> ·
   <a href="docs/guide.md"><b>Guide</b></a>
@@ -17,10 +23,6 @@
   <img alt="macOS and Linux" src="https://img.shields.io/badge/runs%20on-macOS%20%7C%20Linux-1D2F4A">
   <img alt="Agent skill and MCP" src="https://img.shields.io/badge/AI%20agents-skill%20%2B%20MCP-D9776B">
 </p>
-
-# ntfs-ai
-
-**Let AI help you manage your old Windows (NTFS) hard drives.**
 
 Somewhere in a drawer there's a drive you haven't plugged in for years. It holds a life: photos from
 past decades, the home video of a birthday nobody remembers filming, the movie you forgot you
@@ -41,7 +43,7 @@ You just talk to your agent. It does the careful work.
 > **You:** Find every photo from the 2000s on my old drive and copy them to my Mac.
 >
 > **Agent:** Your drive "OLD PC" has 1,284 photos from 2000 to 2009, mostly in My Pictures. I'll copy
-> them to Pictures/Recovered on your Mac and check each copy. Nothing on the drive will change. Go ahead?
+> them to Pictures/Recovered on your Mac. Nothing on the drive will change. Go ahead?
 >
 > **You:** Yes.
 >
@@ -74,6 +76,18 @@ Your agent plans, `ntfs-ai` does the disk work, and every change is dry-run firs
 and undoable where possible. Free, open source, pure Rust. Runs on macOS and Linux, with no driver
 or kernel extension.
 
+## How it works
+
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px)" srcset="assets/brand/how-it-works-phone.png">
+    <img src="assets/brand/how-it-works.png" alt="Five steps. You ask: sort my photos by year. Your agent plans: it searches the drive and lists every change. Dry run: ntfs-ai checks every line and writes nothing. You say yes, or no. Sorted: one undo puts it all back." width="100%">
+  </picture>
+</p>
+
+This is the routine the ntfs-ai skill teaches your agent. Deleting is the exception: it's permanent, and
+the dry run says so before you agree.
+
 ## Why agents can trust it with your drives
 
 These are memories that exist nowhere else, so every write is built to be careful.
@@ -84,12 +98,23 @@ These are memories that exist nowhere else, so every write is built to be carefu
   renumbers disks can't redirect them. Drives on your protected list are never written.
 - **Never overwrites.** Copying onto an existing name, removing a non-empty folder or touching NTFS
   system files is refused.
-- **Every copy is verified.** `put` reads the file back and compares it byte for byte before it says done.
+- **Every file it writes is verified.** `put` reads the file back and compares it byte for byte before it says done.
 - **Windows-safe.** A drive Windows left hibernated, dirty or mid-journal is refused before any byte is
   written. `windows-ready` tells you if Windows will open the drive cleanly, and why not.
 - **Undo.** `batch` runs many changes under one lock and keeps an undo log on the Mac, never on the drive.
 - **Power-cut tested.** Writes were cut off at random points and each image went to Windows `chkdsk`:
   every volume came back clean, with no file lost.
+
+## What leaves your computer
+
+- **ntfs-ai sends nothing.** No account, no telemetry, no update checks. If it crashes, it offers you a
+  link to a bug report with names and paths removed, and nothing goes anywhere unless you open it.
+- **Your AI agent sends what it reads to help you.** That usually means the names, sizes and dates of the
+  files it finds, plus anything it opens to look inside. That goes to the company that runs its AI model.
+  Copying a photo with ntfs-ai doesn't show the photo to the model.
+
+Want it all to stay home? Use an agent with a model that runs on your own computer, or run the commands
+yourself.
 
 ## Quick start
 
@@ -213,6 +238,30 @@ Where the others win: they are finished Finder drivers that mount automatically,
 time. `ntfs-ai` is agent first; its Finder write mode is still a preview. It can't yet write into
 files Windows stored compressed, open EFS-encrypted files or BitLocker drives, or write a file that
 would need more than about 100 fragments (it refuses cleanly).
+
+## FAQ
+
+**Can it wreck my drive?** Looking and copying files off never changes the drive. For changes, ntfs-ai
+refuses when something looks wrong: the wrong drive, a drive you've protected, a file that already exists,
+or a drive Windows didn't shut down cleanly. Any tool that writes to a disk carries some risk, so if a file
+exists nowhere else, copy it off first.
+
+**Can I undo it?** Yes, for the last batch of moves, renames, new folders and copies: `ntfs-ai undo`.
+Deletes are permanent, and the dry run tells you which lines can't be undone before you agree.
+
+**Do I need a Windows PC?** Usually not. The exception is a drive Windows left hibernated, or one that
+needs a repair. ntfs-ai won't write to it until Windows has finished with it, and it tells you exactly what
+to run there.
+
+**Will my photos be uploaded?** Not by ntfs-ai. Your AI agent does send what it reads to its model, such as
+file names. See [What leaves your computer](#what-leaves-your-computer).
+
+**Do I have to know any commands?** No. Install it, run `ntfs-ai skill install` once, then ask your agent in
+plain words.
+
+**My drive is failing. Can it help?** If it clicks, grinds or keeps dropping out and the files matter, stop
+and talk to a data recovery service first. Every extra read can make it worse. If it still reads,
+`ntfs-ai rescue` copies every readable byte to an image file, so you can work from the copy.
 
 ## License
 

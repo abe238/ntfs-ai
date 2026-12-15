@@ -1,5 +1,7 @@
 # ntfs-ai brand
 
+**Punchline:** Old drive in. Memories out.
+
 **Tagline:** Let AI help you manage your old Windows (NTFS) hard drives.
 
 **Story:** the drives in the drawer hold a life: photos from past decades, home videos, the movie
@@ -33,6 +35,8 @@ All three are free under the SIL Open Font License, on Google Fonts.
 | `banner.jpg` | README banner, 1600 x 900, with title and tagline |
 | `social-preview.png` | GitHub social preview, 1280 x 640 |
 | `hero.jpg` | The hero scene with no text: memories rising from an old drive at night, a small warm sparkle of light at the end of its cable |
+| `old-drive-in.gif` | The README film: ask, confirm, photos land in Pictures (800 x 600, 13 seconds) |
+| `how-it-works.png`, `how-it-works-phone.png` | The five steps, wide and tall |
 | `memories.jpg` | Rediscovered photos, a home video, a burned CD, a recipe card |
 
 The illustrations were made with Google's Gemini image model (Nano Banana 3), and carry its SynthID
