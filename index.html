@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NTFS-AI: let AI help you manage your old Windows (NTFS) hard drives</title>
-<meta name="description" content="NTFS drives on your Mac, safe for your AI agent: ntfs-ai lets Claude Code, Codex and other agents read and write Windows NTFS drives full of your photos and memories, with previews, undo and every byte checked. Free, open source, no telemetry.">
+<meta name="description" content="NTFS drives on your Mac, safe for your AI agent: ntfs-ai lets Claude Code, Codex and other agents read and write Windows NTFS drives full of your photos and memories, with previews, undo, and every file it writes checked byte for byte. Free, open source, no telemetry.">
 <meta name="theme-color" content="#101B2D">
 <link rel="icon" type="image/png" href="assets/img/logo-32.png">
 <meta property="og:image" content="https://ntfs-ai.abediaz.ai/assets/img/social-preview.jpg">
@@ -48,6 +48,8 @@ code{font-size:.88em;background:var(--panel);padding:.12em .38em;border-radius:5
 .logo small{font:500 13px/1 var(--sans);color:var(--on-night-3);letter-spacing:0}
 .pbar nav{margin-left:auto;display:flex;gap:22px;align-items:center}
 .pbar nav a{color:var(--on-night-2);text-decoration:none;font-size:14.5px;font-weight:500}
+.logo,.pbar nav a{white-space:nowrap}
+@media (max-width:1020px){.logo small{display:none}}
 .pbar nav a:hover{color:var(--on-night)}
 .pbar nav a.gh{color:var(--night);background:var(--amber);padding:7px 14px;border-radius:999px;font-weight:600}
 
@@ -67,7 +69,7 @@ code{font-size:.88em;background:var(--panel);padding:.12em .38em;border-radius:5
 .hero-demo{padding:56px 0 72px}
 .demo-grid{display:grid;grid-template-columns:1fr 1.1fr;gap:48px;align-items:start}
 .demo-grid>div{min-width:0}
-@media (max-width:860px){.hero-copy{max-width:none}.demo-grid{grid-template-columns:1fr;gap:32px}}
+@media (max-width:860px){.hero-copy{max-width:none}.demo-grid{grid-template-columns:1fr;gap:32px}.film{order:-1}}
 .band{position:relative;overflow:clip;isolation:isolate;height:min(78svh,720px);border-top:0;padding:0}
 .band .px-plate{inset:-12% -4%}
 .band-copy{position:absolute;z-index:2;max-width:430px;padding:30px 32px;border-radius:18px}
@@ -83,7 +85,8 @@ code{font-size:.88em;background:var(--panel);padding:.12em .38em;border-radius:5
 .kicker::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--amber);box-shadow:0 0 12px var(--amber)}
 h1,h2,h3,.band h2{font-family:var(--serif);font-variation-settings:"SOFT" 60,"WONK" 0}
 h1{font-size:clamp(40px,min(5.2vw,8.4svh),72px);line-height:1.04;letter-spacing:-.02em;font-weight:650;margin:0 0 24px}
-h1 em{font-style:normal;color:var(--amber)}
+h1 em{font-style:normal;color:var(--amber);display:block}
+.tag{position:relative;font:600 clamp(20px,2vw,25px)/1.35 var(--sans);letter-spacing:-.01em;color:var(--on-night);margin:0 0 18px;text-wrap:balance}
 .lede{font-size:19px;line-height:1.55;color:var(--on-night-2);max-width:33em;margin:0 0 30px}
 .lede b{color:var(--on-night);font-weight:600}
 .hero .lede{position:relative}
@@ -118,6 +121,38 @@ h1 em{font-style:normal;color:var(--amber)}
 .term .bar i{width:11px;height:11px;border-radius:50%;background:#2b3d5c;display:block}
 .term pre{margin:0;padding:18px 20px 22px;font-size:13px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere}
 .term .p{color:#8d97ab}.term .ok{color:#4fc7bd}.term .c{color:#9aa3b5}.term .you{color:var(--amber)}
+
+.film{margin:0}
+.film video{display:block;width:100%;height:auto;border-radius:18px;border:1px solid var(--night-line);background:var(--night)}
+.film figcaption{margin:10px 2px 0;color:var(--on-night-3);font-size:13.5px}
+
+/* how it works */
+.how{list-style:none;margin:40px 0 0;padding:0;display:grid;grid-template-columns:repeat(5,1fr);gap:34px}
+.how li{position:relative;min-width:0}
+.how li+li::before{content:"";position:absolute;left:-24px;top:58px;width:11px;height:11px;border-right:2.5px solid var(--amber);border-top:2.5px solid var(--amber);transform:rotate(45deg)}
+.how .pic{height:128px;border-radius:16px;background:var(--night);color:var(--on-night);display:flex;align-items:center;justify-content:center;padding:12px;font:500 13px/1.4 var(--sans)}
+.how .say{background:var(--amber);color:var(--night);font-weight:600;font-size:14px;line-height:1.3;border-radius:14px 14px 4px 14px;padding:10px 13px}
+.how .yes{font-size:20px;padding:11px 24px}
+.how .rows{display:grid;gap:9px;width:100%;max-width:140px}
+.how .rows i{display:block;height:9px;border-radius:5px;background:var(--night-line)}
+.how .rows i:nth-child(2){width:78%}.how .rows i:nth-child(3){width:90%}
+.how .rows.chk i{margin-left:23px;width:auto;position:relative}
+.how .rows.chk i::before{content:"";position:absolute;left:-21px;top:-1px;width:11px;height:6px;border-left:2.5px solid #4fc7bd;border-bottom:2.5px solid #4fc7bd;transform:rotate(-45deg)}
+.how .rows small{font:600 12px/1.3 var(--sans);color:#4fc7bd}
+.how .spark{flex:none;width:34px;height:44px;margin-right:12px;background:var(--amber);clip-path:polygon(50% 0,60% 38%,100% 50%,60% 62%,50% 100%,40% 62%,0 50%,40% 38%)}
+.how .years{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%;max-width:150px}
+.how .years span{background:var(--paper);color:var(--ink);border-radius:7px;font:650 14px/1 var(--sans);padding:12px 0;text-align:center}
+.how h3{margin:16px 0 4px;font-size:20px;letter-spacing:-.015em}
+.how p{margin:0;color:var(--ink-2);font-size:15.5px;line-height:1.5}
+.how-note{margin:34px 0 0;color:var(--ink-2);max-width:46em}
+
+/* what leaves your computer */
+.leaves{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.leave{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px;min-width:0}
+.leave .k{font:600 14px/1.3 var(--sans);color:var(--ink-3);margin:0 0 8px}
+.leave h3{margin:0 0 10px;font-size:25px;letter-spacing:-.015em;line-height:1.2}
+.leave p{margin:0 0 10px;color:var(--ink-2)}.leave p:last-child{margin:0}
+.home-note{margin:24px 0 0;color:var(--ink-2);max-width:46em}
 
 /* stats strip */
 .stats{background:var(--night);color:var(--on-night);border-top:1px solid var(--night-line);padding:34px 0 40px}
@@ -157,7 +192,6 @@ h2{font-size:clamp(30px,4vw,48px);letter-spacing:-.02em;line-height:1.08;margin:
 .hero-gh{position:relative;margin:26px 0 0;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font:600 15px/1.3 var(--mono)}
 .hero-gh a{color:var(--night);background:var(--amber);padding:11px 18px;border-radius:999px;text-decoration:none}
 .hero-gh a:hover{background:#ffbd5c}
-.hero-gh span{color:var(--on-night-2);font-weight:500;font-size:13.5px}
 #ask-out .says b{color:#4fc7bd;font-weight:600}
 .asks-note{margin:14px 0 0;color:var(--on-night-3);font-size:13.5px}
 #ask-out details{margin:16px 0 0;max-width:none;background:none;border:0;border-top:1px solid var(--night-line);border-radius:0;padding:12px 0 0}
@@ -223,16 +257,23 @@ h2{font-size:clamp(30px,4vw,48px);letter-spacing:-.02em;line-height:1.08;margin:
 
 details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin-bottom:10px;max-width:820px}
 summary{cursor:pointer;font-weight:600}
-details p{color:var(--ink-2);margin:10px 0 0}
+details p{color:var(--ink-2);margin:10px 0 0}details p code{white-space:nowrap}
 
 .credits p{color:var(--ink-2);max-width:46em}
 .legal{padding:28px 0 36px;color:var(--ink-3);font-size:13.5px;border-top:1px solid var(--line)}
 .legal p{margin:4px 0}
 
+@media (max-width:980px){
+  .how{grid-template-columns:1fr;gap:30px;max-width:560px}
+  .how li{display:grid;grid-template-columns:150px 1fr;column-gap:20px;align-content:center}
+  .how .pic{grid-row:1/3;height:112px}.how h3{margin:0 0 4px;align-self:end}
+  .how li+li::before{left:69px;top:-23px;transform:rotate(135deg)}
+}
+@media (max-width:480px){.how li{grid-template-columns:124px 1fr;column-gap:16px}.how .pic{padding:10px;height:108px}.how li+li::before{left:56px}.how .spark{width:24px;height:32px;margin-right:8px}}
 @media (max-width:980px){.moments{grid-template-columns:1fr 1fr}.stats .row{grid-template-columns:1fr 1fr}}
 @media (max-width:860px){
   .hero-grid,.split{grid-template-columns:1fr;gap:36px}
-  .reasons,.limits{grid-template-columns:1fr}
+  .reasons,.limits,.leaves{grid-template-columns:1fr}
   .pbar nav a:not(.gh){display:none}
   .hero{min-height:0;padding:56px 0 72px}
   .hero.px{flex-direction:column;align-items:stretch;padding:0 0 56px}
@@ -318,6 +359,7 @@ details p{color:var(--ink-2);margin:10px 0 0}
       <a href="#install">Install</a>
       <a href="#commands">Commands</a>
       <a href="#compare">Compare</a>
+      <a href="#faq">FAQ</a>
       <a class="gh" href="https://github.com/abe238/ntfs-ai">GitHub</a>
     </nav>
   </div>
@@ -336,9 +378,10 @@ details p{color:var(--ink-2);margin:10px 0 0}
   <div class="wrap">
       <div class="hero-copy" data-speed="0.06">
         <p class="kicker">Windows NTFS drives · Mac and Linux · free and open source</p>
-        <h1>Let AI help you manage your old <em>Windows (NTFS)</em> hard drives.</h1>
+        <h1>Old drive in. <em>Memories out.</em></h1>
+        <p class="tag">Let AI help you manage your old Windows (NTFS) hard drives.</p>
         <p class="lede">Your old drives hold decades of photos and videos you've forgotten. Give your AI agent the right skills and it can search every one of them, bring those memories back, and organize them, <b>without risking a single file being corrupted</b>. And the .mp3s you regret ever having? Gone, without reformatting the whole drive or finding an old Windows PC to boot it.</p>
-        <p class="hero-gh"><a href="https://github.com/abe238/ntfs-ai">github.com/abe238/ntfs-ai</a><span>Free and open source</span></p>
+        <p class="hero-gh"><a href="https://github.com/abe238/ntfs-ai">github.com/abe238/ntfs-ai</a></p>
       </div>
   </div>
 </div>
@@ -363,19 +406,10 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
           <a class="btn line" href="#agents">See what agents can do</a>
         </div>
       </div>
-      <div class="term" aria-label="Example terminal session">
-        <div class="bar"><i></i><i></i><i></i></div>
-<pre><span class="p">$</span> diskutil unmount /dev/disk4s1
-<span class="p">$</span> sudo ntfs-ai mount /dev/disk4s1
-<span class="c"># "Backup" opens in Finder, read-only</span>
-
-<span class="p">$</span> sudo ntfs-ai --allow-device --expect-serial 1A2B3C4D5E6F7081 \
-    put /dev/disk4s1 trip.mov /Videos/trip.mov
-<span class="ok">copied and verified 6213337088 bytes to /Videos/trip.mov</span>
-
-<span class="p">$</span> sudo ntfs-ai --dry-run rm /dev/disk4s1 /Downloads/old.exe
-<span class="c">would remove /Downloads/old.exe (file of 9132020 bytes)</span></pre>
-      </div>
+      <figure class="film">
+        <video id="film" src="assets/img/old-drive-in.mp4" poster="assets/img/old-drive-in.webp" width="1440" height="1080" autoplay muted loop playsinline controls preload="metadata" aria-label="You ask your agent to find every photo from the 2000s on an old drive. It finds 1,284 and asks before copying them. You say yes, the photos fly from the drive into Pictures, and the drive is untouched."></video>
+        <figcaption>An illustration of how it goes. Your agent's words will vary.</figcaption>
+      </figure>
 </div></div>
 
 <div class="stats">
@@ -383,7 +417,7 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
     <div class="row">
       <div><b>Free</b><span>and open source, for Mac and Linux. No license fee, no subscription.</span></div>
       <div><b>0</b><span>drivers or kernel extensions. Nothing to approve after a macOS update.</span></div>
-      <div><b>Every byte</b><span>of every command-line copy read back and checked before it says done.</span></div>
+      <div><b>Every byte</b><span>of every file it copies onto a drive is read back and checked before it says done.</span></div>
       <div><b>AI-ready</b><span>Claude Code, Codex and other agents run it out of the box.</span></div>
     </div>
   </div>
@@ -421,7 +455,7 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
           <li><b>Preview, then undo.</b> <code>--dry-run</code> checks every line and shows you the list before anything is written. Changed your mind? <code>ntfs-ai undo</code> reverses the last batch.</li>
           <li><b>Errors it can act on.</b> <code>--json</code> on every command, with a stable error code and, when there is one, a fix line to tell you.</li>
           <li><b>One command teaches your agent.</b> <code>ntfs-ai skill install</code> adds a skill for Claude Code, Codex, OpenCode, pi, Kiro and Antigravity. Chat apps get an optional MCP server, and any other agent reads <code>ntfs-ai help --json</code> and <code>AGENTS.md</code>.</li>
-          <li><b>Guardrails built in.</b> Writes are locked to the drive's serial number, protected drives are never written, one writer at a time, and every copy is checked.</li>
+          <li><b>Guardrails built in.</b> Writes are locked to the drive's serial number, protected drives are never written, one writer at a time, and every file copied onto the drive is checked.</li>
         </ul>
       </div>
       <div>
@@ -445,18 +479,46 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
   </div>
 </section>
 
+<section id="how">
+  <div class="wrap drift">
+    <p class="eyebrow">How it works</p>
+    <h2>You ask. It plans. You say yes.</h2>
+    <ol class="how">
+      <li><div class="pic" aria-hidden="true"><span class="say">Sort my photos by year.</span></div><h3>You ask</h3><p>In your own words. No commands to learn.</p></li>
+      <li><div class="pic" aria-hidden="true"><span class="spark"></span><span class="rows"><i></i><i></i><i></i></span></div><h3>Your agent plans</h3><p>It searches the drive and lists every change.</p></li>
+      <li><div class="pic" aria-hidden="true"><span class="rows chk"><i></i><i></i><i></i><small>Nothing written</small></span></div><h3>Dry run</h3><p>ntfs-ai checks every line of the list first.</p></li>
+      <li><div class="pic" aria-hidden="true"><span class="say yes">Yes</span></div><h3>You say yes</h3><p>Or no. They're your memories.</p></li>
+      <li><div class="pic" aria-hidden="true"><span class="years"><span>2004</span><span>2005</span><span>2006</span><span>2007</span></span></div><h3>Sorted</h3><p>Changed your mind? One undo puts it all back.</p></li>
+    </ol>
+    <p class="how-note">This is the routine the ntfs-ai skill teaches your agent. Deleting is the exception: it's permanent, and the dry run says so before you agree.</p>
+  </div>
+</section>
+
 <section id="safety">
   <div class="wrap drift">
     <p class="eyebrow">Safety</p>
     <h2>It refuses before it risks.</h2>
     <div class="reasons">
-      <div class="reason"><div class="n">1</div><h3>Every copy checked.</h3><p>Each file is read back and compared byte for byte before ntfs-ai says done.</p></div>
+      <div class="reason"><div class="n">1</div><h3>Every file it writes, checked.</h3><p>Each file copied onto the drive is read back and compared byte for byte before ntfs-ai says done.</p></div>
       <div class="reason"><div class="n">2</div><h3>Preview, then undo.</h3><p><code>--dry-run</code> lists every change first. <code>ntfs-ai undo</code> reverses the last batch.</p></div>
       <div class="reason"><div class="n">3</div><h3>Never the wrong drive.</h3><p>Writes are locked to the drive's serial number. Protected drives are never written.</p></div>
       <div class="reason"><div class="n">4</div><h3>Pulled the cable? Windows repairs it.</h3><p>The drive is marked for a check while writing, and ntfs-ai won't write again until Windows has repaired it.</p></div>
       <div class="reason"><div class="n">5</div><h3>Hands off what Windows is using.</h3><p>Drives left hibernated or in Fast Startup are refused before a byte is written.</p></div>
-      <div class="reason"><div class="n">6</div><h3>Nothing leaves your Mac.</h3><p>The tool has no telemetry and no accounts. After a crash it offers a scrubbed bug report, and nothing is sent unless you choose to.</p></div>
+      <div class="reason"><div class="n">6</div><h3>No telemetry, no account.</h3><p>ntfs-ai itself sends nothing. Your AI agent is a separate program, so see <a href="#privacy">what leaves your computer</a>.</p></div>
     </div>
+  </div>
+</section>
+
+<section id="privacy">
+  <div class="wrap drift">
+    <p class="eyebrow">Privacy</p>
+    <h2>What leaves your computer.</h2>
+    <p class="sub">These are your family's photos, so here's the whole answer.</p>
+    <div class="leaves">
+      <div class="leave"><p class="k">What ntfs-ai sends</p><h3>Nothing.</h3><p>No account, no telemetry, no update checks. If it ever crashes, it offers you a link to a bug report with names and paths removed. Nothing goes anywhere unless you open it.</p></div>
+      <div class="leave"><p class="k">What your AI agent sends</p><h3>What it reads to help you.</h3><p>That usually means the names, sizes and dates of the files it finds, plus anything it opens to look inside. That goes to the company that runs its AI model.</p><p>Copying a photo with ntfs-ai doesn't show the photo to the model.</p></div>
+    </div>
+    <p class="home-note">Want it all to stay home? Use an agent with a model that runs on your own computer, or run the commands yourself.</p>
   </div>
 </section>
 
@@ -596,6 +658,19 @@ line 1: undone (remove directory /Photos/2004)</span>
   </div>
 </section>
 
+<section id="faq">
+  <div class="wrap drift">
+    <p class="eyebrow">Questions</p>
+    <h2>Fair questions.</h2>
+    <details><summary>Can it wreck my drive?</summary><p>Looking and copying files off never changes the drive. For changes, ntfs-ai refuses when something looks wrong: the wrong drive, a drive you've protected, a file that already exists, or a drive Windows didn't shut down cleanly. Any tool that writes to a disk carries some risk, so if a file exists nowhere else, copy it off first.</p></details>
+    <details><summary>Can I undo it?</summary><p>Yes, for the last batch of moves, renames, new folders and copies: <code>ntfs-ai undo</code>. Deletes are permanent, and the dry run tells you which lines can't be undone before you agree.</p></details>
+    <details><summary>Do I need a Windows PC?</summary><p>Usually not. The exception is a drive Windows left hibernated, or one that needs a repair. ntfs-ai won't write to it until Windows has finished with it, and it tells you exactly what to run there.</p></details>
+    <details><summary>Will my photos be uploaded?</summary><p>Not by ntfs-ai. It sends nothing. Your AI agent does send what it reads to its model, such as file names. <a href="#privacy">Here's exactly what leaves your computer</a>.</p></details>
+    <details><summary>Do I have to know any commands?</summary><p>No. Install it, run <code>ntfs-ai skill install</code> once, then ask your agent in plain words. Claude Code, Codex, OpenCode, pi, Kiro and Antigravity all learn it that way.</p></details>
+    <details><summary>My drive is failing. Can it help?</summary><p>If it clicks, grinds or keeps dropping out and the files matter, stop and talk to a data recovery service first. Every extra read can make it worse. If it still reads, <code>ntfs-ai rescue</code> copies every readable byte to an image file, so you can work from the copy.</p></details>
+  </div>
+</section>
+
 <section id="limits">
   <div class="wrap drift">
     <p class="eyebrow">Good to know</p>
@@ -670,6 +745,7 @@ line 1: undone (remove directory /Photos/2004)</span>
 
 <script>
 {
+if(matchMedia('(prefers-reduced-motion: reduce)').matches){const f=document.getElementById('film');f.autoplay=false;f.pause()}
 /* Install tabs and copy buttons. */
 const tabs=[...document.querySelectorAll('.tabs [role=tab]')];
 tabs.forEach(t=>t.addEventListener('click',()=>{tabs.forEach(o=>{const on=o===t;o.setAttribute('aria-selected',on);document.getElementById(o.getAttribute('aria-controls')).hidden=!on})}));
