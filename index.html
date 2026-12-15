@@ -250,6 +250,7 @@ details p{color:var(--ink-2);margin:10px 0 0}
 }
 @media (prefers-reduced-motion:reduce){.px-plate,.motes,.hero-copy,.drift{transform:none!important}.motes{display:none}}
 </style>
+<script src="assets/ga.js" defer></script>
 </head>
 <body>
 <!-- abe-net:top:start --><abe-net><template shadowrootmode="open"><style>:host{all:initial;display:block}
@@ -440,7 +441,7 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
       <div class="reason"><div class="n">3</div><h3>Never the wrong drive.</h3><p>Writes are locked to the drive's serial number. Protected drives are never written.</p></div>
       <div class="reason"><div class="n">4</div><h3>Pulled the cable? Windows repairs it.</h3><p>The drive is marked for a check while writing, and ntfs-ai won't write again until Windows has repaired it.</p></div>
       <div class="reason"><div class="n">5</div><h3>Hands off what Windows is using.</h3><p>Drives left hibernated or in Fast Startup are refused before a byte is written.</p></div>
-      <div class="reason"><div class="n">6</div><h3>Nothing leaves your Mac.</h3><p>No telemetry, no accounts. After a crash it offers a scrubbed bug report, and nothing is sent unless you choose to.</p></div>
+      <div class="reason"><div class="n">6</div><h3>Nothing leaves your Mac.</h3><p>The tool has no telemetry and no accounts. After a crash it offers a scrubbed bug report, and nothing is sent unless you choose to.</p></div>
     </div>
   </div>
 </section>
@@ -539,6 +540,7 @@ sudo ntfs-ai info /dev/disk4s1       # label, serial, free space</pre></div></di
 </main>
 
 <div class="legal"><div class="wrap">
+  <p><b>About this website:</b> it counts visits with Google Analytics, and not at all if your browser asks not to be tracked. The ntfs-ai program itself sends nothing.</p>
   <p><b>Source, issues and releases:</b> <a href="https://github.com/abe238/ntfs-ai">github.com/abe238/ntfs-ai</a></p>
   <p>&copy; 2026 the ntfs-ai contributors. Free and open source under your choice of the <a href="https://github.com/abe238/ntfs-ai/blob/main/LICENSE-MIT">MIT</a> or <a href="https://github.com/abe238/ntfs-ai/blob/main/LICENSE-APACHE">Apache 2.0</a> license, provided as is, without warranty. Illustrations made with Google Gemini. Fonts: Fraunces, Inter and JetBrains Mono, under the SIL Open Font License.</p>
   <p>NTFS, Windows, BitLocker and Microsoft are trademarks of Microsoft Corporation. Apple, Mac, macOS and Finder are trademarks of Apple Inc., registered in the U.S. and other countries. Linux is the registered trademark of Linus Torvalds in the U.S. and other countries. Claude Code, Codex, OpenCode, pi, Kiro, Antigravity, Paragon, Tuxera, iBoysoft, GitHub, Hugging Face, Google, Gemini and other names are trademarks of their respective owners. ntfs-ai is an independent project that works with NTFS drives. It is not made, sponsored or endorsed by Microsoft, Apple or any company named here.</p>
