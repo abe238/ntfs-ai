@@ -114,7 +114,8 @@ without the how-to-fix line) and `fix` when there is one. Codes:
 | `serial_mismatch` | `--expect-serial` (or an undo file) names a different volume |
 | `mounted` | the device is mounted; unmount it first |
 | `busy` | another ntfs-ai command or mount holds the volume |
-| `not_found` | the path (or undo log) does not exist |
+| `not_found` | the path, drive name or undo log does not exist |
+| `ambiguous_name` | two attached drives have that name; use the `/dev` path |
 | `exists` | the new name is taken |
 | `not_empty` | the folder is not empty |
 | `windows_name` | Windows can't use the new name |
