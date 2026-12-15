@@ -171,7 +171,6 @@ h2{font-size:clamp(30px,4vw,48px);letter-spacing:-.02em;line-height:1.08;margin:
 .asks q::before{content:"\201C";color:var(--amber);font-weight:800;margin-right:2px}
 .asks q::after{content:"\201D";color:var(--amber);font-weight:800}
 @media (max-width:980px){.asks{grid-template-columns:1fr}}
-.tools .soon{border-style:solid;background:var(--card)}
 .ref-in{padding:20px 24px 26px;font:13.5px/1.6 var(--mono)}
 .term,.term *{font-variant-ligatures:none!important}.ref-in em,.ref-in .nb{white-space:nowrap}
 .ref-in p{margin:0 0 6px}.ref-in s{text-decoration:none;color:#8d97ab}
@@ -208,11 +207,6 @@ h2{font-size:clamp(30px,4vw,48px);letter-spacing:-.02em;line-height:1.08;margin:
 .proof{margin-top:24px;padding:22px 24px;border-left:3px solid var(--ok);background:#fff;border-radius:0 14px 14px 0;color:var(--ink-2)}
 .proof b{color:var(--ink)}
 
-.coming{display:grid;grid-template-columns:1fr 1fr;gap:18px}
-.soon{border:1px dashed #d3c3a3;border-radius:16px;padding:26px;background:rgba(255,255,255,.5);min-width:0}
-.soon .tag{display:inline-block;font:600 11.5px/1 var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--amber-ink);background:#fbe3bd;padding:6px 9px;border-radius:6px;margin-bottom:14px}
-.soon h3{margin:0 0 8px;font-size:19px;letter-spacing:-.01em}
-.soon p{margin:0;color:var(--ink-2);font-size:15.5px}
 
 .limits{display:grid;grid-template-columns:1fr 1fr;gap:18px}
 .limit{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px 24px;min-width:0}
@@ -235,7 +229,7 @@ details p{color:var(--ink-2);margin:10px 0 0}
 .legal{padding:28px 0 36px;color:var(--ink-3);font-size:13.5px;border-top:1px solid var(--line)}
 .legal p{margin:4px 0}
 
-@media (max-width:980px){.moments,.coming{grid-template-columns:1fr 1fr}.stats .row{grid-template-columns:1fr 1fr}}
+@media (max-width:980px){.moments{grid-template-columns:1fr 1fr}.stats .row{grid-template-columns:1fr 1fr}}
 @media (max-width:860px){
   .hero-grid,.split{grid-template-columns:1fr;gap:36px}
   .reasons,.limits{grid-template-columns:1fr}
@@ -256,7 +250,7 @@ details p{color:var(--ink-2);margin:10px 0 0}
 @media (max-width:600px){
   body{font-size:16px}
   .wrap{padding:0 18px}
-  .moments,.coming{grid-template-columns:1fr}
+  .moments{grid-template-columns:1fr}
   section{padding:68px 0}
   section.band{padding:0}
   .hero{padding:48px 0 80px}
@@ -594,23 +588,11 @@ line 1: undone (remove directory /Photos/2004)</span>
         <tr><th>Write to them</th><td class="us">Yes</td><td>Yes</td><td>No</td></tr>
         <tr><th>Built for AI agents: skills, JSON, dry run, batch undo</th><td class="us">Yes</td><td>No</td><td>No</td></tr>
         <tr><th>Opens in Finder automatically</th><td class="us">Preview</td><td>Yes</td><td>Read-only</td></tr>
-        <tr><th>Writes compressed, EFS or BitLocker files</th><td class="us">Not yet</td><td>Yes</td><td>No</td></tr>
+        <tr><th>Writes compressed, EFS or BitLocker files</th><td class="us">No</td><td>Yes</td><td>No</td></tr>
         <tr><th>Open source</th><td class="us">Yes</td><td>No</td><td>No</td></tr>
         <tr><th>Cost</th><td class="us">Free</td><td>Paid license or subscription</td><td>Free</td></tr>
       </tbody>
     </table></div>
-  </div>
-</section>
-
-<section id="coming">
-  <div class="wrap drift">
-    <p class="eyebrow">Coming</p>
-    <h2>Coming next.</h2>
-    <p class="sub">In the works now, on the same engine and the same safety rules.</p>
-    <div class="coming">
-      <div class="soon"><span class="tag">Coming</span><h3>One click to open</h3><p>Plug in a Windows drive, click the notice, and it opens in Finder. Today the notice gives you the command to run.</p></div>
-      <div class="soon"><span class="tag">Coming</span><h3>A menu-bar app</h3><p>Each drive's health, a fix for drives pulled out too soon, safe eject and undo, one click away in your menu bar and in Finder's right-click menu.</p></div>
-    </div>
   </div>
 </section>
 
