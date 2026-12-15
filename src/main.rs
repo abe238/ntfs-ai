@@ -16,6 +16,7 @@ mod help;
 mod mcp;
 mod mount;
 mod names;
+mod names_resolve;
 mod rust_engine;
 mod skill;
 mod uninstall;
@@ -34,7 +35,9 @@ ntfs-ai: read and write NTFS volumes on macOS (pure Rust)
 usage: ntfs-ai [--dry-run] [--allow-device --expect-serial <serial>] <command> <volume> [args]
 
 <volume> is an NTFS image file, or an UNMOUNTED partition such as /dev/disk9s1
-(unmount with `diskutil unmount /dev/disk9s1`; device access needs sudo).
+(unmount with `diskutil unmount /dev/disk9s1`; device access needs sudo), or the name of
+an attached drive in any case, such as \"OLD PC\". A file with that name comes first, and
+a name two drives share is refused. `format` takes a path only.
 
 read-only commands:
   info  <volume>                       volume size and free space
@@ -97,7 +100,7 @@ format (erases the target):
 find and open a drive (macOS):
   drives                               list attached NTFS partitions: device, label, size, how
                                        macOS mounted them, protected or not, serial (needs sudo)
-  open <device> [--write]              one step to Finder: asks for your password in the macOS
+  open <device|name> [--write]         one step to Finder: asks for your password in the macOS
                                        dialog, takes macOS's read-only mount away, mounts the
                                        volume with ntfs-ai (read-only unless --write), shows it
   autostart install|uninstall|status   a per-user LaunchAgent that posts a notification when an
@@ -213,7 +216,7 @@ fn main() -> ExitCode {
         let entries = ENTRIES.with(|e| list(&e.borrow(), false));
         let mut doc = format!("{{\"ok\":{},\"command\":{},\"messages\":{messages}", result.is_ok(), json_str(&args[0]));
         // batch and undo list every line they ran, the failed one included.
-        if (matches!(args[0].as_str(), "ls" | "drives" | "streams" | "xattrs" | "owner" | "changes" | "rescue" | "find" | "windows-ready" | "help") && result.is_ok())
+        if (matches!(args[0].as_str(), "ls" | "drives" | "streams" | "xattrs" | "owner" | "changes" | "rescue" | "find" | "windows-ready" | "help" | "admin") && result.is_ok())
             || matches!(args[0].as_str(), "batch" | "undo")
         {
             doc.push_str(&format!(",\"entries\":{entries}"));
@@ -342,6 +345,14 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
         "mcp" => return mcp::run(&args[1..]),
         _ => {}
     }
+    // A drive's name becomes its device here, once, so every check below sees the device.
+    let mut args = args.to_vec();
+    if let Some(i) = names_resolve::volume_index(&args) {
+        if let Some(dev) = device_for_name(&args[i])? {
+            args[i] = dev;
+        }
+    }
+    let args = args.as_slice();
     if let Some(done) = drives::dispatch(args, write_mount) {
         return done;
     }
@@ -462,7 +473,26 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
     rust_engine::run(cmd, dev, rest, long)
 }
 
-
+/// The device of the attached drive called `arg`, or `None` when `arg` is a path.
+fn device_for_name(arg: &str) -> BoxResult<Option<String>> {
+    if !names_resolve::may_be_name(arg) {
+        return Ok(None);
+    }
+    let coded = |code, message| -> Box<dyn std::error::Error> { Box::new(ux::Coded { code, message }) };
+    let drives = drives::named()
+        .map_err(|e| coded("not_found", format!("{arg}: no such file, and the attached drives could not be listed ({e})")))?;
+    let unread: Vec<String> =
+        drives.iter().filter(|d| d.label.is_empty() && File::open(&d.device).is_err()).map(|d| d.device.clone()).collect();
+    let root = unsafe { libc::geteuid() } == 0;
+    let hit = names_resolve::pick(arg, &drives, &unread, root).map_err(|(code, message)| coded(code, message))?;
+    // On stderr, so the output of `ls` or `find` stays clean for a pipe.
+    let say = |line: String| if json_mode() { emit(line) } else { eprintln!("{line}") };
+    say(format!("\"{}\" is {}", hit.label, hit.device));
+    if let Some(note) = names_resolve::unread_note(&unread, root) {
+        say(note);
+    }
+    Ok(Some(hit.device.clone()))
+}
 
 struct Identity {
     label: String,

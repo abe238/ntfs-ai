@@ -176,6 +176,18 @@ fn drives() -> BoxResult<()> {
     Ok(())
 }
 
+pub use crate::names_resolve::Named;
+
+/// The attached NTFS partitions by name. A readable volume's own label is used, not diskutil's:
+/// diskutil keeps showing the old one after `ntfs-ai label`, and may have none at all.
+pub fn named() -> BoxResult<Vec<Named>> {
+    let name = |e: Entry| {
+        let own = if matches!(e.serial, Serial::Known(_)) { crate::rust_engine::label(&e.device).ok() } else { None };
+        Named { label: own.unwrap_or(e.label), device: e.device, size_text: e.size_text }
+    };
+    Ok(list_drives()?.into_iter().map(name).collect())
+}
+
 // ---------------------------------------------------------------------------------------------
 // open
 
