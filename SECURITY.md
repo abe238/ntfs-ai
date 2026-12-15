@@ -1,11 +1,13 @@
 # Security
 
-`ntfs-ai` writes to disks, so a bug that can damage a volume or write to the wrong drive is treated as a
-security issue.
+`ntfs-ai` is a free project maintained by one person in spare time. It comes as is, with no warranty and no
+promised response or fix times.
 
-Report one privately through GitHub: **Security > Report a vulnerability** on this repository. Include
-the `ntfs-ai` version, the command you ran, and if you can, the volume's metadata from
-`ntfsclone --metadata --save-image` (it holds file names but no file contents).
+- **Security problems**, including any bug that could damage a drive or write to the wrong one: please
+  report them privately at [Report a vulnerability](https://github.com/abe238/ntfs-ai/security/advisories/new).
+- **Everything else:** open an [issue](https://github.com/abe238/ntfs-ai/issues).
 
-You will get a reply within a week. Please do not open a public issue for a problem that could damage
-someone's data until a fix is released.
+Please include the `ntfs-ai` version, the command you ran and what happened. Leave out personal files and
+file names.
+
+Fixes go into the newest release only, so please check that the problem is still there in the latest version.
