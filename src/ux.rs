@@ -31,7 +31,7 @@ pub fn fix_for(code: &str) -> Option<&'static str> {
     }
 }
 
-/// An error that already knows its `--json` code (batch and undo set these).
+/// An error that already knows its `--json` code (batch, undo and drive names set these).
 #[derive(Debug)]
 pub struct Coded {
     pub code: &'static str,
@@ -66,7 +66,9 @@ pub fn error_code(e: &(dyn std::error::Error + 'static)) -> &'static str {
     }
     let m = e.to_string();
     let first = m.lines().next().unwrap_or("");
-    if m.contains(" is locked with BitLocker.") {
+    if first.contains(" attached drives are named \"") && first.ends_with("; use the /dev path of the one you mean") {
+        "ambiguous_name"
+    } else if m.contains(" is locked with BitLocker.") {
         "bitlocker"
     } else if m.starts_with("macOS blocked access to ") {
         "full_disk_access"

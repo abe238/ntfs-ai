@@ -22,7 +22,7 @@ type BoxResult<T> = Result<T, Box<dyn std::error::Error>>;
 const PROTOCOL: &str = "2025-06-18";
 const CHILD_LIMIT: Duration = Duration::from_secs(30 * 60);
 
-const INSTRUCTIONS: &str = "ntfs-ai reads and writes NTFS volumes (image files or unmounted partitions such as /dev/disk4s1). \
+const INSTRUCTIONS: &str = "ntfs-ai reads and writes NTFS volumes (image files, unmounted partitions such as /dev/disk4s1, or an attached drive by its name). \
 Rules: (1) Every write tool runs as a dry run unless dry_run is false: show the user the dry run, and run it for real only after they agree. \
 (2) Real disks need expect_serial, read with the info tool; disk numbers change on replug, the serial does not. \
 (3) A protected error is final: never try to get around it. \
@@ -54,7 +54,7 @@ struct Tool {
 }
 
 const W: Kind = Kind::Write { destructive: false, idempotent: false };
-const VOL: Prop = ("volume", "string", "An NTFS image file, or an UNMOUNTED partition such as /dev/disk4s1.");
+const VOL: Prop = ("volume", "string", "An NTFS image file, an UNMOUNTED partition such as /dev/disk4s1, or the name of an attached drive such as OLD PC (any case; a name two drives share is refused with ambiguous_name).");
 
 const TOOLS: &[Tool] = &[
     Tool { name: "drives", kind: Kind::Read, description: "List attached NTFS partitions: device, label, size, how macOS mounted them, protected or not, serial. macOS only; needs root.", props: &[], required: &[] },
