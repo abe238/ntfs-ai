@@ -17,11 +17,16 @@ eject, and nothing needs installing: macOS's own network-drive support does the 
 no kernel extension, driver or Apple-signed component. Finder's hidden `._*` and `.DS_Store` files are
 kept off the Windows drive. On Linux, `mount` uses the kernel's own NTFS driver.
 
-Plug-and-go on a Mac: `ntfs-ai drives` lists attached NTFS partitions, and `ntfs-ai open /dev/disk4s1`
+On a Mac, the menu-bar app does all of this with a click: it posts a notice when a Windows drive appears and
+opens it in Finder when you click. It also checks a drive's health, finishes work Windows left in the journal
+(keeping an undo file), reverses the last batch, and ejects safely. Every change asks first, and it can open
+at login. Protected drives are never opened. In Finder, right-click a drive and look under Services.
+
+The same from the command line: `ntfs-ai drives` lists attached NTFS partitions, and `ntfs-ai open "OLD PC"`
 asks for your password in the standard macOS dialog, takes macOS's read-only mount away, mounts the
 volume with `ntfs-ai` (read-only unless `--write`) and shows it in Finder. `ntfs-ai autostart install` adds a
 per-user LaunchAgent that only posts a notification when an NTFS drive appears, offering that command;
-it mounts nothing and keeps nothing running. Protected volumes are never opened.
+the app replaces it. It mounts nothing and keeps nothing running. Protected volumes are never opened.
 
 Read-write in Finder is a preview until it passes repeated power-cut tests, each followed by a clean
 Windows `chkdsk` and every file's checksum intact. Until then it stays opt-in (`--write`, plus

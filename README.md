@@ -61,8 +61,8 @@ You just talk to your agent. It does the careful work.
 <summary>What the agent runs behind the scenes</summary>
 
 ```sh
-sudo ntfs-ai --json find /dev/disk4s1 / --ext jpg,jpeg --newer 2000 --older 2010 --type f
-sudo ntfs-ai get /dev/disk4s1 "/My Pictures/2004/beach.jpg" ~/Pictures/Recovered/2004/beach.jpg
+sudo ntfs-ai --json find "OLD PC" / --ext jpg,jpeg --newer 2000 --older 2010 --type f
+sudo ntfs-ai get "OLD PC" "/My Pictures/2004/beach.jpg" ~/Pictures/Recovered/2004/beach.jpg
 ```
 
 One `find` lists every match, then one `get` per photo copies it off. Reading never changes the drive.
@@ -93,6 +93,19 @@ These are memories that exist nowhere else, so every write is built to be carefu
 
 ## Quick start
 
+**The Mac app.** Plug in a Windows drive, click the notice, and it opens in Finder.
+
+```sh
+curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-app-macos.tar.gz |
+  tar -xz -C /Applications && open /Applications/ntfs-ai.app
+```
+
+It lives in your menu bar: open a drive, check its health, undo the last batch, and eject safely. Opening
+is read-only unless you choose editing, and macOS asks for your password each time, as it does for any
+tool that reads a raw disk.
+
+**The command line,** for your AI agent and for you.
+
 ```sh
 sudo mkdir -p /usr/local/bin
 curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-macos-universal.tar.gz |
@@ -102,9 +115,9 @@ ntfs-ai skill install              # teach your agents (Claude Code, Codex, Open
 ntfs-ai demo                       # make a sample NTFS image to try commands on
 ```
 
-The macOS download runs on Apple silicon and Intel. Checksums are on the
-[releases page](https://github.com/abe238/ntfs-ai/releases). On a Mac, use the command above: macOS
-blocks a copy downloaded with a browser, because the binary is not signed with an Apple Developer ID.
+Both macOS downloads run on Apple silicon and Intel. Checksums are on the
+[releases page](https://github.com/abe238/ntfs-ai/releases). On a Mac, use the commands above: macOS
+blocks copies downloaded with a browser, because they are not signed with an Apple Developer ID.
 
 To build it yourself with [Rust](https://rustup.rs) instead:
 
@@ -116,12 +129,14 @@ cargo install --locked --path ntfs-ai          # installs to ~/.cargo/bin
 ## Use it on a real drive
 
 ```sh
-diskutil unmount /dev/disk4s1                     # take the drive from macOS first
-sudo ntfs-ai info /dev/disk4s1                    # label, size, free space, serial
-sudo ntfs-ai --allow-device --expect-serial <serial> put /dev/disk4s1 song.flac /Music/song.flac
+ntfs-ai drives                                    # the Windows drives plugged in, by name
+diskutil unmount "OLD PC"                         # take the drive from macOS first
+sudo ntfs-ai info "OLD PC"                        # size, free space, serial
+sudo ntfs-ai --allow-device --expect-serial <serial> put "OLD PC" song.flac /Music/song.flac
 ```
 
-`<volume>` in every command is an unmounted partition (`/dev/diskNsM`) or an NTFS image file. Reading
+`<volume>` in every command is the drive's name, its unmounted partition (`/dev/diskNsM`) or an NTFS
+image file. If two drives share a name, `ntfs-ai` lists them and stops; it never picks one for you. Reading
 a real disk needs `sudo`. To keep a drive safe from all writes, add a `label:<name>` line to
 `~/.config/ntfs-ai/protected-volumes`.
 
@@ -168,7 +183,7 @@ Recipes (sort photos by year, copy every large video, find duplicates across dri
 | `format <image-or-device>` | Make a new, empty NTFS volume (erases the target) |
 | `mount <volume> [mountpoint]` | Show the volume in Finder; read-only unless `--write` (preview) |
 | `drives` | List attached NTFS partitions (macOS) |
-| `open <device>` | Mount a drive in Finder in one step (macOS) |
+| `open <drive>` | Open a drive in Finder in one step (macOS) |
 | `autostart install\|uninstall\|status` | Notify when an NTFS drive is plugged in (macOS) |
 | `skill [install\|uninstall]` | Print the agent skill, or add it to your agents |
 | `mcp` | Run the MCP server on stdin and stdout |
@@ -194,8 +209,8 @@ in the [guide](docs/guide.md).
 | Dry run, verified copies, batch undo | Yes | No | No | No | No |
 | Full read-write in Finder | Preview | Yes | Yes | Yes | Yes |
 
-Where the others win: they are finished Finder drivers that mount automatically. `ntfs-ai` is
-command-line and agent first; its Finder write mode is still a preview. It can't yet write into
+Where the others win: they are finished Finder drivers that mount automatically, with no password each
+time. `ntfs-ai` is agent first; its Finder write mode is still a preview. It can't yet write into
 files Windows stored compressed, open EFS-encrypted files or BitLocker drives, or write a file that
 would need more than about 100 fragments (it refuses cleanly).
 

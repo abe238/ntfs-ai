@@ -8,8 +8,9 @@ compatibility: Needs the ntfs-ai binary on PATH (macOS or Linux). Real disks nee
 # ntfs-ai: let agents handle old Windows drives safely
 
 `ntfs-ai` reads and writes NTFS volumes from the command line: no kernel extension, no server. You
-drive it with plain commands, `--json` output and `--dry-run`. `VOL` below is an NTFS image file or
-an UNMOUNTED partition such as `/dev/disk4s1`.
+drive it with plain commands, `--json` output and `--dry-run`. `VOL` below is an NTFS image file,
+an UNMOUNTED partition such as `/dev/disk4s1`, or the drive's name such as `"OLD PC"` (any case). When two
+drives share a name the command fails with `ambiguous_name`: use the device. `format` never takes a name.
 
 Start with `ntfs-ai help --json`: it lists every command, its arguments and flags, and whether it
 changes the volume.
@@ -19,7 +20,7 @@ changes the volume.
 1. **Dry run first, then show the user.** Run every write with `--dry-run`, show the user what it
    says, and run it for real only after they agree.
 2. **Real disks need the serial.** Find the drive with `ntfs-ai --json drives`, read its serial with
-   `sudo ntfs-ai --json info /dev/diskNsM`, then pass `--allow-device --expect-serial <serial>` on
+   `sudo ntfs-ai --json info VOL`, then pass `--allow-device --expect-serial <serial>` on
    every write. Disk numbers change on replug; the serial does not.
 3. **Never write to a protected drive.** A `protected` error is final. Never edit
    `~/.config/ntfs-ai/protected-volumes` to get around it.

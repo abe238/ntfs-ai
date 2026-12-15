@@ -33,3 +33,10 @@ jobs:
         run: cargo build --release --examples
       - name: Test
         run: cargo test --release --no-fail-fast
+      - name: Build and test the menu-bar app
+        if: runner.os == 'macOS'
+        run: |
+          swift test --package-path app
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          scripts/build-app.sh --out app-out
+          scripts/build-app.sh --check --out app-out

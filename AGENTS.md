@@ -5,7 +5,9 @@ Antigravity); it carries the essentials of this page.
 
 `ntfs-ai` reads and writes NTFS volumes (Windows drives, or NTFS image files) on macOS and Linux from
 the command line. There is no server and no plan format: just commands, `--json` and `--dry-run`.
-`<volume>` is an image file or an UNMOUNTED partition such as `/dev/disk4s1`.
+`<volume>` is an image file, an UNMOUNTED partition such as `/dev/disk4s1`, or a drive's name such as
+`"OLD PC"` (any case; `ntfs-ai --json drives` lists them). Two drives with the same name fail with
+`ambiguous_name`: use the device. `format` never takes a name.
 
 ## Golden rules
 

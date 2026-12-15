@@ -49,6 +49,9 @@ fn fill(img: &str) -> BoxResult<()> {
 }
 
 pub fn run(args: &[String], dry_run: bool) -> BoxResult<()> {
+    if let Some(o) = args.iter().find(|a| a.starts_with('-')) {
+        return Err(format!("unknown option {o}; see --help").into());
+    }
     let path = match args {
         [] => "./ntfs-ai-demo.img",
         [p] => p.as_str(),

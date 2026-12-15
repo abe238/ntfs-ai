@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+- A menu-bar app for macOS. Plug in a Windows drive, click the notice, and it opens in Finder. It also checks
+  a drive's health, repairs an unfinished Windows journal (with an undo file), reverses the last batch and
+  ejects safely.
+- Every command takes the drive's name, such as `"OLD PC"`, in place of `/dev/disk4s1`. Two drives with the
+  same name are never guessed between, and `format` still needs the device.
+- `drives --json` shows where ntfs-ai has a drive open.
+
 ## 0.1.0
 
 First public release.

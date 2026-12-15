@@ -378,6 +378,8 @@ fn demo_builds_a_clean_sample_volume() {
     // Refuses to overwrite, leaving the first image alone.
     let before = fs::read(&img).unwrap();
     fails(&["demo", v], "already exists");
+    fails(&["demo", "--size"], "unknown option --size");
+    assert!(!Path::new("--size").exists());
     assert!(fs::read(&img).unwrap() == before);
 }
 
