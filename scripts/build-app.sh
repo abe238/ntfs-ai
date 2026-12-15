@@ -49,7 +49,7 @@ if [ "$CHECK" = 1 ]; then check; exit 0; fi
 
 # 1. the Rust binary, both architectures
 if [ -z "$CLI" ]; then
-  for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --release --target "$t"; done
+  for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --release --locked --target "$t"; done
   mkdir -p target/app-cli
   lipo -create -output target/app-cli/ntfs-ai \
     target/aarch64-apple-darwin/release/ntfs-ai target/x86_64-apple-darwin/release/ntfs-ai

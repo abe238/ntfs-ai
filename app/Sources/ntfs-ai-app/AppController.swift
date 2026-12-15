@@ -94,7 +94,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUs
         let old = Dictionary(state.drives.map { ($0.device, $0.plugKey) }, uniquingKeysWith: { a, _ in a })
         let keep = Dictionary(sorted.map { ($0.device, $0.plugKey) }, uniquingKeysWith: { a, _ in a })
         state.health = state.health.filter { keep[$0.key] != nil && keep[$0.key] == old[$0.key] }
-        state.busy = state.busy.filter { _ in true }   // busy clears itself when each step ends
         state.drives = sorted
         state.lookupFailed = false
         for d in tracker.update(sorted) { notify(d) }

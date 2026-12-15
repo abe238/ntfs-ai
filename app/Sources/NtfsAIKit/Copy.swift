@@ -40,7 +40,7 @@ public enum Copy {
     }
     public static func confirmRepair(_ d: DriveEntry) -> Confirm {
         Confirm(title: "Finish the unfinished changes on \(d.displayName)?",
-                body: "Windows stopped partway through saving some changes. This finishes them. A record is kept so you can undo it from this menu. You may be asked for your Mac password.",
+                body: "Windows stopped partway through saving some changes. This finishes them. A copy of everything it replaces is saved on your Mac first. You may be asked for your Mac password.",
                 go: "Repair")
     }
     public static func confirmUndo(_ d: DriveEntry, lines: Int) -> Confirm {
@@ -76,7 +76,7 @@ public enum Copy {
 
     public static func repairDone(_ d: DriveEntry, state: DriveState?) -> Message {
         Message(title: "Done", body: state == .ok || state == nil
-                ? "The unfinished changes on \(d.displayName) are finished. You can undo this from the menu if you need to."
+                ? "The unfinished changes on \(d.displayName) are finished. A copy of what was replaced is saved on your Mac."
                 : "The repair ran, but \(d.displayName) still needs attention: \(healthPhrase(state!)).")
     }
     public static func undoDone(_ d: DriveEntry, lines: Int?) -> Message {
