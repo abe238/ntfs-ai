@@ -6,6 +6,8 @@
 //! so the serial number, the protected-volume list and the unmount are all handled by Rust
 //! code running as root, and the one password dialog runs a single fixed command line.
 
+#[path = "admin.rs"]
+mod admin;
 #[path = "drives_parse.rs"]
 mod parse;
 
@@ -21,6 +23,7 @@ pub fn dispatch(args: &[String], write: bool) -> Option<BoxResult<()>> {
     match args[0].as_str() {
         "drives" => Some(if args.len() == 1 { drives() } else { Err("drives takes no arguments; see --help".into()) }),
         "open" => Some(open(&args[1..], write)),
+        "admin" => Some(admin::run(&args[1..])),
         "autostart" => Some(autostart(&args[1..])),
         _ => None,
     }
@@ -46,6 +49,8 @@ struct Entry {
     uuid: Option<String>,
     serial: Serial,
     protected: bool,
+    /// Where ntfs-ai itself has the volume mounted, and whether read-write.
+    opened: Option<(String, bool)>,
 }
 
 fn capture(prog: &str, args: &[&str]) -> BoxResult<String> {
@@ -58,6 +63,11 @@ fn capture(prog: &str, args: &[&str]) -> BoxResult<String> {
 
 fn diskutil_plist(args: &[&str]) -> BoxResult<Pv> {
     Ok(parse_plist(&capture(DISKUTIL, args)?)?)
+}
+
+/// diskutil takes accents apart (e + ´); Windows, `info` and the protected list have them whole.
+fn composed(label: String) -> String {
+    unicode_normalization::UnicodeNormalization::nfc(label.as_str()).collect()
 }
 
 fn serial_of(dev: &str) -> Serial {
@@ -80,11 +90,15 @@ fn is_protected(dev: &str, label: &str, serial: &Serial) -> bool {
 
 fn list_mac() -> BoxResult<Vec<Entry>> {
     let list = diskutil_plist(&["list", "-plist"])?;
+    let running = admin::running();
     let mut out = Vec::new();
     for part in parse_disk_list(&list) {
         let info = diskutil_plist(&["info", "-plist", &part.device]).map(|r| parse_disk_info(&r)).unwrap_or_default();
-        let Some(verdict) = classify(&part, &info) else { continue };
-        let label = info.volume_name.clone().or(part.label.clone()).unwrap_or_default();
+        let known = info.volume_name.clone().or(part.label.clone());
+        let opened = admin::opened_at(&running, &part.device, known.as_deref());
+        // A volume ntfs-ai serves is NTFS, whatever macOS can tell about it unmounted.
+        let Some(verdict) = opened.as_ref().map(|_| FsVerdict::Ntfs).or_else(|| classify(&part, &info)) else { continue };
+        let label = known.or_else(|| opened.as_ref().and_then(|(mp, _)| mp.rsplit('/').next().map(str::to_string))).map(composed).unwrap_or_default();
         let serial = serial_of(&part.device);
         let size = info.size.or(Some(part.size).filter(|s| *s > 0));
         out.push(Entry {
@@ -94,10 +108,11 @@ fn list_mac() -> BoxResult<Vec<Entry>> {
             size_text: size.map(human).unwrap_or_default(),
             fs: if verdict == FsVerdict::Ntfs { "ntfs" } else { "unverified" },
             mounted_at: info.mount_point.or(part.mount_point),
-            read_only: info.writable.map(|w| !w),
+            read_only: info.writable.map(|w| !w).filter(|_| opened.is_none()),
             uuid: info.uuid,
             label,
             serial,
+            opened,
         });
     }
     Ok(out)
@@ -120,6 +135,7 @@ fn list_linux() -> BoxResult<Vec<Entry>> {
             uuid: None,
             label,
             serial,
+            opened: None,
         });
     }
     Ok(out)
@@ -145,6 +161,10 @@ fn drives() -> BoxResult<()> {
             Serial::Unavailable => ("unreadable".to_string(), "null".to_string()),
         };
         let mounted = match (&e.mounted_at, e.read_only) {
+            _ if e.opened.is_some() => {
+                let (mp, rw) = e.opened.as_ref().unwrap();
+                format!("opened by ntfs-ai {} at {mp}", if *rw { "read-write" } else { "read-only" })
+            }
             (Some(mp), Some(true)) => format!("mounted read-only at {mp}"),
             (Some(mp), Some(false)) => format!("mounted read-write at {mp}"),
             (Some(mp), None) => format!("mounted at {mp}"),
@@ -156,7 +176,7 @@ fn drives() -> BoxResult<()> {
         out!("    serial: {serial_txt}");
         out!("    protected: {}", if e.protected { "yes (ntfs-ai will not open or write it)" } else { "no" });
         crate::emit_entry(format!(
-            "{{\"device\":{},\"label\":{},\"size_bytes\":{},\"size\":{},\"fs\":{},\"mounted_at\":{},\"read_only\":{},\"uuid\":{},\"serial\":{serial_json},\"serial_status\":{},\"protected\":{}}}",
+            "{{\"device\":{},\"label\":{},\"size_bytes\":{},\"size\":{},\"fs\":{},\"mounted_at\":{},\"read_only\":{},\"uuid\":{},\"serial\":{serial_json},\"serial_status\":{},\"protected\":{},\"opened_at\":{},\"opened_writable\":{}}}",
             json_str(&e.device),
             json_str(&e.label),
             e.size_bytes.map_or("null".into(), |b| b.to_string()),
@@ -170,7 +190,9 @@ fn drives() -> BoxResult<()> {
                 Serial::NeedsSudo => "needs_sudo",
                 Serial::Unavailable => "unavailable",
             }),
-            e.protected
+            e.protected,
+            e.opened.as_ref().map_or("null".into(), |(mp, _)| json_str(mp)),
+            e.opened.as_ref().map_or("null".to_string(), |(_, rw)| rw.to_string())
         ));
     }
     Ok(())
@@ -213,19 +235,21 @@ fn user_from_uid(uid: u32) -> BoxResult<User> {
     }
 }
 
-fn open(args: &[String], write: bool) -> BoxResult<()> {
-    if !cfg!(target_os = "macos") {
-        return Err("open is for macOS; on Linux the kernel mounts NTFS itself (use `ntfs-ai mount`)".into());
+/// The partition a user named for `open` or `admin`, checked as far as a normal user can.
+struct Target {
+    dev: String,
+    label: String,
+}
+
+impl Target {
+    fn shown(&self) -> &str {
+        if self.label.is_empty() { &self.dev } else { &self.label }
     }
-    if args.first().map(String::as_str) == Some("--root-helper") {
-        return root_helper(&args[1..], write);
-    }
-    let [dev_arg] = args else { return Err("usage: ntfs-ai open <device> [--write], for example ntfs-ai open /dev/disk4s1".into()) };
-    if dev_arg.starts_with("--") {
-        return Err(format!("unknown option {dev_arg}; see --help").into());
-    }
+}
+
+fn target(dev_arg: &str, cmd: &str) -> BoxResult<Target> {
     if unsafe { libc::geteuid() } == 0 {
-        return Err("run `ntfs-ai open` as your normal user, not with sudo: it shows the password dialog itself".into());
+        return Err(format!("run `ntfs-ai {cmd}` as your normal user, not with sudo: it shows the password dialog itself").into());
     }
     let dev = normalize_partition(dev_arg);
     if !valid_partition(&dev) {
@@ -235,32 +259,49 @@ fn open(args: &[String], write: bool) -> BoxResult<()> {
     if let Some(fs) = info.fs_type.as_deref().filter(|f| *f != "ntfs") {
         return Err(format!("{dev} is {fs}, not NTFS").into());
     }
-    let label = info.volume_name.clone().unwrap_or_default();
-    // Refuse before any prompt. The serial is root-only, so serial entries are checked again
-    // by the root step.
-    crate::check_not_protected(&dev, &crate::Identity { label: label.clone(), serial: String::new() })?;
+    Ok(Target { dev, label: info.volume_name.map(composed).unwrap_or_default() })
+}
 
-    let user = user_from_uid(unsafe { libc::getuid() })?;
-    let exe = std::env::current_exe()?.canonicalize()?.to_string_lossy().into_owned();
-    let shell = helper_command(&HelperArgs { exe: &exe, dev: &dev, user: &user.name, uid: user.uid, gid: user.gid, home: &user.home, write })?;
-    let what = if label.is_empty() { dev.clone() } else { label.clone() };
-    let prompt = format!("ntfs-ai needs your password to open the Windows drive \"{what}\" in Finder.");
-    out!("{dev}: asking for your password (macOS dialog)...");
-    let res = Command::new("/usr/bin/osascript").arg("-e").arg(admin_osascript(&shell, &prompt)).stdin(Stdio::null()).output()?;
-    let stdout = String::from_utf8_lossy(&res.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&res.stderr).into_owned();
-    if !res.status.success() {
-        if stderr.contains("-128") || stderr.contains("User canceled") {
-            return Err("Cancelled; the drive was not opened".into());
-        }
-        return Err(format!("could not open {dev}: {}", stderr.trim()).into());
+impl Target {
+    /// Refuse before any prompt. The serial is usually root-only, so serial entries are
+    /// checked again by the step itself.
+    fn refuse_protected(&self) -> BoxResult<()> {
+        let serial = crate::boot_serial(&self.dev).unwrap_or_default();
+        crate::check_not_protected(&self.dev, &crate::Identity { label: self.label.clone(), serial })
     }
-    let Some(mp) = parse_helper_output(&format!("{stdout}\n{stderr}")) else {
-        return Err(format!("the mount step finished without reporting a mount point: {}", stdout.trim()).into());
+}
+
+fn open(args: &[String], write: bool) -> BoxResult<()> {
+    if !cfg!(target_os = "macos") {
+        return Err("open is for macOS; on Linux the kernel mounts NTFS itself (use `ntfs-ai mount`)".into());
+    }
+    if args.first().map(String::as_str) == Some("--root-helper") {
+        admin::answer(root_helper(&args[1..], write));
+        return Ok(());
+    }
+    let [dev_arg] = args else { return Err("usage: ntfs-ai open <device> [--write], for example ntfs-ai open /dev/disk4s1".into()) };
+    if dev_arg.starts_with("--") {
+        return Err(format!("unknown option {dev_arg}; see --help").into());
+    }
+    let t = target(dev_arg, "open")?;
+    t.refuse_protected()?;
+    admin::refuse_open_in_ntfs_ai(&t.dev)?;
+    let (dev, what) = (&t.dev, t.shown());
+
+    let mut user = user_from_uid(unsafe { libc::getuid() })?;
+    let mp = if admin::can_open(dev, write) {
+        user.home = crate::user_home().to_string_lossy().into_owned();
+        mount_step(dev, &user, write)?
+    } else {
+        let exe = std::env::current_exe()?.canonicalize()?.to_string_lossy().into_owned();
+        let shell = helper_command(&HelperArgs { exe: &exe, dev, user: &user.name, uid: user.uid, gid: user.gid, home: &user.home, write })?;
+        let prompt = format!("ntfs-ai needs your password to open the Windows drive \"{what}\" in Finder.");
+        admin::elevate(&shell, &prompt, dev, "the drive was not opened")?.entry
     };
-    let shown = Command::new("/usr/bin/open").arg(&mp).status();
+    // Tests and scripts that must not put anything on the screen set NO_PROMPT.
+    let shown = admin::no_prompt() || Command::new("/usr/bin/open").arg(&mp).status().is_ok_and(|s| s.success());
     out!("{what} is mounted {} at {mp}; eject it in Finder when done", if write { "read-write (preview)" } else { "read-only" });
-    if !shown.is_ok_and(|s| s.success()) {
+    if !shown {
         return Err(format!("mounted at {mp} but `open` could not show it in Finder").into());
     }
     Ok(())
@@ -271,69 +312,84 @@ fn flag_value(args: &[String], flag: &str) -> BoxResult<String> {
     args.get(i + 1).cloned().ok_or_else(|| format!("{flag} needs a value").into())
 }
 
-fn mount_table() -> String {
-    capture("/sbin/mount", &[]).unwrap_or_default()
-}
-
-/// Runs as root, started by the password dialog. Hidden: the arguments are our own.
-fn root_helper(args: &[String], write: bool) -> BoxResult<()> {
-    use std::os::unix::process::CommandExt;
+/// The user the root side works for, from its own command line, checked against the system's
+/// account list. An unknown name would make the protected list silently come up empty.
+fn helper_user(args: &[String]) -> BoxResult<User> {
     if unsafe { libc::geteuid() } != 0 {
         return Err("--root-helper must run as root".into());
     }
+    let name = flag_value(args, "--user")?;
+    let uid: u32 = flag_value(args, "--uid")?.parse().map_err(|_| "bad --uid")?;
+    let gid: u32 = flag_value(args, "--gid")?.parse().map_err(|_| "bad --gid")?;
+    let user = user_from_uid(uid)?;
+    if !valid_user(&name) || user.name != name || user.gid != gid || user.home != flag_value(args, "--home")? {
+        return Err(format!("--user, --gid or --home does not match the account with uid {uid}").into());
+    }
+    // The same variables sudo sets: they point the protected list and file ownership at the user.
+    std::env::set_var("SUDO_USER", &user.name);
+    std::env::set_var("SUDO_UID", uid.to_string());
+    std::env::set_var("SUDO_GID", gid.to_string());
+    Ok(user)
+}
+
+/// Runs as root, started by the password dialog. Hidden: the arguments are our own.
+fn root_helper(args: &[String], write: bool) -> BoxResult<admin::Answer> {
     let dev = args.first().cloned().ok_or("missing device")?;
     if !valid_partition(&dev) {
         return Err(format!("{dev} is not a /dev/diskNsM partition").into());
     }
-    let user = flag_value(args, "--user")?;
-    if !valid_user(&user) {
-        return Err("bad --user".into());
-    }
-    let uid: u32 = flag_value(args, "--uid")?.parse().map_err(|_| "bad --uid")?;
-    let gid: u32 = flag_value(args, "--gid")?.parse().map_err(|_| "bad --gid")?;
-    let home = flag_value(args, "--home")?;
-    // The same variables sudo sets: they point the protected list and file ownership at the user.
-    std::env::set_var("SUDO_USER", &user);
-    std::env::set_var("SUDO_UID", uid.to_string());
-    std::env::set_var("SUDO_GID", gid.to_string());
+    let user = helper_user(args)?;
+    Ok(admin::Answer { entry: mount_step(&dev, &user, write)?, messages: Vec::new() })
+}
 
-    let id = crate::identity(&dev)?;
-    crate::check_not_protected(&dev, &id)?;
-    let mp = format!("/Volumes/{}", volume_dir_name(&id.label));
-    if mount_table_has(&mount_table(), &mp) && crate::mounted_at(&dev)?.as_deref() != Some(mp.as_str()) {
+/// Take macOS's own mount away and serve `dev` from a separate process; returns the mount
+/// point. Runs as root, or as the user when the device is theirs (an attached image).
+fn mount_step(dev: &str, user: &User, write: bool) -> BoxResult<String> {
+    use std::os::unix::process::CommandExt;
+    crate::ux::preflight(dev)?;
+    let id = crate::identity(dev)?;
+    crate::check_not_protected(dev, &id)?;
+    if write {
+        // Say why here, with the fix, before macOS's mount is taken away.
+        crate::rust_engine::check_writable(dev).map_err(|e| crate::ux::with_fix(&format!("mount is refused: {e}")))?;
+    }
+    let dir = if unsafe { libc::geteuid() } == 0 { PathBuf::from("/Volumes") } else { PathBuf::from(&user.home).join("NTFS") };
+    let mp = dir.join(volume_dir_name(&id.label)).to_string_lossy().into_owned();
+    if admin::mounts().iter().any(|m| admin::same_path(&m.on, &mp) && m.from != dev) {
         return Err(format!("{mp} is already in use; eject it first").into());
     }
 
+    let log_path = PathBuf::from(&user.home).join("Library/Logs").join(format!("ntfs-ai-{}.log", id.serial));
+    // Made as the user, never as root: root following a link planted there could be led anywhere.
+    let log = admin::as_user(user, || {
+        std::fs::create_dir_all(log_path.parent().unwrap())?;
+        std::fs::OpenOptions::new().create(true).append(true).open(&log_path)
+    })?
+    .map_err(|e| format!("{}: {e}", log_path.display()))?;
+    let log_start = log.metadata()?.len();
+
     // Take macOS's own read-only mount away, then serve the volume ourselves.
-    if let Some(old) = crate::mounted_at(&dev)? {
-        capture(DISKUTIL, &["unmount", &dev]).map_err(|e| format!("could not unmount {old}: {e}"))?;
-    }
+    let taken = admin::PutBack::unmount(dev)?;
     let restore = |why: String| -> Box<dyn std::error::Error> {
-        let back = Command::new(DISKUTIL).args(["mount", &dev]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-        let note = if back.is_ok_and(|s| s.success()) { " (macOS's own mount was put back)" } else { " (could not put macOS's own mount back: run `diskutil mount`)" };
+        let note = match taken.put_back() {
+            None => "",
+            Some(true) => " (macOS's own mount was put back)",
+            Some(false) => " (could not put macOS's own mount back: run `diskutil mount`)",
+        };
         format!("{why}{note}").into()
     };
 
-    let log_path = PathBuf::from(&home).join("Library/Logs").join(format!("ntfs-ai-{}.log", id.serial));
-    let opened = std::fs::create_dir_all(log_path.parent().unwrap())
-        .and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(&log_path));
-    let log = match opened {
-        Ok(f) => f,
-        Err(e) => return Err(restore(format!("{}: {e}", log_path.display()))),
-    };
-    if let Ok(c) = std::ffi::CString::new(log_path.as_os_str().as_encoded_bytes()) {
-        unsafe { libc::chown(c.as_ptr(), uid, gid) };
-    }
-
-    let exe = std::env::current_exe()?;
-    let mut cmd = Command::new(exe);
+    let mut cmd = Command::new(std::env::current_exe()?);
     if write {
         cmd.args(["--allow-device", "--expect-serial", &id.serial, "--write"]);
     }
-    cmd.args(["mount", &dev, &mp]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    cmd.args(["mount", dev, &mp]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
     // Its own session, so it keeps running after this helper and the dialog's shell exit.
     unsafe {
         cmd.pre_exec(|| {
+            for s in [libc::SIGINT, libc::SIGTERM] {
+                libc::signal(s, libc::SIG_DFL); // PutBack ignores them in this process
+            }
             libc::setsid();
             Ok(())
         });
@@ -344,12 +400,14 @@ fn root_helper(args: &[String], write: bool) -> BoxResult<()> {
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        if mount_table_has(&mount_table(), &mp) {
-            out!("MOUNTED {mp}");
-            return Ok(());
+        if let Some((at, _)) = admin::opened_at(&admin::running(), dev, Some(&id.label)) {
+            taken.keep_away();
+            return Ok(at);
         }
         if let Ok(Some(st)) = child.try_wait() {
-            return Err(restore(format!("the mount exited ({st}); see {}", log_path.display())));
+            let said = admin::read_from(&log_path, log_start);
+            let why = said.lines().rev().find_map(|l| l.strip_prefix("ntfs-ai: ")).map(|l| format!(": {l}")).unwrap_or_default();
+            return Err(restore(format!("the mount exited ({st}){why}; see {}", log_path.display())));
         }
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
