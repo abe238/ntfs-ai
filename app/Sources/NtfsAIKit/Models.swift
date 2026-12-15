@@ -63,8 +63,9 @@ public struct DriveEntry: Decodable, Equatable {
     public var isOpen: Bool { openedAt != nil }
     /// Where the drive's files can be seen in Finder right now, if anywhere.
     public var folder: String? { openedAt ?? mountedAt }
-    /// Identity for "one notice per plug-in".
-    public var plugKey: String { device + "|" + (uuid ?? "") }
+    /// Identity for "one notice per plug-in". Not the uuid: macOS only knows it while the drive
+    /// is mounted, so every unmount would look like a new drive.
+    public var plugKey: String { device + "|" + (label ?? "") }
 }
 
 public enum DriveState: String, Decodable {

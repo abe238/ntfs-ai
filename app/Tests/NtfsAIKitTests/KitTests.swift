@@ -140,4 +140,14 @@ final class KitTests: XCTestCase {
         do { _ = try await CLIClient(path: p).call(["drives"], as: DriveEntry.self, timeout: 0.5); XCTFail() }
         catch let f as CLIFailure { XCTAssertEqual(f.code, "timed_out") }
     }
+
+    func testLosingTheMountIsNotANewPlugIn() {
+        var t = NoticeTracker()
+        let mounted = DriveEntry(device: "/dev/disk4s1", label: "OLD PC", mountedAt: "/Volumes/OLD PC", uuid: "U")
+        let bare = DriveEntry(device: "/dev/disk4s1", label: "OLD PC")
+        XCTAssertEqual(t.update([mounted]).count, 1)
+        XCTAssertEqual(t.update([bare]).count, 0)
+        XCTAssertEqual(t.update([]).count, 0)
+        XCTAssertEqual(t.update([bare]).count, 1)
+    }
 }

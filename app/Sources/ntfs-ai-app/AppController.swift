@@ -1,4 +1,5 @@
 import AppKit
+import DiskArbitration
 import ServiceManagement
 import UserNotifications
 import NtfsAIKit
@@ -17,6 +18,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUs
     var refreshing = false
     var needsAgain = false
     var debounce: DispatchWorkItem?
+    var disks: DASession?
     /// Notifications need a real app bundle; a bare debug run has none.
     let canNotify = Bundle.main.bundleIdentifier != nil && Bundle.main.bundlePath.hasSuffix(".app")
 
@@ -44,6 +46,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUs
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
             ws.addObserver(self, selector: #selector(volumesChanged), name: name, object: nil)
         }
+        watchDisks()
         refreshLoginState()
         rebuild()
         Task { await cli.turnOffOldAutostart() }   // never two notices
@@ -57,6 +60,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUs
     }
 
     // MARK: Drive list
+
+    /// Mount notices miss a drive macOS cannot or may not mount, such as one Windows left in a
+    /// bad state. Those are the drives that need help most, so watch the disks themselves too.
+    func watchDisks() {
+        guard let s = DASessionCreate(kCFAllocatorDefault) else { return }
+        let changed: DADiskAppearedCallback = { _, context in
+            guard let context else { return }
+            let me = Unmanaged<AppController>.fromOpaque(context).takeUnretainedValue()
+            MainActor.assumeIsolated { me.volumesChanged() }   // the session runs on the main queue
+        }
+        let me = Unmanaged.passUnretained(self).toOpaque()
+        DARegisterDiskAppearedCallback(s, nil, changed, me)
+        DARegisterDiskDisappearedCallback(s, nil, changed, me)
+        DASessionSetDispatchQueue(s, .main)
+        disks = s
+    }
 
     @objc func volumesChanged() {
         // Mount notices arrive in bursts: wait for the burst to end, then look once.
