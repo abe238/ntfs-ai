@@ -454,6 +454,46 @@ mod attached {
         }
     }
 
+    /// A mount started by the drive's name must be as visible as one started by its device:
+    /// an eject that cannot see it says "safe to unplug" while the drive is still open.
+    #[test]
+    fn a_mount_started_by_name_is_seen_and_closed_by_the_eject() {
+        let label = format!("BYNAME {}", std::process::id());
+        let d = Disk::new("byname", &label, false);
+        let mp = d.dir.join("NTFS").join("named");
+        fs::create_dir_all(&mp).unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ntfs-ai"))
+            .args(["mount", &label.to_lowercase(), mp.to_str().unwrap()])
+            .env("HOME", &d.dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mounted = || run("/sbin/mount", &[]).1.contains(&format!(" on {} (", mp.display()));
+        d.until("the named mount", mounted);
+        let seen = d.listed()["opened_at"].clone();
+        let x = d.cli(&["admin", "eject", &d.dev]);
+        let left = mounted();
+        let _ = c.kill();
+        let _ = c.wait();
+        assert_eq!(seen, mp.to_str().unwrap(), "the mount is invisible to drives");
+        assert_eq!(x["entries"][0]["safe_to_unplug"], true, "{x}");
+        assert!(!left, "eject said safe to unplug with the volume still mounted");
+    }
+
+    /// A link to a device is that device: it must not slip past the protected, mounted and
+    /// serial checks as if it were an image file.
+    #[test]
+    fn a_link_to_a_device_does_not_skip_the_device_checks() {
+        let d = Disk::new("link", "LINKED", false);
+        let before = d.bytes();
+        let link = d.dir.join("old-pc");
+        std::os::unix::fs::symlink(&d.dev, &link).unwrap();
+        d.refused(&["mkdir", link.to_str().unwrap(), "/X"], "invalid_args");
+        assert!(d.bytes() == before, "wrote to a device through a link");
+    }
+
     #[test]
     fn a_crash_clears_opened_at() {
         let d = Disk::new("crash", "CRASHED", false);

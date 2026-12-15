@@ -387,7 +387,7 @@ fn mount_step(dev: &str, user: &User, write: bool) -> BoxResult<String> {
     // Its own session, so it keeps running after this helper and the dialog's shell exit.
     unsafe {
         cmd.pre_exec(|| {
-            for s in [libc::SIGINT, libc::SIGTERM] {
+            for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
                 libc::signal(s, libc::SIG_DFL); // PutBack ignores them in this process
             }
             libc::setsid();

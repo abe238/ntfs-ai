@@ -345,14 +345,35 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
         "mcp" => return mcp::run(&args[1..]),
         _ => {}
     }
-    // A drive's name becomes its device here, once, so every check below sees the device.
-    let mut args = args.to_vec();
-    if let Some(i) = names_resolve::volume_index(&args) {
-        if let Some(dev) = device_for_name(&args[i])? {
-            args[i] = dev;
+    if let Some(note) = std::env::var_os(NAME_NOTE) {
+        std::env::remove_var(NAME_NOTE); // not for the commands this one starts
+        for line in note.to_string_lossy().lines() {
+            if json_mode() { emit(line.to_string()) } else { eprintln!("{line}") }
         }
     }
-    let args = args.as_slice();
+    // A drive's name becomes its device here, and this process starts over with the device on
+    // its command line. `drives` and `admin eject` find what ntfs-ai has open by that line: a
+    // mount they cannot see would be called safe to unplug.
+    if let Some(i) = names_resolve::volume_index(args) {
+        if let Some((dev, note)) = device_for_name(&args[i])? {
+            use std::os::unix::process::CommandExt;
+            let mut words = args.to_vec();
+            words[i] = dev;
+            let mut c = std::process::Command::new(std::env::current_exe()?);
+            for (on, flag) in [(json_mode(), "--json"), (dry_run, "--dry-run"), (allow_device, "--allow-device"), (long, "-l"), (write_mount, "--write")] {
+                if on {
+                    c.arg(flag);
+                }
+            }
+            for (flag, value) in [("--expect-serial", expect_serial), ("--undo", undo)] {
+                if let Some(v) = value {
+                    c.args([flag, v]);
+                }
+            }
+            c.args(["--min-free", &rust_engine::MIN_FREE_PCT.load(Ordering::Relaxed).to_string()]);
+            return Err(format!("could not start again with the device: {}", c.args(&words).env(NAME_NOTE, note).exec()).into());
+        }
+    }
     if let Some(done) = drives::dispatch(args, write_mount) {
         return done;
     }
@@ -372,6 +393,15 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
         // The raw node needs sector-aligned I/O; the engine reads and writes
         // at any offset. The buffered block node takes any offset.
         return Err(format!("use the block device {} instead of the raw {dev}", dev.replacen("/dev/rdisk", "/dev/disk", 1)).into());
+    }
+    // A link to a device, or `disk4s1` typed in /dev, would pass for an image file and skip the
+    // mounted, protected and serial checks below.
+    if !dev.starts_with("/dev/") && std::fs::metadata(dev).is_ok_and(|m| {
+        use std::os::unix::fs::FileTypeExt;
+        m.file_type().is_block_device() || m.file_type().is_char_device()
+    }) {
+        let real = std::fs::canonicalize(dev).map(|p| p.display().to_string()).unwrap_or_default();
+        return Err(Box::new(ux::Coded { code: "invalid_args", message: format!("{dev} is a device, not an image file; use its full name {real}") }));
     }
     if cmd == "format" {
         return extras_write::format(dev, rest, dry_run, allow_device, expect_serial);
@@ -473,8 +503,12 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
     rust_engine::run(cmd, dev, rest, long)
 }
 
-/// The device of the attached drive called `arg`, or `None` when `arg` is a path.
-fn device_for_name(arg: &str) -> BoxResult<Option<String>> {
+/// Carries what `device_for_name` has to say over to the restarted process.
+const NAME_NOTE: &str = "NTFS_AI_NAME_NOTE";
+
+/// The device of the attached drive called `arg` and what to tell the person about it, or
+/// `None` when `arg` is a path.
+fn device_for_name(arg: &str) -> BoxResult<Option<(String, String)>> {
     if !names_resolve::may_be_name(arg) {
         return Ok(None);
     }
@@ -485,13 +519,12 @@ fn device_for_name(arg: &str) -> BoxResult<Option<String>> {
         drives.iter().filter(|d| d.label.is_empty() && File::open(&d.device).is_err()).map(|d| d.device.clone()).collect();
     let root = unsafe { libc::geteuid() } == 0;
     let hit = names_resolve::pick(arg, &drives, &unread, root).map_err(|(code, message)| coded(code, message))?;
-    // On stderr, so the output of `ls` or `find` stays clean for a pipe.
-    let say = |line: String| if json_mode() { emit(line) } else { eprintln!("{line}") };
-    say(format!("\"{}\" is {}", hit.label, hit.device));
-    if let Some(note) = names_resolve::unread_note(&unread, root) {
-        say(note);
+    // Printed on stderr, so the output of `ls` or `find` stays clean for a pipe.
+    let mut note = format!("\"{}\" is {}", hit.label, hit.device);
+    if let Some(more) = names_resolve::unread_note(&unread, root) {
+        note.push_str(&format!("\n{more}"));
     }
-    Ok(Some(hit.device.clone()))
+    Ok(Some((hit.device.clone(), note)))
 }
 
 struct Identity {

@@ -157,4 +157,12 @@ final class KitTests: XCTestCase {
         let actions = MenuModel.build(st)[0].children.compactMap { $0.action }
         XCTAssertEqual(actions, [.openReadOnly("/dev/disk4s1"), .eject("/dev/disk4s1")])
     }
+
+    func testADriveMacOSCannotIdentifyIsListedWithoutANotice() {
+        let d = DriveEntry(device: "/dev/disk4s1", label: "OLD PC", fs: "unverified")
+        var t = NoticeTracker()
+        XCTAssertTrue(d.isNTFS)
+        XCTAssertEqual(t.update([d]).count, 0)
+        XCTAssertFalse(DriveEntry(device: "/dev/disk4s1", fs: "exfat").isNTFS)
+    }
 }

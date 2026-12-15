@@ -59,7 +59,10 @@ public struct DriveEntry: Decodable, Equatable {
         return t.isEmpty ? "Windows drive" : t
     }
 
-    public var isNTFS: Bool { (fs ?? "ntfs").lowercased().contains("ntfs") }
+    /// "unverified" is a Windows partition macOS cannot identify: a damaged or locked drive.
+    /// It belongs in the menu, since every step checks the drive itself, but gets no notice.
+    public var isNTFS: Bool { let f = (fs ?? "ntfs").lowercased(); return f.contains("ntfs") || f == "unverified" }
+    public var isIdentified: Bool { fs?.lowercased() != "unverified" }
     public var isOpen: Bool { openedAt != nil }
     /// Where the drive's files can be seen in Finder right now, if anywhere.
     public var folder: String? { openedAt ?? mountedAt }

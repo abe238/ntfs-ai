@@ -10,7 +10,7 @@ public struct NoticeTracker {
         let present = Set(drives.map { $0.plugKey })
         seen.formIntersection(present)           // unplugged drives are forgotten
         var fresh: [DriveEntry] = []
-        for d in drives where !d.isProtected {
+        for d in drives where !d.isProtected && d.isIdentified {
             if d.isOpen { seen.insert(d.plugKey); continue }
             if seen.insert(d.plugKey).inserted { fresh.append(d) }
         }

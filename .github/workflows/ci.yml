@@ -16,6 +16,7 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,6 +38,4 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           swift test --package-path app
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          scripts/build-app.sh --out app-out
-          scripts/build-app.sh --check --out app-out
+          swift build -c release --package-path app

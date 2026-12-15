@@ -233,6 +233,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUs
             if let d = drive(device), d.isOpen, !writable || d.openedWritable == true {
                 return reveal(device)
             }
+            state.health[device] = nil   // what was found before may no longer hold
             try await cli.open(device, writable: writable)
             await refreshNow()
             return reveal(device)
@@ -266,7 +267,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUs
         }
         await step(device) {
             let r = try await cli.repair(device, serial: serial)
-            if let h = try? await cli.health(device) { state.health[device] = h }
+            // The repair reports the state itself; checking again would ask for the password twice.
+            if let now = r?.state { state.health[device]?.state = now } else { state.health[device] = nil }
             return Copy.repairDone(d, state: r?.state)
         }
     }
@@ -280,7 +282,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUs
         }
         await step(device) {
             let u = try await cli.undo(device, serial: serial)
-            if let h2 = try? await cli.health(device) { state.health[device] = h2 }
+            state.health[device]?.undoLines = 0
             return Copy.undoDone(d, lines: u?.lines)
         }
     }
@@ -288,6 +290,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUs
     func eject(_ device: String) async {
         await step(device) {
             guard let d = drive(device) else { return nil }
+            state.health[device] = nil
             let e = try await cli.eject(device)
             await refreshNow()
             return Copy.ejected(d, safe: e.safeToUnplug)   // "safe" only when the CLI says so

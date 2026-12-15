@@ -8,6 +8,8 @@
 - Every command takes the drive's name, such as `"OLD PC"`, in place of `/dev/disk4s1`. Two drives with the
   same name are never guessed between, and `format` still needs the device.
 - `drives --json` shows where ntfs-ai has a drive open.
+- Fixed: a link to a device (or a bare `disk4s1` typed inside `/dev`) was treated as an image file, which skipped
+  the mounted, protected and serial checks. It is now refused.
 
 ## 0.1.0
 

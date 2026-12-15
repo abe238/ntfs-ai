@@ -92,9 +92,9 @@ pub fn elevate(shell: &str, prompt: &str, dev: &str, not_done: &str) -> BoxResul
         if stderr.contains("-128") || stderr.contains("User canceled") {
             return Err(coded("cancelled", format!("Cancelled; {not_done}")));
         }
-        return Err(format!("{dev}: {not_done}: {}", stderr.trim()).into());
+        return Err(format!("{dev}: this did not finish: {}. Check the drive's health before you try again", stderr.trim()).into());
     }
-    let json = decode_answer(&String::from_utf8_lossy(&res.stdout)).ok_or_else(|| format!("{dev}: the step run with your password ended without an answer"))?;
+    let json = decode_answer(&String::from_utf8_lossy(&res.stdout)).ok_or_else(|| format!("{dev}: the step run with your password ended without an answer; check the drive's health before you try again"))?;
     read_answer(&json)
 }
 
@@ -735,6 +735,11 @@ fn eject_step(dev: &str, user: &User) -> BoxResult<Answer> {
             }
         }
         messages.push(format!("closed {}", m.on));
+    }
+    // Last look before "safe to unplug": any ntfs-ai that holds the volume holds this lock,
+    // however it was started.
+    if can_open(dev, false) {
+        crate::own_volume(dev, "eject").map_err(|e| coded("busy", format!("{e}. Don't unplug the drive yet")))?;
     }
     diskutil(&["eject", &disk], &disk, false)?;
     if mounts().iter().any(|m| on_disk(&m.from)) || running().iter().any(|p| on_disk(&p.dev)) {
