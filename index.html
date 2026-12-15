@@ -96,6 +96,11 @@ h1 em{font-style:normal;color:var(--amber)}
 .tabs button:focus-visible{outline:2px solid var(--amber)}
 .panel{background:#16243a;padding:14px 16px;display:flex;gap:12px;align-items:flex-start}
 .panel[hidden]{display:none}
+.gets{display:block}
+.get+.get{margin-top:14px;padding-top:14px;border-top:1px solid var(--night-line)}
+.get p{margin:0 0 6px;font:600 13px/1.3 var(--sans);color:var(--on-night-2)}
+.get>div{display:flex;gap:12px;align-items:flex-start}
+.install small a{color:var(--on-night-2)}
 .panel pre{margin:0;flex:1;min-width:0;color:var(--on-night);font-size:13.5px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
 .panel pre .c{color:var(--on-night-3)}
 .copy{all:unset;cursor:pointer;flex:none;font:600 12px/1 var(--sans);color:var(--on-night-2);border:1px solid var(--night-line);padding:7px 10px;border-radius:7px}
@@ -220,7 +225,7 @@ h2{font-size:clamp(30px,4vw,48px);letter-spacing:-.02em;line-height:1.08;margin:
 .step>div{min-width:0}
 .step::before{counter-increment:s;content:counter(s);width:32px;height:32px;border-radius:50%;background:var(--ink);color:var(--paper);font:700 14px/32px var(--mono);text-align:center}
 .step p{margin:4px 0 8px}
-.step pre{margin:0 0 8px;background:var(--night);color:#e8e4da;padding:12px 16px;border-radius:10px;font-size:13px;overflow-x:auto}
+.step pre{margin:0 0 8px;background:var(--night);color:#e8e4da;padding:12px 16px;border-radius:10px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
 
 details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin-bottom:10px;max-width:820px}
 summary{cursor:pointer;font-weight:600}
@@ -347,11 +352,17 @@ details p{color:var(--ink-2);margin:10px 0 0}
       <div>
         <div class="install" id="get">
           <div class="tabs" role="tablist" aria-label="Install method">
-            <button role="tab" aria-selected="true" aria-controls="p-src" id="t-src">from source</button>
+            <button role="tab" aria-selected="true" aria-controls="p-bin" id="t-bin">install</button>
+            <button role="tab" aria-selected="false" aria-controls="p-src" id="t-src">from source</button>
           </div>
-          <div class="panel" role="tabpanel" id="p-src" aria-labelledby="t-src"><pre>git clone https://github.com/abe238/ntfs-ai
+          <div class="panel gets" role="tabpanel" id="p-bin" aria-labelledby="t-bin"><div class="get"><p>Mac (Apple silicon and Intel)</p><div><pre>sudo mkdir -p /usr/local/bin
+curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-macos-universal.tar.gz |
+  sudo tar -xz -C /usr/local/bin ./ntfs-ai</pre><button class="copy" data-event="install macOS" data-copy="sudo mkdir -p /usr/local/bin&#10;curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-macos-universal.tar.gz |&#10;  sudo tar -xz -C /usr/local/bin ./ntfs-ai">Copy</button></div></div><div class="get"><p>Linux (x86-64)</p><div><pre>sudo mkdir -p /usr/local/bin
+curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-linux-x86_64.tar.gz |
+  sudo tar -xz -C /usr/local/bin ./ntfs-ai</pre><button class="copy" data-event="install Linux" data-copy="sudo mkdir -p /usr/local/bin&#10;curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-linux-x86_64.tar.gz |&#10;  sudo tar -xz -C /usr/local/bin ./ntfs-ai">Copy</button></div></div></div>
+          <div class="panel" role="tabpanel" id="p-src" aria-labelledby="t-src" hidden><pre>git clone https://github.com/abe238/ntfs-ai
 cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git clone https://github.com/abe238/ntfs-ai&#10;cargo install --locked --path ntfs-ai">Copy</button></div>
-          <small>One file for macOS (Apple silicon and Intel) or Linux. No kernel extension, no driver to approve.</small>
+          <small>One file. No kernel extension, no driver to approve. Checksums are on the <a href="https://github.com/abe238/ntfs-ai/releases">releases page</a>.</small>
         </div>
         <div class="ctas">
           <a class="btn amber" href="https://github.com/abe238/ntfs-ai">Get it on GitHub</a>
@@ -460,9 +471,11 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
     <p class="eyebrow">Install</p>
     <h2>Three steps.</h2>
     <div class="steps">
-      <div class="step"><div><p>Get it: one file for macOS (Apple silicon and Intel) or Linux, built with <a href="https://rustup.rs">Rust</a> (release downloads come with v0.1.0):</p>
-<pre>git clone https://github.com/abe238/ntfs-ai
-cargo install --locked --path ntfs-ai</pre></div></div>
+      <div class="step"><div><p>Get it. On a Mac, Apple silicon or Intel:</p>
+<pre>sudo mkdir -p /usr/local/bin
+curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-macos-universal.tar.gz |
+  sudo tar -xz -C /usr/local/bin ./ntfs-ai</pre>
+<p>On Linux, use <code>ntfs-ai-linux-x86_64.tar.gz</code> instead. Use the command, not your browser: macOS blocks a browser download, because the file isn't signed with an Apple Developer ID. Or <a href="#get">build it from source</a> with <a href="https://rustup.rs">Rust</a>.</p></div></div>
       <div class="step"><div><p>Teach your agent. One command adds the skill for Claude Code, Codex, OpenCode, pi, Kiro and Antigravity:</p>
 <pre>ntfs-ai skill install</pre></div></div>
       <div class="step"><div><p>Plug in an old drive and ask your agent. Or do it yourself:</p>

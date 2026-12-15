@@ -40,7 +40,7 @@
       var t = (ev.composedPath && ev.composedPath()[0]) || ev.target;
       if (!t || !t.closest) return;
       var copy = t.closest(".copy");
-      if (copy) { send("copy_install", { command: firstLine(copy.getAttribute("data-copy")), location: place(copy) }); return; }
+      if (copy) { send("copy_install", { command: copy.getAttribute("data-event") || firstLine(copy.getAttribute("data-copy")), location: place(copy) }); return; }
       var ask = t.closest(".ask");
       if (ask) { send("example_click", { request: ask.textContent.trim().slice(0, 100) }); return; }
       if (t.closest("#ask-out summary")) { send("commands_open", { location: "agents" }); return; }
