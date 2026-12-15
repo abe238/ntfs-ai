@@ -94,15 +94,24 @@ These are memories that exist nowhere else, so every write is built to be carefu
 ## Quick start
 
 ```sh
-git clone https://github.com/abe238/ntfs-ai
-cargo install --locked --path ntfs-ai      # needs Rust; installs to ~/.cargo/bin
+sudo mkdir -p /usr/local/bin
+curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-macos-universal.tar.gz |
+  sudo tar -xz -C /usr/local/bin ./ntfs-ai     # Linux: use ntfs-ai-linux-x86_64.tar.gz
 
 ntfs-ai skill install              # teach your agents (Claude Code, Codex, OpenCode, pi, Kiro, Antigravity)
 ntfs-ai demo                       # make a sample NTFS image to try commands on
 ```
 
-Prebuilt macOS (Apple silicon and Intel) and Linux binaries will be on the
-[releases page](https://github.com/abe238/ntfs-ai/releases) from v0.1.0.
+The macOS download runs on Apple silicon and Intel. Checksums are on the
+[releases page](https://github.com/abe238/ntfs-ai/releases). On a Mac, use the command above: macOS
+blocks a copy downloaded with a browser, because the binary is not signed with an Apple Developer ID.
+
+To build it yourself with [Rust](https://rustup.rs) instead:
+
+```sh
+git clone https://github.com/abe238/ntfs-ai
+cargo install --locked --path ntfs-ai          # installs to ~/.cargo/bin
+```
 
 ## Use it on a real drive
 
