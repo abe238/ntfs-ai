@@ -5,8 +5,7 @@
 #[path = "../src/drives_parse.rs"]
 mod parse;
 use parse::*;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)).unwrap()
@@ -122,8 +121,10 @@ fn notification_and_state_helpers() {
 }
 
 #[test]
+#[cfg(target_os = "macos")] // autostart is a LaunchAgent; Linux refuses the command
 fn autostart_install_writes_only_to_the_override_dir() {
-    let tmp: PathBuf = std::env::temp_dir().join(format!("ntfs-ai-drives-test-{}", std::process::id()));
+    use std::process::Command;
+    let tmp = std::env::temp_dir().join(format!("ntfs-ai-drives-test-{}", std::process::id()));
     let agents = tmp.join("LaunchAgents");
     let ntfs_ai = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_ntfs-ai"))
