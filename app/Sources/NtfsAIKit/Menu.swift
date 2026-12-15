@@ -67,17 +67,22 @@ public enum MenuModel {
         } else {
             kids.append(MenuItemSpec("Open in Finder", action: .openReadOnly(d.device), enabled: on,
                                      accessibilityLabel: "Open \(d.displayName) in Finder, read only"))
-            kids.append(MenuItemSpec("Open with Editing (Preview)...", action: .openWithEditing(d.device), enabled: on,
-                                     accessibilityLabel: "Open \(d.displayName) with editing, preview. Asks first."))
-            kids.append(MenuItemSpec("Check Health", action: .checkHealth(d.device), enabled: on,
-                                     accessibilityLabel: "Check the health of \(d.displayName)"))
-            if h?.state == .journalPending {
-                kids.append(MenuItemSpec("Repair...", action: .repair(d.device), enabled: on,
-                                         accessibilityLabel: "Repair \(d.displayName). Asks first."))
-            }
-            if let n = h?.undoLines, n > 0 {
-                kids.append(MenuItemSpec("Undo Last Changes...", action: .undo(d.device), enabled: on,
-                                         accessibilityLabel: "Undo the last \(n) changes on \(d.displayName). Asks first."))
+            if d.isOpen {
+                // ntfs-ai has the drive now; these steps need it closed first.
+                kids.append(MenuItemSpec("Eject it first to edit it or check its health", enabled: false))
+            } else {
+                    kids.append(MenuItemSpec("Open with Editing (Preview)...", action: .openWithEditing(d.device), enabled: on,
+                                         accessibilityLabel: "Open \(d.displayName) with editing, preview. Asks first."))
+                kids.append(MenuItemSpec("Check Health", action: .checkHealth(d.device), enabled: on,
+                                         accessibilityLabel: "Check the health of \(d.displayName)"))
+                if h?.state == .journalPending {
+                    kids.append(MenuItemSpec("Repair...", action: .repair(d.device), enabled: on,
+                                             accessibilityLabel: "Repair \(d.displayName). Asks first."))
+                }
+                if let n = h?.undoLines, n > 0 {
+                    kids.append(MenuItemSpec("Undo Last Changes...", action: .undo(d.device), enabled: on,
+                                             accessibilityLabel: "Undo the last \(n) changes on \(d.displayName). Asks first."))
+                }
             }
         }
         kids.append(.divider)

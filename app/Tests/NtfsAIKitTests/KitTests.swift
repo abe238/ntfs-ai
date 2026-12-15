@@ -150,4 +150,11 @@ final class KitTests: XCTestCase {
         XCTAssertEqual(t.update([]).count, 0)
         XCTAssertEqual(t.update([bare]).count, 1)
     }
+
+    func testAnOpenDriveOffersOnlyWhatCanWork() {
+        var st = MenuState()
+        st.drives = [DriveEntry(device: "/dev/disk4s1", label: "OLD PC", openedAt: "/Volumes/OLD PC", openedWritable: false)]
+        let actions = MenuModel.build(st)[0].children.compactMap { $0.action }
+        XCTAssertEqual(actions, [.openReadOnly("/dev/disk4s1"), .eject("/dev/disk4s1")])
+    }
 }
