@@ -167,16 +167,25 @@ h2{font-size:clamp(30px,4vw,48px);letter-spacing:-.02em;line-height:1.08;margin:
 .asks q::after{content:"\201D";color:var(--amber);font-weight:800}
 @media (max-width:980px){.asks{grid-template-columns:1fr}}
 .tools .soon{border-style:solid;background:var(--card)}
-.cmds{display:grid;grid-template-columns:1fr 1fr;gap:10px 28px}
-.cmds div{padding:14px 0;border-bottom:1px solid var(--line);min-width:0}
-.cmds span{display:block;color:var(--ink-2);font-size:15px;margin-top:4px}
+.ref-in{padding:20px 24px 26px;font:13.5px/1.6 var(--mono)}
+.term,.term *{font-variant-ligatures:none!important}.ref-in em,.ref-in .nb{white-space:nowrap}
+.ref-in p{margin:0 0 6px}.ref-in s{text-decoration:none;color:#8d97ab}
+.ref-in .usage span,.ref-in .note{color:#9aa3b5}
+.ref-in h3{font:600 13px/1.4 var(--mono);letter-spacing:.03em;color:var(--on-night);margin:26px 0 8px}
+.ref-in dl{margin:0}
+.ref-in dl div{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:4px 28px;padding:6px 0 6px 18px}
+.ref-in dd{margin:0;color:#c8cdd8}
+.ref-in code{background:none;border:0;padding:0;font:inherit;color:#e8e4da;overflow-wrap:anywhere}
+.ref-in b{color:var(--amber);font-weight:600}.ref-in em{font-style:normal;color:#4fc7bd}.ref-in i{font-style:normal;color:#9aa3b5}
+.ref-in .ex{display:block;color:#9aa3b5;margin-top:2px}
+.try{margin:48px 0 6px}
 .cmp-wrap{overflow-x:auto}
 .cmp{width:100%;border-collapse:collapse;font-size:15px;min-width:560px}
 .cmp th,.cmp td{padding:14px 16px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 .cmp thead th{font-weight:700}.cmp thead small{font-weight:400;color:var(--ink-3)}
 .cmp tbody th{font-weight:500;color:var(--ink-2)}
 .cmp .us{background:rgba(242,165,65,.12);font-weight:700}
-@media (max-width:720px){.cmds{grid-template-columns:1fr}}
+@media (max-width:720px){.ref-in{padding:18px 16px 22px;font-size:13px}.ref-in dl div{grid-template-columns:1fr;padding-left:0}}
 .split{display:grid;grid-template-columns:1fr 1fr;gap:48px;align-items:center}
 .split>div{min-width:0}
 .ticks{list-style:none;padding:0;margin:0}
@@ -194,7 +203,7 @@ h2{font-size:clamp(30px,4vw,48px);letter-spacing:-.02em;line-height:1.08;margin:
 .proof{margin-top:24px;padding:22px 24px;border-left:3px solid var(--ok);background:#fff;border-radius:0 14px 14px 0;color:var(--ink-2)}
 .proof b{color:var(--ink)}
 
-.coming{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.coming{display:grid;grid-template-columns:1fr 1fr;gap:18px}
 .soon{border:1px dashed #d3c3a3;border-radius:16px;padding:26px;background:rgba(255,255,255,.5);min-width:0}
 .soon .tag{display:inline-block;font:600 11.5px/1 var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--amber-ink);background:#fbe3bd;padding:6px 9px;border-radius:6px;margin-bottom:14px}
 .soon h3{margin:0 0 8px;font-size:19px;letter-spacing:-.01em}
@@ -468,20 +477,96 @@ sudo ntfs-ai info /dev/disk4s1       # label, serial, free space</pre></div></di
   <div class="wrap drift">
     <p class="eyebrow">Commands</p>
     <h2>Everything it does.</h2>
-    <p class="sub">Every command takes <code>--json</code>, and every write takes <code>--dry-run</code>. Writes to a real drive add <code>--allow-device --expect-serial &lt;serial&gt;</code>.</p>
-    <div class="cmds">
-      <div><code>info</code><span>Label, serial number, size and free space.</span></div>
-      <div><code>ls</code> · <code>find</code><span>List a folder, or find every file by name, type, size or date.</span></div>
-      <div><code>get</code> · <code>put</code><span>Copy off the drive, or copy on with every byte checked.</span></div>
-      <div><code>mkdir</code> · <code>mv</code> · <code>rm</code><span>Make folders, move or rename, delete.</span></div>
-      <div><code>batch</code> · <code>undo</code><span>Thousands of changes from one plan, and one command to reverse them.</span></div>
-      <div><code>mount</code><span>Open the drive in Finder. Read-only unless you add <code>--write</code> (preview).</span></div>
-      <div><code>label</code> · <code>touch</code> · <code>attrib</code> · <code>ln</code><span>Drive name, file dates, hidden and read-only flags, links.</span></div>
-      <div><code>streams</code> · <code>owner</code> · <code>changes</code><span>Hidden streams, Windows owner and permissions, and the drive's change journal.</span></div>
-      <div><code>check</code> · <code>replay-log</code><span>Check the drive, and finish what Windows left unfinished, with undo.</span></div>
-      <div><code>rescue</code> · <code>format</code><span>Copy everything readable into an image. Make a new NTFS drive (guarded).</span></div>
-      <div><code>skill install</code> · <code>mcp</code> · <code>help --json</code><span>Teach your agent, serve chat apps over MCP, or read every command as data.</span></div>
+    <p class="sub">Your agent runs these for you. If you like a terminal, they work the way you'd expect.</p>
+    <div class="term ref">
+      <div class="bar"><i></i><i></i><i></i></div>
+      <div class="ref-in">
+        <p class="usage"><s>$ </s>ntfs-ai help</p>
+        <p class="usage"><span>usage:</span> ntfs-ai [<em>--json</em>] [<em>--dry-run</em>] [<em>--allow-device</em> <em>--expect-serial</em> <i>&lt;serial&gt;</i>] <b>&lt;command&gt;</b> <i>&lt;volume&gt;</i> [args]</p>
+        <p class="note">&lt;volume&gt; is an unmounted partition such as /dev/disk4s1 (needs sudo), or an NTFS image file.</p>
+        <h3>READ THE DRIVE (changes nothing)</h3>
+        <dl>
+          <div><dt><code><b>info</b> <i>&lt;volume&gt;</i></code></dt><dd>label, serial number, size, free space<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> info /dev/disk4s1</code></dd></div>
+          <div><dt><code><b>ls</b> <i>&lt;volume&gt;</i> [path] [<em>-l</em>]</code></dt><dd>list a folder<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> ls /dev/disk4s1 "/My Pictures" <span class="nb">-l</span></code></dd></div>
+          <div><dt><code><b>find</b> <i>&lt;volume&gt;</i> [dir] [<em>--ext</em> jpg,png] [<em>--name</em> <i>&lt;glob&gt;</i>] [<em>--newer</em> <i>&lt;date&gt;</i>] [<em>--older</em> <i>&lt;date&gt;</i>] [<em>--min-size</em> <i>&lt;n&gt;</i>] [<em>--type</em> f|d]</code></dt><dd>find files anywhere under a folder<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> find /dev/disk4s1 / <span class="nb">--ext</span> jpg,jpeg <span class="nb">--newer</span> 2000 <span class="nb">--older</span> 2010</code></dd></div>
+          <div><dt><code><b>get</b> <i>&lt;volume&gt;</i> <i>&lt;ntfs-path&gt;</i> <i>&lt;local&gt;</i></code></dt><dd>copy a file to your computer; never overwrites<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> get /dev/disk4s1 "/My Pictures/beach.jpg" ~/Pictures/beach.jpg</code></dd></div>
+          <div><dt><code><b>windows-ready</b> <i>&lt;volume&gt;</i> [<em>--plan</em> <i>&lt;file&gt;</i>]</code></dt><dd>will Windows open it cleanly? lists any problems; --plan writes a batch file that fixes what it can<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> windows-ready /dev/disk4s1 <span class="nb">--plan</span> fixes.txt</code></dd></div>
+          <div><dt><code><b>streams</b> <i>&lt;volume&gt;</i> <i>&lt;path&gt;</i></code></dt><dd>list a file's hidden named streams</dd></div>
+          <div><dt><code><b>owner</b> <i>&lt;volume&gt;</i> <i>&lt;path&gt;</i></code></dt><dd>Windows owner, group and permissions</dd></div>
+          <div><dt><code><b>changes</b> <i>&lt;volume&gt;</i> [<em>--since</em> <i>&lt;usn&gt;</i>] [<em>--limit</em> <i>&lt;n&gt;</i>]</code></dt><dd>the drive's change journal: what changed, when, why</dd></div>
+        </dl>
+        <h3>CHANGE THE DRIVE (add --dry-run to preview)</h3>
+        <dl>
+          <div><dt><code><b>put</b> <i>&lt;volume&gt;</i> <i>&lt;local&gt;</i> <i>&lt;ntfs-path&gt;</i></code></dt><dd>copy a file on, then read it back and check every byte<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> <span class="nb">--dry-run</span> put /dev/disk4s1 trip.mov /Videos/trip.mov</code></dd></div>
+          <div><dt><code><b>mkdir</b> <i>&lt;volume&gt;</i> <i>&lt;ntfs-path&gt;</i></code></dt><dd>make a folder</dd></div>
+          <div><dt><code><b>mv</b> <i>&lt;volume&gt;</i> <i>&lt;old&gt;</i> <i>&lt;new&gt;</i></code></dt><dd>rename or move<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> <span class="nb">--dry-run</span> mv /dev/disk4s1 /IMG_0412.JPG /Photos/beach.jpg</code></dd></div>
+          <div><dt><code><b>rm</b> <i>&lt;volume&gt;</i> <i>&lt;ntfs-path&gt;</i></code></dt><dd>delete a file or an empty folder; permanent</dd></div>
+          <div><dt><code><b>batch</b> <i>&lt;volume&gt;</i> [file|-]</code></dt><dd>run a list of changes; every line is checked before the first write<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> <span class="nb">--dry-run</span> batch /dev/disk4s1 plan.txt</code></dd></div>
+          <div><dt><code><b>undo</b> <i>&lt;volume&gt;</i></code></dt><dd>reverse the last batch, where it can be reversed</dd></div>
+          <div><dt><code><b>label</b> <i>&lt;volume&gt;</i> <i>&lt;new-label&gt;</i></code></dt><dd>rename the drive</dd></div>
+          <div><dt><code><b>touch</b> <i>&lt;volume&gt;</i> <i>&lt;path&gt;</i> <em>--mtime</em> <i>&lt;unix-seconds&gt;</i></code></dt><dd>set a file's date</dd></div>
+          <div><dt><code><b>attrib</b> <i>&lt;volume&gt;</i> <i>&lt;path&gt;</i> [<em>+h</em>|<em>-h</em>] [<em>+r</em>|<em>-r</em>] [<em>+s</em>|<em>-s</em>]</code></dt><dd>hidden, read-only and system flags</dd></div>
+          <div><dt><code><b>ln</b> [<em>-s</em>] <i>&lt;volume&gt;</i> <i>&lt;existing&gt;</i> <i>&lt;new&gt;</i></code></dt><dd>hard link, or symbolic link with -s</dd></div>
+        </dl>
+        <h3>FIND AND OPEN A DRIVE</h3>
+        <dl>
+          <div><dt><code><b>drives</b></code></dt><dd>list the NTFS drives plugged in (macOS)<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> drives</code></dd></div>
+          <div><dt><code><b>open</b> <i>&lt;device&gt;</i> [<em>--write</em>]</code></dt><dd>show a drive in Finder in one step (macOS); read-only unless --write (preview)<code class="ex"><s aria-hidden="true">$ </s><span class="nb">ntfs-ai</span> open /dev/disk4s1</code></dd></div>
+          <div><dt><code><b>autostart</b> install|uninstall|status</code></dt><dd>when you plug in an NTFS drive, show a notice with the open command to run (macOS)<code class="ex"><s aria-hidden="true">$ </s><span class="nb">ntfs-ai</span> autostart install</code></dd></div>
+          <div><dt><code><b>mount</b> <i>&lt;volume&gt;</i> [mountpoint] [<em>--write</em>]</code></dt><dd>show the drive in Finder; read-only unless --write (preview)<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> mount /dev/disk4s1</code></dd></div>
+        </dl>
+        <h3>CHECK AND RESCUE</h3>
+        <dl>
+          <div><dt><code><b>check</b> <i>&lt;volume&gt;</i></code></dt><dd>read-only check of the drive's structures</dd></div>
+          <div><dt><code><b>replay-log</b> <i>&lt;volume&gt;</i> <em>--undo</em> <i>&lt;file&gt;</i></code></dt><dd>finish what Windows left unfinished, and save what it replaces</dd></div>
+          <div><dt><code><b>rescue</b> <i>&lt;device&gt;</i> <i>&lt;out-image&gt;</i> [<em>--map</em> <i>&lt;file&gt;</i>] [<em>--resume</em>]</code></dt><dd>copy every readable byte of a failing drive into an image<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> rescue /dev/disk4s1 old-drive.img <span class="nb">--map</span> bad-spots.txt</code></dd></div>
+          <div><dt><code><b>format</b> <i>&lt;image-or-device&gt;</i> [<em>--label</em> <i>&lt;name&gt;</i>]</code></dt><dd>make a new, empty NTFS volume; erases the target</dd></div>
+        </dl>
+        <h3>FOR AI AGENTS</h3>
+        <dl>
+          <div><dt><code><b>skill install</b></code></dt><dd>teach Claude Code, Codex and other agents to use it<code class="ex"><s aria-hidden="true">$ </s><span class="nb">ntfs-ai</span> skill install</code></dd></div>
+          <div><dt><code><b>mcp</b></code></dt><dd>serve the same commands to chat apps over MCP</dd></div>
+          <div><dt><code><b>help</b> [<em>--json</em>]</code></dt><dd>every command, as text or as data<code class="ex"><s aria-hidden="true">$ </s><span class="nb">ntfs-ai</span> help <span class="nb">--json</span></code></dd></div>
+        </dl>
+        <h3>OPTIONS</h3>
+        <dl>
+          <div><dt><code><em>--dry-run</em></code></dt><dd>show what a write would do, and write nothing</dd></div>
+          <div><dt><code><em>--json</em></code></dt><dd>one JSON object, with a stable error code and a fix when there is one</dd></div>
+          <div><dt><code><em>--allow-device --expect-serial</em> <i>&lt;serial&gt;</i></code></dt><dd>required to write to a real drive; the serial number must match the one <code>info</code> shows, so the wrong drive is refused</dd></div>
+        </dl>
+      </div>
     </div>
+    <h3 class="try">Try it without a drive</h3>
+    <p class="sub"><code>ntfs-ai demo</code> makes a small sample drive in a file, so you can practice on something that doesn't matter.</p>
+    <div class="term"><div class="bar"><i></i><i></i><i></i></div><pre><span class="p">$</span> ntfs-ai demo
+<span class="c">created ntfs-ai-demo.img: 64 MB (sparse), label DEMO</span>
+
+<span class="p">$</span> ntfs-ai find ntfs-ai-demo.img / --ext txt
+<span class="c">/Documents/notes.txt      55  2026-12-15 03:58
+/Mamá's recipes/flan.txt  58  2026-12-15 03:58
+…</span>
+
+<span class="p">$</span> ntfs-ai put ntfs-ai-demo.img beach.jpg /Photos/beach.jpg
+<span class="ok">copied and verified 6 bytes to /Photos/beach.jpg</span>
+
+<span class="p">$</span> cat plan.txt
+<span class="c">mkdir /Photos/2004
+mv /Photos/beach.jpg /Photos/2004/beach.jpg</span>
+
+<span class="p">$</span> ntfs-ai --dry-run batch ntfs-ai-demo.img plan.txt
+<span class="c">line 1: would create directory /Photos/2004
+line 2: would move /Photos/beach.jpg to /Photos/2004/beach.jpg
+2 lines checked; nothing written</span>
+
+<span class="p">$</span> ntfs-ai batch ntfs-ai-demo.img plan.txt
+<span class="c">line 1 ok: mkdir /Photos/2004
+line 2 ok: mv /Photos/beach.jpg /Photos/2004/beach.jpg</span>
+<span class="ok">batch done: 2 lines; to reverse it: ntfs-ai undo ntfs-ai-demo.img</span>
+
+<span class="p">$</span> ntfs-ai undo ntfs-ai-demo.img
+<span class="c">line 2: undone (move /Photos/2004/beach.jpg back to /Photos/beach.jpg)
+line 1: undone (remove directory /Photos/2004)</span>
+<span class="ok">undo done; the undo log is removed</span></pre></div>
   </div>
 </section>
 
@@ -510,8 +595,7 @@ sudo ntfs-ai info /dev/disk4s1       # label, serial, free space</pre></div></di
     <h2>Coming next.</h2>
     <p class="sub">In the works now, on the same engine and the same safety rules.</p>
     <div class="coming">
-      <div class="soon"><span class="tag">Coming</span><h3>Windows-ready before you eject</h3><p>One check tells you whether Windows will open the drive cleanly, or exactly why not, and fixes what it can, with undo.</p></div>
-      <div class="soon"><span class="tag">Coming</span><h3>Plug in, one click</h3><p>A notice when you plug in a Windows drive, a list of every drive with <code>ntfs-ai drives</code>, and one click to open it with a single password prompt.</p></div>
+      <div class="soon"><span class="tag">Coming</span><h3>One click to open</h3><p>Plug in a Windows drive, click the notice, and it opens in Finder. Today the notice gives you the command to run.</p></div>
       <div class="soon"><span class="tag">Coming</span><h3>A menu-bar app</h3><p>Each drive's health, a fix for drives pulled out too soon, safe eject and undo, one click away in your menu bar and in Finder's right-click menu.</p></div>
     </div>
   </div>
