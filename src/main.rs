@@ -516,7 +516,7 @@ fn device_for_name(arg: &str) -> BoxResult<Option<(String, String)>> {
     let drives = drives::named()
         .map_err(|e| coded("not_found", format!("{arg}: no such file, and the attached drives could not be listed ({e})")))?;
     let unread: Vec<String> =
-        drives.iter().filter(|d| d.label.is_empty() && File::open(&d.device).is_err()).map(|d| d.device.clone()).collect();
+        drives.iter().filter(|d| d.label.is_empty() && ux::open_to_read(&d.device).is_err()).map(|d| d.device.clone()).collect();
     let root = unsafe { libc::geteuid() } == 0;
     let hit = names_resolve::pick(arg, &drives, &unread, root).map_err(|(code, message)| coded(code, message))?;
     // Printed on stderr, so the output of `ls` or `find` stays clean for a pipe.
@@ -535,7 +535,7 @@ struct Identity {
 /// The NTFS volume serial number, from the boot sector (offset 0x48), as 16 hex digits.
 fn boot_serial(dev: &str) -> BoxResult<String> {
     let mut boot = [0u8; 4096]; // whole sectors: the raw device takes nothing less
-    match File::open(dev) {
+    match ux::open_to_read(dev) {
         // While macOS has the volume mounted, only the raw device can be read.
         Err(e) if e.raw_os_error() == Some(libc::EBUSY) && dev.starts_with("/dev/disk") => File::open(dev.replacen("/dev/disk", "/dev/rdisk", 1))?,
         f => f?,

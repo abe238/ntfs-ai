@@ -109,7 +109,11 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { show(activate: true); return false }
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { model.quitWhenDone() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Logout, restart and shutdown say why they ask; a person choosing Quit does not.
+        let why = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))
+        return model.quitWhenDone(loggingOut: why != nil)
+    }
 
     // MARK: Drives coming and going
 

@@ -134,11 +134,33 @@ pub fn fda_denied(dev: &str, raw_os_error: Option<i32>, euid: u32, macos: bool) 
     macos && euid == 0 && dev.starts_with("/dev/disk") && matches!(raw_os_error, Some(libc::EPERM | libc::EACCES))
 }
 
+/// Opens `dev` for reading, unless its permissions already say no. Trying anyway gets the same
+/// answer, but first macOS stops everything to ask the person about "removable volumes".
+pub fn open_to_read(dev: &str) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::MetadataExt;
+    if cfg!(target_os = "macos") && dev.starts_with("/dev/") {
+        let m = std::fs::metadata(dev)?;
+        let mut groups = [0 as libc::gid_t; 64];
+        // SAFETY: the count passed is the array's length; getgroups writes at most that many.
+        let n = unsafe { libc::getgroups(groups.len() as libc::c_int, groups.as_mut_ptr()) };
+        // A failed or overfull lookup says nothing, so it does not refuse.
+        if n >= 0 && !may_read(m.mode(), m.uid(), m.gid(), unsafe { libc::geteuid() }, &groups[..n as usize]) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    std::fs::File::open(dev)
+}
+
+fn may_read(mode: u32, owner: u32, group: u32, euid: u32, groups: &[u32]) -> bool {
+    let bit = if euid == owner { 0o400 } else if groups.contains(&group) { 0o040 } else { 0o004 };
+    euid == 0 || mode & bit != 0
+}
+
 /// Looked at once, before any command touches `dev`: a BitLocker boot sector, or macOS
 /// blocking the device. Anything else (a missing file, a short image) is left for the
 /// command's own error.
 pub fn preflight(dev: &str) -> Result<(), String> {
-    let mut f = match std::fs::File::open(dev) {
+    let mut f = match open_to_read(dev) {
         Ok(f) => f,
         Err(e) => {
             if fda_denied(dev, e.raw_os_error(), unsafe { libc::geteuid() }, cfg!(target_os = "macos")) {
@@ -158,4 +180,18 @@ pub fn preflight(dev: &str) -> Result<(), String> {
         return Err(bitlocker_message(dev));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_disk_only_root_may_read_is_not_even_tried() {
+        let disk = 0o060640; // brw-r-----, root, operator (group 5)
+        assert!(!may_read(disk, 0, 5, 501, &[20, 80]));
+        assert!(may_read(disk, 0, 5, 501, &[20, 5]), "member of the group");
+        assert!(may_read(disk, 501, 20, 501, &[20]), "a disk image its owner attached");
+        assert!(may_read(0o060000, 0, 5, 0, &[]), "root");
+    }
 }

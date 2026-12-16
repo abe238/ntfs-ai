@@ -68,7 +68,7 @@ struct PanelView: View {
     private var footer: some View {
         HStack {
             if model.needsAccess { Button("Not now") { model.skipAccess() }.buttonStyle(.plain).font(.callout).foregroundStyle(.secondary) }
-            if model.quitting { Text("Will quit when this is done").font(.callout).foregroundStyle(.secondary) }
+            if let q = model.quitNote { Text(q).font(.callout).foregroundStyle(.secondary) }
             Spacer()
             Menu {
                 Toggle("Open at login", isOn: Binding(get: { model.loginOn }, set: { _ in model.toggleLogin() })).disabled(!model.loginAvailable)

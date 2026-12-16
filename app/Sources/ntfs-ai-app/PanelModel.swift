@@ -93,13 +93,31 @@ final class PanelModel: ObservableObject {
             let now = try await cli.drives()
             guard mine > answered else { return }      // a newer list is already shown
             answered = mine
+            let first = !looked
             apply(now); misses = 0; lookFailed = false
+            if first && Access.granted { findCutOff() }
         } catch {
             misses += 1
             if misses < 3 { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.refresh() }; return }
             else { lookFailed = drives.isEmpty; misses = 0 }
         }
         looked = true
+    }
+
+    /// A drive that was already open when this app started lost its reader if the app before it
+    /// quit or was replaced. Only asked with the switch on: without it, macOS would ask back.
+    private func findCutOff() {
+        for d in drives where d.isOpen && !d.isProtected {
+            guard let folder = d.folder else { continue }
+            Task.detached { [weak self] in
+                guard (try? FileManager.default.contentsOfDirectory(atPath: folder)) == nil else { return }
+                await self?.cutOff(d.plugKey)
+            }
+        }
+    }
+    private func cutOff(_ id: String) {
+        guard drives.contains(where: { $0.plugKey == id && $0.isOpen }), minds[id]?.step == nil else { return }
+        say(id, .cutOff); announce()
     }
 
     private func apply(_ now: [DriveEntry]) {
@@ -147,6 +165,7 @@ final class PanelModel: ObservableObject {
             return
         }
         guard minds[id]?.step == nil else { return }
+        if quitting && !busy && act != .eject { quitting = false }     // changed their mind
         switch act {
         case .open: await open(d, change: false)
         case .change: await open(d, change: true)
@@ -286,13 +305,23 @@ final class PanelModel: ObservableObject {
     // MARK: Quit waits for a step instead of asking about it
 
     @Published private(set) var quitting = false
-    func quitWhenDone() -> NSApplication.TerminateReply {
-        guard busy, !quitting else { return .terminateNow }    // asking twice means now
+    var quitNote: String? { quitting ? Words.quitWaits(busy: busy, open: openOnes.map { $0.displayName }) : nil }
+    private var openOnes: [DriveEntry] { drives.filter { $0.isOpen && !$0.isProtected && minds[$0.plugKey]?.talk != .cutOff } }
+
+    /// Once the app is gone, macOS stops the part that serves an open drive: its files vanish and
+    /// changes stop saving. Logging out is held up only for a drive that is being changed.
+    func quitWhenDone(loggingOut: Bool) -> NSApplication.TerminateReply {
+        let open = loggingOut ? openOnes.filter { $0.openedWritable != false } : openOnes
+        guard busy || !open.isEmpty, !quitting else { return .terminateNow }    // asking twice means now
         quitting = true
         announce()
         return .terminateCancel
     }
-    private func finishQuit() { if quitting && !busy { NSApp.terminate(nil) } }
+    private func finishQuit() {
+        guard quitting, !busy, openOnes.isEmpty else { return }
+        // Long enough to read that the drive is safe to unplug.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in if self?.quitting == true { NSApp.terminate(nil) } }
+    }
 
     // MARK: Settings
 

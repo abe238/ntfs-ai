@@ -54,7 +54,7 @@ final class KitTests: XCTestCase {
                   Mind(talk: t, details: details, health: health))
     }
     static let talks: [Talk] = [.askChange, .askFinish, .finishLater, .askUndo(1), .askUndo(12), .trouble(.asleep), .trouble(.needsWindows),
-        .trouble(.unfinished), .trouble(.locked), .trouble(.damaged), .inUse(nil, .eject), .inUse("Photos", .eject), .inUse(nil, .open), .inUse(nil, .finish), .pulledBefore, .notConfirmed, .changeAfterReplug, .finished,
+        .trouble(.unfinished), .trouble(.locked), .trouble(.damaged), .inUse(nil, .eject), .inUse("Photos", .eject), .inUse(nil, .open), .inUse(nil, .finish), .pulledBefore, .cutOff, .notConfirmed, .changeAfterReplug, .finished,
         .undone(nil), .undone(1), .undoPartly, .wrongDrive, .cannotTellDrive] + Step.allCases.map { .failed($0) }
 
     func testAReadyDriveHasOneObviousStep() throws {

@@ -14,7 +14,7 @@ public enum Trouble: Hashable { case asleep, needsWindows, unfinished, locked, d
 public enum Talk: Hashable {
     case askChange, askFinish, finishLater, askUndo(Int)
     case trouble(Trouble)
-    case inUse(String?, Step), notConfirmed, changeAfterReplug, pulledBefore
+    case inUse(String?, Step), notConfirmed, changeAfterReplug, pulledBefore, cutOff
     case finished, undone(Int?), undoPartly
     case wrongDrive, cannotTellDrive
     case failed(Step)
@@ -151,6 +151,8 @@ public struct Card: Equatable {
             return card(.attention, "\(app ?? "Something") is still using it",
                         "Close anything open from this drive, then try again." + (s == .eject ? " Don't unplug it yet." : ""),
                         Choice("Try again", again[s]!), nil, details: true)
+        case .cutOff:
+            return card(.attention, "Its files can't be reached", "ntfs-ai was closed while this drive was open. Eject it, then plug it back in.", eject, nil)
         case .pulledBefore:
             return card(.attention, "It was unplugged too soon", "Check that your last changes were saved.", Choice("Check this drive", .check), Choice("Not now", .dismiss))
         case .notConfirmed:
@@ -251,6 +253,10 @@ public enum Words {
     public static let empty = "Plug in a Windows drive"
     public static let looking = "Looking for drives..."
     public static let lookFailed = "Couldn't look for drives"
+    /// The Mac lets ntfs-ai read a drive only while the app runs, so quitting would cut it off.
+    public static func quitWaits(busy: Bool, open: [String]) -> String {
+        busy ? "Will quit when this is done." : "Will quit after you eject \(open.count == 1 ? open[0] : "your drives"). Quit again to quit now."
+    }
     public struct Access: Equatable { public var title, text, go, drag: String }
     public static func access(afterUpdate: Bool) -> Access {
         afterUpdate
