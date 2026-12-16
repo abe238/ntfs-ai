@@ -48,53 +48,106 @@ final class KitTests: XCTestCase {
         XCTAssertEqual(t.update(try drives(Self.drivesJSON)).count, 0)
     }
 
-    func testMenuForNormalDrive() throws {
-        var s = MenuState(); s.drives = try drives(Self.drivesJSON)
-        let m = MenuModel.build(s)
-        let kids = m[0].children.compactMap { $0.action }
-        XCTAssertEqual(kids, [.openReadOnly("/dev/disk4s1"), .openWithEditing("/dev/disk4s1"), .checkHealth("/dev/disk4s1"), .eject("/dev/disk4s1")])
-        XCTAssertTrue(m[0].title.hasPrefix("OLD PC, 500.1 GB: Ready"))
-        XCTAssertEqual(m.suffix(3).map { $0.title }, ["Open at Login", "About ntfs-ai", "Quit ntfs-ai"])
+    func acts(_ c: Card) -> [Act] { [c.main, c.other].compactMap { $0?.act } + c.more.map { $0.act } }
+    func card(_ t: Talk?, open: Bool? = nil, health: HealthEntry? = nil, details: String? = nil) -> Card {
+        Card.make(DriveEntry(device: "/dev/disk4s1", label: "OLD PC", size: "500.1 GB", openedAt: open == nil ? nil : "/Volumes/OLD PC", openedWritable: open),
+                  Mind(talk: t, details: details, health: health))
+    }
+    static let talks: [Talk] = [.askChange, .askFinish, .finishLater, .askUndo(1), .askUndo(12), .trouble(.asleep), .trouble(.needsWindows),
+        .trouble(.unfinished), .trouble(.locked), .trouble(.damaged), .inUse(nil), .inUse("Photos"), .notConfirmed, .changeAfterReplug, .finished,
+        .undone(nil), .undone(1), .undoPartly, .wrongDrive, .cannotTellDrive] + Step.allCases.map { .failed($0) }
+
+    func testAReadyDriveHasOneObviousStep() throws {
+        let c = Card.make(try drives(Self.drivesJSON)[0], Mind())
+        XCTAssertEqual(c.line, "500 GB"); XCTAssertNil(c.text)
+        XCTAssertEqual(c.main, Choice("Open", .open)); XCTAssertEqual(c.other?.act, .eject)
+        XCTAssertEqual(c.more.map { $0.act }, [.askChange, .check])
     }
 
-    func testRepairOnlyForJournalPendingAndUndoOnlyWhenLinesExist() throws {
-        var s = MenuState(); s.drives = try drives(Self.drivesJSON)
-        s.health["/dev/disk4s1"] = HealthEntry(device: "/dev/disk4s1", serial: "S", state: .journalPending, undoLines: 0)
-        var acts = MenuModel.build(s)[0].children.compactMap { $0.action }
-        XCTAssertTrue(acts.contains(.repair("/dev/disk4s1"))); XCTAssertFalse(acts.contains(.undo("/dev/disk4s1")))
-        s.health["/dev/disk4s1"] = HealthEntry(device: "/dev/disk4s1", serial: "S", state: .ok, undoLines: 5)
-        acts = MenuModel.build(s)[0].children.compactMap { $0.action }
-        XCTAssertFalse(acts.contains(.repair("/dev/disk4s1"))); XCTAssertTrue(acts.contains(.undo("/dev/disk4s1")))
+    /// Nothing that writes to a drive is one press away: a question always comes first.
+    func testEveryChangeIsAskedFirst() {
+        let writes: Set<Act> = [.change, .finish, .undo]
+        let asks: [Talk: Act] = [.askChange: .change, .askFinish: .finish, .askUndo(1): .undo, .askUndo(12): .undo]
+        for t in Self.talks { for o in [nil, false, true] as [Bool?] {
+            let found = Set(acts(card(t, open: o))).intersection(writes)
+            XCTAssertEqual(found, asks[t].map { [$0] } ?? [], "\(t)")
+        } }
+        for o in [nil, false, true] as [Bool?] { XCTAssertTrue(Set(acts(card(nil, open: o))).isDisjoint(with: writes)) }
     }
 
-    func testProtectedOnlyOffersEject() {
-        var s = MenuState(); s.drives = [DriveEntry(device: "/dev/disk0s2", label: "Mac Disk", isProtected: true)]
-        let item = MenuModel.build(s)[0]
-        XCTAssertEqual(item.children.compactMap { $0.action }, [.eject("/dev/disk0s2")])
-        XCTAssertTrue(item.title.contains("Protected"))
+    func testUndoOnlyWhenThereIsSomethingToUndo() {
+        let h = HealthEntry(device: "/dev/disk4s1", serial: "S", state: .ok, undoLines: 5)
+        XCTAssertTrue(acts(card(nil, health: h)).contains(.askUndo)); XCTAssertFalse(acts(card(nil)).contains(.askUndo))
     }
 
-    func testBusyDisablesStepsAndEmptyStateIsFriendly() throws {
-        var s = MenuState(); s.drives = try drives(Self.drivesJSON); s.busy = ["/dev/disk4s1"]
-        XCTAssertTrue(MenuModel.build(s)[0].children.filter { $0.action != nil }.allSatisfy { !$0.enabled })
-        XCTAssertEqual(MenuModel.build(MenuState())[0].title, "No Windows drives found")
+    func testProtectedOnlyOffersEjectWhateverHappened() {
+        let d = DriveEntry(device: "/dev/disk0s2", label: "Mac Disk", isProtected: true)
+        for t in Self.talks { XCTAssertEqual(acts(Card.make(d, Mind(talk: t))), [.eject]) }
     }
 
-    func testCopyHasNoJargon() throws {
-        let d = try drives(Self.drivesJSON)[0]
-        var all = [Copy.noticeTitle(d), Copy.noticeBody, Copy.confirmEditing(d).body, Copy.confirmRepair(d).body, Copy.confirmUndo(d, lines: 12).title]
-        for st in [DriveState.ok, .dirty, .journalPending, .hibernated, .bitlocker, .problems] {
-            all.append(Copy.healthMessage(d, HealthEntry(device: d.device, state: st)).body)
+    func testNothingToPressWhileWorking() {
+        for s in Step.allCases {
+            let c = Card.make(DriveEntry(device: "/dev/disk4s1", label: "OLD PC"), Mind(step: s, talk: .askChange))
+            XCTAssertEqual(acts(c), []); XCTAssertEqual(c.art, .working)
         }
-        for t in all { for bad in ["mount", "device", "dirty", "/dev/", "journal"] { XCTAssertFalse(t.lowercased().contains(bad), "\(bad) in \(t)") } }
-        XCTAssertEqual(Copy.noticeTitle(d) + " " + Copy.noticeBody, "OLD PC is ready. Open it in Finder?")
-        XCTAssertTrue(Copy.confirmUndo(d, lines: 12).title.contains("12 changes"))
+        for s in [Step.finish, .undo, .eject] { XCTAssertTrue(Card.working("X", s, writable: true).text!.contains("don't unplug")) }
     }
 
-    func testEjectNeverClaimsSafeUnlessTold() throws {
-        let d = try drives(Self.drivesJSON)[0]
-        XCTAssertFalse(Copy.ejected(d, safe: false).title.contains("safe"))
-        XCTAssertTrue(Copy.ejected(d, safe: true).title.contains("safe to unplug"))
+    func testAnOpenDriveOffersOnlyWhatCanWork() {
+        XCTAssertEqual(acts(card(nil, open: false)), [.show, .eject, .askChange])
+        XCTAssertEqual(acts(card(nil, open: true)), [.show, .eject])
+        XCTAssertTrue(card(nil, open: true).text!.contains("Eject before you unplug"))
+    }
+
+    func testPlainShortWords() {
+        var all = Self.talks.map { card($0, details: "tech") } + Step.allCases.map { Card.working("OLD PC", $0, writable: true) } + [.safe("OLD PC"), .pulled("OLD PC")]
+        for u in [true, false] { let a = Words.access(afterUpdate: u); all.append(Card(art: .resting, name: "", line: a.title, text: a.text)) }
+        for c in all {
+            let said = (c.line + " " + (c.text ?? "")).lowercased()
+            for bad in ["mount", "device", "dirty", "/dev/", "journal", "volume", "ntfs ", "partition", "hibernat", "metadata", "chkdsk", "`", "serial"] {
+                XCTAssertFalse(said.contains(bad), "\(bad) in: \(said)")
+            }
+            XCTAssertLessThanOrEqual(c.line.count, 34, c.line)
+            XCTAssertLessThanOrEqual((c.text ?? "").split(separator: " ").count, 42, c.text ?? "")
+        }
+    }
+
+    /// Technical words stay behind "Details", for every code the CLI can answer with.
+    func testCliWordsOnlyInDetails() {
+        for code in ["hibernated", "dirty", "journal_pending", "bitlocker", "busy", "serial_mismatch", "undo_incomplete", "other", "timed_out", "made_up"] {
+            for s in Step.allCases {
+                let t = Talk.from(CLIFailure(code: code, message: "/dev/disk4s1 RAW"), during: s)!
+                let c = card(t, details: "/dev/disk4s1 RAW")
+                XCTAssertFalse((c.line + (c.text ?? "")).contains("RAW"))
+                XCTAssertEqual(c.details, "/dev/disk4s1 RAW", "\(code) during \(s)")
+            }
+        }
+        XCTAssertNil(Talk.from(CLIFailure(code: "cancelled", message: ""), during: .open))
+    }
+
+    func testEveryHealthStateHasACard() {
+        for st in [DriveState.dirty, .journalPending, .hibernated, .bitlocker, .problems] { XCTAssertNotNil(Talk.from(HealthEntry(device: "x", state: st))) }
+        XCTAssertNil(Talk.from(HealthEntry(device: "x", state: .ok)))
+        XCTAssertTrue(acts(card(.trouble(.unfinished))).contains(.askFinish))
+        XCTAssertFalse(acts(card(.trouble(.locked))).contains(.open))
+    }
+
+    func testNeverSaysSafeAfterAFailedEject() {
+        for code in ["dirty", "busy", "other", "timed_out"] {
+            let c = card(Talk.from(CLIFailure(code: code, message: ""), during: .eject))
+            XCTAssertFalse((c.line + (c.text ?? "")).lowercased().contains("safe to")); XCTAssertEqual(c.main?.act, .eject)
+        }
+    }
+
+    func testNamesTheAppThatIsUsingTheDrive() {
+        XCTAssertEqual(Talk.appUsing("could not be ejected (Unmount was dissented by PID 12 (Finder))"), "Finder")
+        XCTAssertEqual(Talk.appUsing("dissented by PID 98 (/Applications/Photos.app/Contents/MacOS/Photos)"), "Photos")
+        XCTAssertNil(Talk.appUsing("dissented by PID 0 (kernel)")); XCTAssertNil(Talk.appUsing("busy"))
+    }
+
+    func testSizesReadLikeTheBox() {
+        XCTAssertEqual(Card.size(500_107_862_016), "500 GB"); XCTAssertEqual(Card.size(2_000_398_934_016), "2 TB")
+        XCTAssertEqual(Card.size(1_500_301_910_016), "1.5 TB"); XCTAssertEqual(Card.size(64_000_000), "64 MB")
     }
 
     func testVolumePathMatching() throws {
@@ -149,13 +202,6 @@ final class KitTests: XCTestCase {
         XCTAssertEqual(t.update([bare]).count, 0)
         XCTAssertEqual(t.update([]).count, 0)
         XCTAssertEqual(t.update([bare]).count, 1)
-    }
-
-    func testAnOpenDriveOffersOnlyWhatCanWork() {
-        var st = MenuState()
-        st.drives = [DriveEntry(device: "/dev/disk4s1", label: "OLD PC", openedAt: "/Volumes/OLD PC", openedWritable: false)]
-        let actions = MenuModel.build(st)[0].children.compactMap { $0.action }
-        XCTAssertEqual(actions, [.openReadOnly("/dev/disk4s1"), .eject("/dev/disk4s1")])
     }
 
     func testADriveMacOSCannotIdentifyIsListedWithoutANotice() {

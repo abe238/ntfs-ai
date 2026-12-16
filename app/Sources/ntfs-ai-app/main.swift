@@ -4,21 +4,20 @@ import NtfsAIKit
 let args = CommandLine.arguments
 let cliPath = CLIClient.locate(executableDir: Bundle.main.executableURL?.deletingLastPathComponent())
 
-// Debug: print the menu as text and exit, without any window. Safe with a stub CLI.
+// Debug: print what the panel would say and exit, without any window. Safe with a stub CLI.
 if args.contains("--print-menu") {
     let cli = CLIClient(path: cliPath)
     let withHealth = args.contains("--with-health")
     let done = DispatchSemaphore(value: 0)
     Task.detached {
-        var st = MenuState()
         do {
-            st.drives = try await cli.drives()
-            if withHealth {
-                for d in st.drives where !d.isProtected { st.health[d.device] = try? await cli.health(d.device) }
+            let drives = try await cli.drives()
+            if drives.isEmpty { print(Words.empty) }
+            for d in drives {
+                let h = withHealth && !d.isProtected ? try? await cli.health(d.device) : nil
+                print(Card.make(d, Mind(talk: h.flatMap { Talk.from($0) }, health: h)).rendered)
             }
-        } catch { st.lookupFailed = true }
-        st.loginAvailable = false
-        print(MenuModel.render(MenuModel.build(st)), terminator: "")
+        } catch { print(Words.lookFailed) }
         done.signal()
     }
     done.wait()

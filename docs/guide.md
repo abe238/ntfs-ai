@@ -17,8 +17,8 @@ eject, and nothing needs installing: macOS's own network-drive support does the 
 no kernel extension, driver or Apple-signed component. Finder's hidden `._*` and `.DS_Store` files are
 kept off the Windows drive. On Linux, `mount` uses the kernel's own NTFS driver.
 
-On a Mac, the menu-bar app does all of this with a click: it posts a notice when a Windows drive appears and
-opens it in Finder when you click. It also checks a drive's health, finishes work Windows left in the journal
+On a Mac, the menu-bar app does all of this with a click: its panel appears when you plug in a Windows drive,
+and Open shows the files in Finder. It also checks a drive's health, finishes work Windows left in the journal
 (keeping an undo file), reverses the last batch, and ejects safely. Every change asks first, and it can open
 at login. Protected drives are never opened. In Finder, right-click a drive and look under Services.
 

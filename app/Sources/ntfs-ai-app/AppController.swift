@@ -1,72 +1,108 @@
 import AppKit
+import Combine
 import DiskArbitration
-import ServiceManagement
-import UserNotifications
+import SwiftUI
 import NtfsAIKit
 
-private final class ActionBox: NSObject {
-    let action: MenuAction
-    init(_ a: MenuAction) { action = a }
-}
-
+/// The menu-bar icon, the panel under it, and the things that make the panel appear.
 @MainActor
-final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
-    let cli: CLIClient
-    var state = MenuState()
-    var tracker = NoticeTracker()
+final class AppController: NSObject, NSApplicationDelegate {
+    let model: PanelModel
     var statusItem: NSStatusItem!
-    var refreshing = false
-    var needsAgain = false
-    var debounce: DispatchWorkItem?
-    var disks: DASession?
-    /// Notifications need a real app bundle; a bare debug run has none.
-    let canNotify = Bundle.main.bundleIdentifier != nil && Bundle.main.bundlePath.hasSuffix(".app")
+    let popover = NSPopover()
+    private var debounce: DispatchWorkItem?
+    private var disks: DASession?
+    private var watchers: [Any] = []
+    private var bag = Set<AnyCancellable>()
+    private var autoHide: DispatchWorkItem?
 
-    init(cli: CLIClient) { self.cli = cli; super.init() }
-
-    // MARK: Launch
+    init(cli: CLIClient) { model = PanelModel(cli: cli); super.init() }
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if let b = statusItem.button {
-            let img = NSImage(systemSymbolName: "externaldrive", accessibilityDescription: "ntfs-ai")
-            img?.isTemplate = true
-            b.image = img
-            b.setAccessibilityLabel("ntfs-ai, Windows drives")
-        }
+        setUp()
         NSApp.servicesProvider = self
-        if canNotify {
-            let c = UNUserNotificationCenter.current()
-            c.delegate = self
-            let open = UNNotificationAction(identifier: "open", title: "Open", options: [])
-            c.setNotificationCategories([UNNotificationCategory(identifier: "OPEN_DRIVE", actions: [open], intentIdentifiers: [])])
-            c.requestAuthorization(options: [.alert]) { _, _ in }   // refused is fine: the menu does everything
-        }
         let ws = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
             ws.addObserver(self, selector: #selector(volumesChanged), name: name, object: nil)
         }
         watchDisks()
-        refreshLoginState()
-        rebuild()
-        Task { await cli.turnOffOldAutostart() }   // never two notices
-        Task { await refresh() }
+        model.start()
+        Task { await model.cli.turnOffOldAutostart() }   // never two notices
+        // Someone who opens the app wants to see it. A login is not that.
+        let atLogin = NSAppleEventManager.shared().currentAppleEvent?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+        if !atLogin { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.show(activate: true) } }
     }
 
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let names = state.drives.filter { state.busy.contains($0.device) }.map { $0.displayName }
-        if names.isEmpty { return .terminateNow }
-        return confirm(Copy.confirmQuitWhileBusy(names)) ? .terminateNow : .terminateCancel
+    func setUp() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(toggle)
+        statusItem.button?.setAccessibilityLabel("ntfs-ai, Windows drives")
+        let host = NSHostingController(rootView: PanelView(model: model))
+        host.sizingOptions = .preferredContentSize
+        popover.contentViewController = host
+        popover.behavior = .applicationDefined     // the password box must not close it
+        popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        model.announce = { [weak self] in self?.show(activate: false) }
+        model.putAway = { [weak self] in self?.hide() }
+        model.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.paintIcon() }.store(in: &bag)
+        paintIcon()
+        if let w = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in self?.clickedElsewhere() }) { watchers.append(w) }
+        if let w = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] e in
+            guard e.keyCode == 53, self?.popover.isShown == true else { return e }
+            self?.hide(); return nil
+        }) { watchers.append(w) }
     }
 
-    /// Opening the app again while it runs must show something: drop the menu down.
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        Task { await refresh() }
-        if NSApp.modalWindow == nil { statusItem.button?.performClick(nil) } // not over a question
-        return false
+    /// Filled while a drive is open, so a glance says whether to eject.
+    private func paintIcon() {
+        let open = model.drives.contains { $0.isOpen }
+        let img = NSImage(systemSymbolName: open ? "externaldrive.fill" : "externaldrive", accessibilityDescription: "ntfs-ai")
+        img?.isTemplate = true
+        statusItem.button?.image = img
     }
 
-    // MARK: Drive list
+    // MARK: Panel
+
+    @objc func toggle() { popover.isShown ? hide() : show(activate: true) }
+
+    func show(activate: Bool) {
+        guard let b = statusItem.button, b.window != nil else { return }
+        autoHide?.cancel()
+        popover.appearance = NSApp.effectiveAppearance     // light or dark like the rest of the Mac, whatever the menu bar is
+        if !popover.isShown { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
+        if activate {
+            NSApp.activate(ignoringOtherApps: true)
+            popover.contentViewController?.view.window?.makeKey()
+            model.refresh()
+        } else { hideByItself() }
+    }
+
+    func hide() { autoHide?.cancel(); popover.performClose(nil) }
+
+    /// A panel nobody asked for leaves again, unless it is being used or still needed.
+    private func hideByItself() {
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, self.popover.isShown else { return }
+            let frame = self.popover.contentViewController?.view.window?.frame ?? .zero
+            let waiting = self.model.needsAccess || self.model.busy || self.model.shown.contains { $0.card.art == .attention }
+            if waiting || frame.contains(NSEvent.mouseLocation) { self.hideByItself() } else { self.hide() }
+        }
+        autoHide = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: w)
+    }
+
+    private func clickedElsewhere() {
+        guard popover.isShown, !model.needsAccess else { return }      // Settings needs it beside it
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            if NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.SecurityAgent" { self.hide() }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { show(activate: true); return false }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { model.quitWhenDone() }
+
+    // MARK: Drives coming and going
 
     /// Mount notices miss a drive macOS cannot or may not mount, such as one Windows left in a
     /// bad state. Those are the drives that need help most, so watch the disks themselves too.
@@ -85,303 +121,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUs
     }
 
     @objc func volumesChanged() {
-        // Mount notices arrive in bursts: wait for the burst to end, then look once.
+        // Notices arrive in bursts: wait for the burst to end, then look once.
         debounce?.cancel()
-        let w = DispatchWorkItem { [weak self] in Task { @MainActor in await self?.refresh() } }
+        let w = DispatchWorkItem { [weak self] in self?.model.refresh() }
         debounce = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: w)
     }
 
-    func refresh() async {
-        if refreshing { needsAgain = true; return }
-        refreshing = true
-        repeat {
-            needsAgain = false
-            await refreshNow()
-        } while needsAgain
-        refreshing = false
-    }
-
-    /// Looks at the drives right now and applies the answer. Returns false when the look failed.
-    @discardableResult
-    func refreshNow() async -> Bool {
-        do {
-            apply(try await cli.drives())
-            return true
-        } catch {
-            state.lookupFailed = true
-            rebuild()
-            return false
-        }
-    }
-
-    func apply(_ drives: [DriveEntry]) {
-        let sorted = drives.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
-        let old = Dictionary(state.drives.map { ($0.device, $0.plugKey) }, uniquingKeysWith: { a, _ in a })
-        let keep = Dictionary(sorted.map { ($0.device, $0.plugKey) }, uniquingKeysWith: { a, _ in a })
-        state.health = state.health.filter { keep[$0.key] != nil && keep[$0.key] == old[$0.key] }
-        state.drives = sorted
-        state.lookupFailed = false
-        for d in tracker.update(sorted) { notify(d) }
-        rebuild()
-    }
-
-    func notify(_ d: DriveEntry) {
-        guard canNotify else { return }
-        let c = UNMutableNotificationContent()
-        c.title = Copy.noticeTitle(d)
-        c.body = Copy.noticeBody
-        c.categoryIdentifier = "OPEN_DRIVE"
-        c.userInfo = ["device": d.device]
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "plug-" + d.plugKey, content: c, trigger: nil))
-    }
-
-    // MARK: Notifications
-
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
-                                            withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
-        done([.banner, .list])
-    }
-
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
-                                            withCompletionHandler done: @escaping () -> Void) {
-        // The Open button and a click on the notice itself both open the drive.
-        let device = response.notification.request.content.userInfo["device"] as? String
-        let dismissed = response.actionIdentifier == UNNotificationDismissActionIdentifier
-        done()
-        guard let device, !dismissed else { return }
-        Task { @MainActor in
-            await self.refreshNow()
-            if let d = self.state.drives.first(where: { $0.device == device }), !d.isProtected {
-                await self.perform(.openReadOnly(device))
-            }
-        }
-    }
-
-    // MARK: Menu
-
-    func rebuild() {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        fill(menu, MenuModel.build(state))
-        statusItem.menu = menu
-    }
-
-    func fill(_ menu: NSMenu, _ specs: [MenuItemSpec]) {
-        for s in specs {
-            if s.separator { menu.addItem(.separator()); continue }
-            let item = NSMenuItem(title: s.title, action: s.action == nil ? nil : #selector(menuClicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.isEnabled = s.enabled
-            item.state = s.checked ? .on : .off
-            if let a = s.action { item.representedObject = ActionBox(a) }
-            if let l = s.accessibilityLabel { item.toolTip = nil; item.setAccessibilityLabel(l) }
-            if !s.children.isEmpty {
-                let sub = NSMenu(title: s.title)
-                sub.autoenablesItems = false
-                fill(sub, s.children)
-                item.submenu = sub
-            }
-            menu.addItem(item)
-        }
-    }
-
-    @objc func menuClicked(_ sender: NSMenuItem) {
-        guard let box = sender.representedObject as? ActionBox else { return }
-        Task { await perform(box.action) }
-    }
-
-    // MARK: Actions
-
-    func drive(_ device: String) -> DriveEntry? { state.drives.first { $0.device == device } }
-
-    func perform(_ action: MenuAction) async {
-        switch action {
-        case .quit: NSApp.terminate(nil)
-        case .refresh: await refresh()
-        case .about:
-            NSApp.activate(ignoringOtherApps: true)
-            NSApp.orderFrontStandardAboutPanel(options: [
-                .applicationName: "ntfs-ai",
-                .credits: NSAttributedString(string: "Opens your Windows drives on your Mac, one careful step at a time.")])
-        case .toggleLogin: toggleLogin()
-        case .openReadOnly(let dev): await open(dev, writable: false)
-        case .openWithEditing(let dev):
-            guard let d = drive(dev), confirm(Copy.confirmEditing(d)) else { return }
-            await open(dev, writable: true)
-        case .checkHealth(let dev): await checkHealth(dev)
-        case .repair(let dev): await repair(dev)
-        case .undo(let dev): await undo(dev)
-        case .eject(let dev): await eject(dev)
-        }
-    }
-
-    /// Runs one step on one drive: marks it busy, turns failures into plain words, and handles
-    /// a drive that vanished mid-step or a password dialog the person closed.
-    func step(_ device: String, _ work: () async throws -> Copy.Message?) async {
-        guard let d = drive(device), !state.busy.contains(device) else { return }
-        state.busy.insert(device); rebuild()
-        var message: Copy.Message?
-        var blocked = false
-        do { message = try await work() }
-        catch let f as CLIFailure {
-            if !f.isCancelled {
-                await refreshNow()
-                blocked = f.code == "full_disk_access" && drive(device) != nil
-                message = blocked ? nil : drive(device) == nil ? Copy.gone(d.displayName) : Copy.failure(f)
-            }
-        } catch {
-            message = Copy.failure(CLIFailure(code: "error", message: error.localizedDescription))
-        }
-        state.busy.remove(device); rebuild()
-        if blocked { askForDiskAccess() }
-        if let m = message { show(m) }
-    }
-
-    func open(_ device: String, writable: Bool) async {
-        await step(device) {
-            if let d = drive(device), d.isOpen, !writable || d.openedWritable == true {
-                return reveal(device)
-            }
-            state.health[device] = nil   // what was found before may no longer hold
-            try await cli.open(device, writable: writable)
-            await refreshNow()
-            return reveal(device)
-        }
-    }
-
-    /// Shows the drive's folder in Finder. Returns a message only when it cannot.
-    func reveal(_ device: String) -> Copy.Message? {
-        guard let d = drive(device), let f = d.folder else {
-            let name = drive(device)?.displayName ?? "The drive"
-            return Copy.Message(title: "\(name) is open", body: "Look for it in the sidebar of a Finder window.")
-        }
-        NSWorkspace.shared.open(URL(fileURLWithPath: f))
-        return nil
-    }
-
-    func checkHealth(_ device: String) async {
-        await step(device) {
-            let h = try await cli.health(device)
-            state.health[device] = h
-            guard let d = drive(device) else { return nil }
-            return Copy.healthMessage(d, h)
-        }
-    }
-
-    func repair(_ device: String) async {
-        guard let d = drive(device), confirm(Copy.confirmRepair(d)) else { return }
-        guard let serial = state.health[device]?.serial ?? d.serial else {
-            show(Copy.Message(title: "ntfs-ai cannot repair this drive", body: "It could not read this drive's ID, so it will not change anything. Check the drive in Windows instead."))
-            return
-        }
-        await step(device) {
-            let r = try await cli.repair(device, serial: serial)
-            // The repair reports the state itself; checking again would ask for the password twice.
-            if let now = r?.state { state.health[device]?.state = now } else { state.health[device] = nil }
-            return Copy.repairDone(d, state: r?.state)
-        }
-    }
-
-    func undo(_ device: String) async {
-        guard let d = drive(device), let h = state.health[device], h.undoLines > 0,
-              confirm(Copy.confirmUndo(d, lines: h.undoLines)) else { return }
-        guard let serial = h.serial ?? d.serial else {
-            show(Copy.Message(title: "ntfs-ai cannot undo on this drive", body: "It could not read this drive's ID, so it will not change anything."))
-            return
-        }
-        await step(device) {
-            let u = try await cli.undo(device, serial: serial)
-            state.health[device]?.undoLines = 0
-            return Copy.undoDone(d, lines: u?.lines)
-        }
-    }
-
-    func eject(_ device: String) async {
-        await step(device) {
-            guard let d = drive(device) else { return nil }
-            state.health[device] = nil
-            let e = try await cli.eject(device)
-            await refreshNow()
-            return Copy.ejected(d, safe: e.safeToUnplug)   // "safe" only when the CLI says so
-        }
-    }
-
-    // MARK: Open at login
-
-    func refreshLoginState() {
-        state.loginAvailable = canNotify
-        state.loginOn = canNotify && SMAppService.mainApp.status == .enabled
-    }
-
-    func toggleLogin() {
-        do {
-            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
-            else { try SMAppService.mainApp.register() }
-        } catch {
-            show(Copy.Message(title: "Could not change Open at Login", body: error.localizedDescription))
-        }
-        refreshLoginState(); rebuild()
-    }
-
-    // MARK: Alerts
-
-    func show(_ m: Copy.Message) {
-        log("\(m.title): \(m.body)")
-        NSApp.activate(ignoringOtherApps: true)
-        let a = NSAlert()
-        a.messageText = m.title
-        a.informativeText = m.body
-        a.addButton(withTitle: "OK")
-        a.runModal()
-    }
-
-    /// Only the person can give this permission; take them to the right page of Settings.
-    func askForDiskAccess() {
-        log(Copy.diskAccess.title)
-        guard confirm(Copy.diskAccess) else { return }
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
-    }
-
-    /// A message is gone once closed; keep its words in ~/Library/Logs/ntfs-ai-app.log.
-    func log(_ text: String) {
-        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ntfs-ai-app.log")
-        let line = Data("\(Date().formatted(.iso8601)) \(text.replacingOccurrences(of: "\n", with: " "))\n".utf8)
-        guard let f = try? FileHandle(forWritingTo: url) else { try? line.write(to: url); return }
-        defer { try? f.close() }
-        _ = try? f.seekToEnd()
-        try? f.write(contentsOf: line)
-    }
-
-    /// Cancel is the default button, so pressing Return never changes a drive.
-    func confirm(_ c: Copy.Confirm) -> Bool {
-        NSApp.activate(ignoringOtherApps: true)
-        let a = NSAlert()
-        a.messageText = c.title
-        a.informativeText = c.body
-        a.addButton(withTitle: "Cancel")
-        a.addButton(withTitle: c.go)
-        return a.runModal() == .alertSecondButtonReturn
-    }
-
     // MARK: Finder Services
 
-    @objc func openDrive(_ pboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) {
-        serve(pboard) { .openReadOnly($0) }
-    }
-    @objc func ejectDrive(_ pboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) {
-        serve(pboard) { .eject($0) }
-    }
+    @objc func openDrive(_ pboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) { serve(pboard, .open) }
+    @objc func ejectDrive(_ pboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) { serve(pboard, .eject) }
 
-    func serve(_ pboard: NSPasteboard, _ make: @escaping (String) -> MenuAction) {
+    private func serve(_ pboard: NSPasteboard, _ act: Act) {
         let urls = (pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
         Task {
-            await refreshNow()
-            var found = false
-            for u in urls {
-                if let d = Volumes.drive(forPath: u.path, in: state.drives) { found = true; await perform(make(d.device)) }
-            }
-            if !found { show(Copy.Message(title: "Not one of your Windows drives", body: "ntfs-ai could not find a Windows drive at that spot.")) }
+            await model.refreshNow()
+            let found = urls.compactMap { Volumes.drive(forPath: $0.path, in: model.drives) }.filter { !$0.isProtected || act == .eject }
+            // Nothing found: the panel shows the drives there are, which answers the question.
+            if found.isEmpty { show(activate: true) }
+            for d in found { await model.run(act, d.plugKey) }
         }
     }
 }

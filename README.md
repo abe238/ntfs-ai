@@ -118,15 +118,15 @@ yourself.
 
 ## Quick start
 
-**The Mac app.** Plug in a Windows drive, click the notice, and it opens in Finder.
+**The Mac app.** Plug in a Windows drive, press Open, and it opens in Finder.
 
 ```sh
 curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-app-macos.tar.gz |
   tar -xz -C /Applications && open /Applications/ntfs-ai.app
 ```
 
-It lives in your menu bar: open a drive, check its health, undo the last batch, and eject safely. Opening
-is read-only unless you choose editing, and macOS asks for your password each time, as it does for any
+It lives in your menu bar: open a drive, check it, undo the last changes, and eject safely. Opening
+is read-only unless you choose Change files, and macOS asks for your password each time, as it does for any
 tool that reads a raw disk. The first time, macOS also wants ntfs-ai turned on in System Settings > Privacy &
 Security > Full Disk Access; the app takes you there. After an update, remove it from that list and add it again.
 

@@ -1,0 +1,249 @@
+import Foundation
+
+// Everything a person reads or can press, as plain data so it can be tested and printed.
+// The rule: never interrupt. A drive's card says what is going on, offers one obvious next
+// step, and asks a question only when the answer changes what is on the drive.
+
+/// What ntfs-ai is doing to a drive right now.
+public enum Step: Hashable, CaseIterable { case open, change, check, finish, undo, eject }
+
+/// Why a drive cannot be changed, or not opened at all.
+public enum Trouble: Hashable { case asleep, needsWindows, unfinished, locked, damaged }
+
+/// The one thing a card is telling or asking, until the person answers or the drive goes.
+public enum Talk: Hashable {
+    case askChange, askFinish, finishLater, askUndo(Int)
+    case trouble(Trouble)
+    case inUse(String?), notConfirmed, changeAfterReplug
+    case finished, undone(Int?), undoPartly
+    case wrongDrive, cannotTellDrive
+    case failed(Step)
+}
+
+public enum Act: Hashable {
+    case open, askChange, change, show, eject, check, askFinish, finish, finishLater, askUndo, undo, dismiss, copyDetails
+}
+
+public struct Choice: Equatable {
+    public var title: String
+    public var act: Act
+    public init(_ title: String, _ act: Act) { self.title = title; self.act = act }
+}
+
+/// What the app remembers about one drive while it is plugged in.
+public struct Mind: Equatable {
+    public var step: Step?
+    public var talk: Talk?
+    public var details: String?        // the CLI's own words, shown only on request
+    public var health: HealthEntry?
+    public init(step: Step? = nil, talk: Talk? = nil, details: String? = nil, health: HealthEntry? = nil) {
+        self.step = step; self.talk = talk; self.details = details; self.health = health
+    }
+}
+
+public enum Art: Equatable { case resting, working, open, changing, safe, attention }
+
+public struct Card: Equatable {
+    public var art: Art
+    public var name: String
+    public var line: String            // always there: the state in a few words
+    public var text: String?           // only when a person needs it to decide or act
+    public var main: Choice?
+    public var other: Choice?
+    public var more: [Choice] = []
+    public var details: String?
+
+    public init(art: Art, name: String, line: String, text: String? = nil, main: Choice? = nil, other: Choice? = nil,
+                more: [Choice] = [], details: String? = nil) {
+        self.art = art; self.name = name; self.line = line; self.text = text
+        self.main = main; self.other = other; self.more = more; self.details = details
+    }
+
+    public static func make(_ d: DriveEntry, _ m: Mind) -> Card {
+        let name = d.displayName
+        if let s = m.step { return working(name, s, writable: d.openedWritable == true) }
+        let eject = Choice("Eject", .eject)
+        if d.isProtected {
+            return Card(art: .resting, name: name, line: "Protected. ntfs-ai leaves it alone.", other: eject)
+        }
+        if let t = m.talk { return talking(d, t, m) }
+        if d.isOpen {
+            return d.openedWritable == true
+                ? Card(art: .changing, name: name, line: "Open. You can change files.",
+                       text: "Eject before you unplug, so everything is saved.", main: Choice("Show files", .show), other: eject)
+                : Card(art: .open, name: name, line: "Open", main: Choice("Show files", .show), other: eject,
+                       more: [Choice("Change files...", .askChange)])
+        }
+        var more = [Choice("Change files...", .askChange), Choice("Check this drive", .check)]
+        if let n = m.health?.undoLines, n > 0 { more.append(Choice("Undo last changes...", .askUndo)) }
+        return Card(art: .resting, name: name, line: restingLine(d, m.health), main: Choice("Open", .open), other: eject, more: more)
+    }
+
+    static func restingLine(_ d: DriveEntry, _ h: HealthEntry?) -> String {
+        if let h, h.state == .ok {
+            if let free = h.freeBytes { return "Healthy, \(size(free)) free" }
+            return "Healthy"
+        }
+        if let b = d.sizeBytes, b > 1_000_000 { return size(b) }
+        return d.size ?? "Windows drive"
+    }
+
+    static func working(_ name: String, _ s: Step, writable: Bool) -> Card {
+        switch s {
+        case .open, .change: return Card(art: .working, name: name, line: "Opening...", text: "Your Mac may ask for your password.")
+        case .check: return Card(art: .working, name: name, line: "Checking...", text: "Big drives take a few minutes. Your Mac may ask for your password.")
+        case .finish: return Card(art: .working, name: name, line: "Finishing the save...", text: "Please don't unplug it. Your Mac may ask for your password twice.")
+        case .undo: return Card(art: .working, name: name, line: "Putting things back...", text: "Please don't unplug it. Your Mac may ask for your password.")
+        case .eject: return Card(art: .working, name: name, line: "Ejecting...",
+                                 text: writable ? "Please don't unplug it. Saving and checking can take a few minutes." : "Please don't unplug it yet.")
+        }
+    }
+
+    static func talking(_ d: DriveEntry, _ t: Talk, _ m: Mind) -> Card {
+        let name = d.displayName, eject = Choice("Eject", .eject)
+        let look = d.isOpen ? Choice("Show files", .show) : Choice("Open to look", .open)
+        func card(_ art: Art, _ line: String, _ text: String?, _ main: Choice?, _ other: Choice?, details: Bool = false) -> Card {
+            Card(art: art, name: name, line: line, text: text, main: main, other: other, details: details ? m.details : nil)
+        }
+        switch t {
+        case .askChange:
+            return card(.resting, "Change files on this drive?",
+                        "You'll be able to add, edit and delete. This is new, so keep a copy of anything you can't lose.",
+                        Choice("Allow changes", .change), Choice("Not now", .dismiss))
+        case .changeAfterReplug:
+            return card(.open, "It's open for looking only",
+                        "To change files, eject it and plug it back in. Then choose Change files.", eject, Choice("Not now", .dismiss))
+        case .askFinish:
+            return card(.attention, "Is the old PC fully shut down?",
+                        "Only continue if it is, or if it's gone. If it's just asleep, this could damage files it was still using. Your Mac keeps a copy of everything it replaces.",
+                        Choice("I'm not sure", .finishLater), Choice("Finish saving", .finish))   // the safe answer stands out
+        case .finishLater:
+            return card(.attention, "Best to check first",
+                        "Plug this drive into the old PC, start it, then hold Shift and click Shut down. You can still look at your files here.", look, eject)
+        case .askUndo(let n):
+            return card(.resting, n == 1 ? "Undo the last change?" : "Undo the last \(n) changes?",
+                        "This takes back what ntfs-ai last changed on this drive.", Choice("Undo", .undo), Choice("Not now", .dismiss))
+        case .trouble(let why):
+            let art = Art.attention
+            switch why {
+            case .asleep:
+                return card(art, "Windows is asleep on this drive",
+                            "You can look at your files. To change them, plug this into its old PC, start it, then hold Shift and click Shut down.", look, eject, details: true)
+            case .needsWindows:
+                return card(art, "Windows needs to check it",
+                            "You can look at your files. To change them, plug this into a Windows PC and say yes when it offers to scan the drive.", look, eject, details: true)
+            case .unfinished:
+                var c = card(art, "Windows didn't finish saving",
+                             "You can look at your files. To change them, the save has to be finished first.", look, eject, details: true)
+                c.more = [Choice("Finish saving...", .askFinish)]
+                return c
+            case .locked:
+                return card(art, "Locked with BitLocker", "Unlock it on a Windows PC first. Then plug it back in here.", eject, nil, details: true)
+            case .damaged:
+                return card(art, "Parts of this drive are damaged",
+                            "Copy what matters to your Mac first. Then let a Windows PC check the drive.", look, eject, details: true)
+            }
+        case .inUse(let app):
+            return card(.attention, "\(app ?? "Something") is still using it", "Close anything open from this drive, then try again. Don't unplug it yet.",
+                        Choice("Try again", .eject), nil, details: true)
+        case .notConfirmed:
+            return card(.attention, "Closed, but not double-checked",
+                        "ntfs-ai couldn't confirm that everything was saved properly. Eject it, then let a Windows PC check it.",
+                        Choice("Eject anyway", .eject), nil, details: true)
+        case .finished:
+            return card(.open, "The save is finished", nil, Choice("Open", .open), eject)
+        case .undone(let n):
+            return card(.open, n.map { $0 == 1 ? "1 change undone" : "\($0) changes undone" } ?? "Changes undone", nil, Choice("Open", .open), eject)
+        case .undoPartly:
+            return card(.attention, "Some changes couldn't be undone", "ntfs-ai left those as they are.", Choice("OK", .dismiss), nil, details: true)
+        case .wrongDrive:
+            return card(.attention, "The drive changed partway", "ntfs-ai stopped, because this isn't the drive it started with.", Choice("OK", .dismiss), nil, details: true)
+        case .cannotTellDrive:
+            return card(.attention, "Not safe to change", "ntfs-ai can't tell this drive apart from others, so it won't change it. You can still look.", look, eject)
+        case .failed(let s):
+            switch s {
+            case .open, .change: return card(.attention, "It didn't open", "Try once more. If it still won't open, try another cable or port.", Choice("Try again", s == .open ? .open : .askChange), eject, details: true)
+            case .check: return card(.attention, "The check didn't finish", "You can still look at your files.", look, Choice("Try again", .check), details: true)
+            case .finish, .undo: return card(.attention, "It stopped partway", "Check this drive before you use it again.", Choice("Check this drive", .check), nil, details: true)
+            case .eject: return card(.attention, "It didn't eject", "Don't unplug it yet. Wait a moment, then try again.", Choice("Try again", .eject), nil, details: true)
+            }
+        }
+    }
+
+    /// Shown for a moment after the drive is gone from the list.
+    public static func safe(_ name: String) -> Card { Card(art: .safe, name: name, line: "Safe to unplug") }
+    public static func pulled(_ name: String) -> Card {
+        Card(art: .attention, name: name, line: "Unplugged too soon",
+             text: "Your last changes may not be saved. Plug it back in and choose Check this drive.", main: Choice("OK", .dismiss))
+    }
+
+    /// "500 GB", "2 TB", "1.5 TB": the way it is printed on the box.
+    public static func size(_ b: UInt64) -> String {
+        let gb = Double(b) / 1_000_000_000
+        if gb >= 1000 {
+            let t = String(format: "%.1f", gb / 1000)
+            return (t.hasSuffix(".0") ? String(t.dropLast(2)) : t) + " TB"
+        }
+        return gb >= 1 ? String(format: "%.0f GB", gb) : String(format: "%.0f MB", gb * 1000)
+    }
+
+    public var rendered: String {
+        func b(_ c: Choice?) -> String { c.map { " [\($0.title)]" } ?? "" }
+        return "\(name): \(line)\(text.map { " " + $0 } ?? "")\(b(main))\(b(other))" + more.map { " (\($0.title))" }.joined()
+    }
+}
+
+// MARK: What a CLI answer means for the card
+
+public extension Talk {
+    /// `nil` means there is nothing to say: the person closed the password box themselves.
+    static func from(_ f: CLIFailure, during s: Step) -> Talk? {
+        switch f.code {
+        case "cancelled": return nil
+        case "bitlocker": return .trouble(.locked)
+        case "hibernated": return .trouble(.asleep)
+        case "journal_pending": return .trouble(.unfinished)
+        case "dirty": return s == .eject ? .notConfirmed : .trouble(.needsWindows)
+        case "busy": return s == .eject ? .inUse(appUsing(f.message)) : .failed(s)
+        case "serial_mismatch": return .wrongDrive
+        case "undo_incomplete": return .undoPartly
+        default: return .failed(s)
+        }
+    }
+
+    static func from(_ h: HealthEntry) -> Talk? {
+        switch h.state {
+        case .ok: return nil
+        case .dirty: return .trouble(.needsWindows)
+        case .journalPending: return .trouble(.unfinished)
+        case .hibernated: return .trouble(.asleep)
+        case .bitlocker: return .trouble(.locked)
+        case .problems: return .trouble(.damaged)
+        }
+    }
+
+    /// macOS says "... dissented by PID 12 (Finder)". The name is the useful part.
+    static func appUsing(_ said: String) -> String? {
+        guard let r = said.range(of: #"PID \d+ \([^()]+\)"#, options: .regularExpression),
+              let open = said[r].firstIndex(of: "(") else { return nil }
+        let name = said[said.index(after: open)..<said.index(before: r.upperBound)]
+        let last = name.split(separator: "/").last.map(String.init) ?? String(name)
+        return last == "kernel" ? nil : last
+    }
+}
+
+// MARK: Words that belong to no drive
+
+public enum Words {
+    public static let empty = "Plug in a Windows drive"
+    public static let looking = "Looking for drives..."
+    public static let lookFailed = "Couldn't look for drives"
+    public struct Access: Equatable { public var title, text, go, drag: String }
+    public static func access(afterUpdate: Bool) -> Access {
+        afterUpdate
+            ? Access(title: "Turn it on once more", text: "ntfs-ai was updated, so your Mac needs your OK again. In the list, remove the old ntfs-ai with the minus button. Then drag this one in.",
+                     go: "Open Settings", drag: "Drag me into the list")
+            : Access(title: "One switch, then you're set", text: "Your Mac keeps drives private until you say so. Turn on ntfs-ai in the list that opens.",
+                     go: "Open Settings", drag: "Not in the list? Drag me in")
+    }
+}

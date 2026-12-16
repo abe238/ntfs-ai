@@ -1,0 +1,331 @@
+import AppKit
+import ServiceManagement
+import NtfsAIKit
+
+/// What the panel shows, and the steps behind its buttons. Every outcome lands on the drive's
+/// own card; nothing here opens an alert.
+@MainActor
+final class PanelModel: ObservableObject {
+    struct Shown: Identifiable { let id: String; let card: Card }
+
+    let cli: CLIClient
+    /// Bring the panel up without taking the keyboard, and put it away.
+    var announce: () -> Void = {}
+    var putAway: () -> Void = {}
+
+    @Published private(set) var drives: [DriveEntry] = []
+    @Published var minds: [String: Mind] = [:]                // by plugKey
+    @Published private(set) var goodbyes: [Shown] = []         // gone, with one last thing to say
+    @Published private(set) var looked = false
+    @Published private(set) var lookFailed = false
+    @Published private(set) var needsAccess = false
+    @Published private(set) var loginOn = false
+    @Published var showOnPlugIn: Bool { didSet { store.set(!showOnPlugIn, forKey: "quietOnPlugIn") } }
+
+    private let store: UserDefaults
+    private var tracker = NoticeTracker()
+    private var refreshing = false, needsAgain = false, misses = 0
+    private var accessTimer: Timer?
+    private var skippedAccess = false
+    var updated: Bool { store.bool(forKey: "hadAccess") }
+
+    init(cli: CLIClient, store: UserDefaults = .standard) {
+        self.cli = cli; self.store = store
+        showOnPlugIn = !store.bool(forKey: "quietOnPlugIn")
+    }
+
+    var shown: [Shown] {
+        goodbyes + drives.map { Shown(id: $0.plugKey, card: Card.make($0, minds[$0.plugKey] ?? Mind())) }
+    }
+    var busy: Bool { minds.values.contains { $0.step != nil } }
+
+    // MARK: The one permission
+
+    func start() {
+        refreshLogin()
+        if !Access.granted && !Access.somethingIsOpen { askForAccess() } else {
+            if Access.granted { store.set(true, forKey: "hadAccess") }
+            refresh()
+        }
+    }
+
+    private func askForAccess() {
+        guard !skippedAccess else { return }
+        needsAccess = true
+        accessTimer?.invalidate()
+        accessTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { if Access.granted { self?.accessDone() } }
+        }
+    }
+
+    private func accessDone() {
+        accessTimer?.invalidate(); accessTimer = nil
+        store.set(true, forKey: "hadAccess")
+        needsAccess = false
+        announce(); refresh()
+    }
+
+    /// The check could be wrong on some Mac; nobody should be stuck behind it.
+    func skipAccess() { skippedAccess = true; accessTimer?.invalidate(); accessTimer = nil; needsAccess = false; refresh() }
+
+    func openAccessSettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
+    }
+
+    // MARK: The drive list
+
+    func refresh() {
+        guard !needsAccess else { return }
+        Task { await refreshAll() }
+    }
+
+    private func refreshAll() async {
+        if refreshing { needsAgain = true; return }
+        refreshing = true
+        repeat { needsAgain = false; await refreshNow() } while needsAgain
+        refreshing = false
+    }
+
+    func refreshNow() async {
+        do { apply(try await cli.drives()); misses = 0; lookFailed = false }
+        catch {
+            misses += 1
+            if misses < 3 { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.refresh() } }
+            else { lookFailed = drives.isEmpty; misses = 0 }
+        }
+        looked = true
+    }
+
+    private func apply(_ now: [DriveEntry]) {
+        let before = drives
+        drives = now.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+        let here = Set(now.map { $0.plugKey })
+        goodbyes.removeAll { here.contains($0.id) }
+        for d in before where !here.contains(d.plugKey) && minds[d.plugKey]?.step == nil {
+            minds[d.plugKey] = nil
+            if d.openedWritable == true { Task { await confirmPulled(d) } }
+        }
+        let fresh = tracker.update(now)
+        if !fresh.isEmpty && looked && showOnPlugIn { announce() }
+    }
+
+    /// Looks a second time before saying something worrying.
+    private func confirmPulled(_ d: DriveEntry) async {
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        guard let now = try? await cli.drives(), !now.contains(where: { $0.plugKey == d.plugKey }) else { return }
+        pulled(d)
+    }
+
+    private func pulled(_ d: DriveEntry) {
+        goodbyes.removeAll { $0.id == d.plugKey }
+        goodbyes.append(Shown(id: d.plugKey, card: .pulled(d.displayName)))
+        announce()
+    }
+
+    private func sayGoodbye(_ d: DriveEntry) {
+        goodbyes.append(Shown(id: d.plugKey, card: .safe(d.displayName)))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            self?.goodbyes.removeAll { $0.id == d.plugKey && $0.card.art == .safe }
+        }
+    }
+
+    // MARK: Buttons
+
+    func press(_ act: Act, _ id: String) { Task { await run(act, id) } }
+
+    func run(_ act: Act, _ id: String) async {
+        guard let d = drives.first(where: { $0.plugKey == id }) else {
+            goodbyes.removeAll { $0.id == id }
+            return
+        }
+        guard minds[id]?.step == nil else { return }
+        switch act {
+        case .open: await open(d, change: false)
+        case .change: await open(d, change: true)
+        case .show: reveal(d)
+        case .eject: await eject(d)
+        case .check: await check(d)
+        case .finish: await finish(d)
+        case .undo: await undo(d)
+        case .askChange: say(id, d.isOpen ? .changeAfterReplug : .askChange)
+        case .askFinish: say(id, .askFinish)
+        case .finishLater: say(id, .finishLater)
+        case .askUndo: say(id, .askUndo(minds[id]?.health?.undoLines ?? 0))
+        case .dismiss: say(id, nil)
+        case .copyDetails:
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(minds[id]?.details ?? "", forType: .string)
+        }
+    }
+
+    private func say(_ id: String, _ t: Talk?, details: String? = nil) {
+        minds[id, default: Mind()].talk = t
+        minds[id, default: Mind()].details = details
+    }
+
+    /// Runs one step on one drive and puts whatever comes of it on the card.
+    private func step(_ s: Step, _ d: DriveEntry, _ work: () async throws -> Talk?) async {
+        let id = d.plugKey
+        minds[id, default: Mind()].step = s
+        say(id, nil)
+        var result: Talk?, details: String?, tell = true
+        do { result = try await work(); tell = result != nil }
+        catch {
+            let f = error as? CLIFailure ?? CLIFailure(code: "error", message: error.localizedDescription)
+            await refreshNow()
+            result = Talk.from(f, during: s)
+            details = [f.message, f.fix].compactMap { $0 }.joined(separator: "\n\n")
+            log("\(s) failed (\(f.code)): \(details ?? "")")
+            if !drives.contains(where: { $0.plugKey == id }) {
+                minds[id] = nil
+                // Looking only: nothing can be lost, so there is nothing to say.
+                if s == .change || s == .finish || s == .undo || d.openedWritable == true { pulled(d) }
+                finishQuit(); return
+            }
+            if f.code == "full_disk_access" { result = nil; tell = true; skippedAccess = false; askForAccess() }
+            else { tell = result != nil }
+        }
+        minds[id]?.step = nil
+        if minds[id] != nil { say(id, result, details: result == nil ? nil : details ?? minds[id]?.health.map { $0.problems.joined(separator: "\n") }) }
+        if tell { announce() }
+        finishQuit()
+    }
+
+    private func open(_ d: DriveEntry, change: Bool) async {
+        if d.isOpen { reveal(d); return }
+        var opened = false
+        await step(change ? .change : .open, d) {
+            minds[d.plugKey]?.health = nil      // what was found before may no longer hold
+            try await cli.open(d.device, writable: change)
+            await refreshNow()
+            opened = true
+            return nil
+        }
+        // The files are what the person came for: get out of the way.
+        if opened, let now = drives.first(where: { $0.plugKey == d.plugKey }) { reveal(now) }
+    }
+
+    private func reveal(_ d: DriveEntry) {
+        if let f = d.folder { NSWorkspace.shared.open(URL(fileURLWithPath: f)); putAway() }
+        else { announce() }
+    }
+
+    private func check(_ d: DriveEntry) async {
+        await step(.check, d) {
+            let h = try await cli.health(d.device)
+            minds[d.plugKey]?.health = h
+            return Talk.from(h)
+        }
+        announce()
+    }
+
+    private func finish(_ d: DriveEntry) async {
+        await step(.finish, d) {
+            // The repair must name the drive by its ID, and only a check can read that.
+            var serial = minds[d.plugKey]?.health?.serial ?? d.serial
+            if serial == nil {
+                let h = try await cli.health(d.device)
+                minds[d.plugKey]?.health = h
+                guard h.state == .journalPending else { return Talk.from(h) ?? .finished }
+                serial = h.serial
+            }
+            guard let serial else { return .cannotTellDrive }
+            let r = try await cli.repair(d.device, serial: serial)
+            minds[d.plugKey]?.health = nil
+            switch r?.state {
+            case .ok, nil: return .finished
+            case .dirty, .journalPending: return .trouble(.needsWindows)
+            case .hibernated: return .trouble(.asleep)
+            case .bitlocker: return .trouble(.locked)
+            case .problems: return .trouble(.damaged)
+            }
+        }
+    }
+
+    private func undo(_ d: DriveEntry) async {
+        await step(.undo, d) {
+            guard let serial = minds[d.plugKey]?.health?.serial ?? d.serial else { return .cannotTellDrive }
+            let u = try await cli.undo(d.device, serial: serial)
+            minds[d.plugKey]?.health?.undoLines = 0
+            return .undone(u?.lines)
+        }
+    }
+
+    private func eject(_ d: DriveEntry) async {
+        var safe = false
+        await step(.eject, d) {
+            let e = try await cli.eject(d.device)
+            guard e.safeToUnplug else { return .failed(.eject) }   // "safe" only when the CLI says so
+            safe = true
+            await refreshNow()
+            return nil
+        }
+        guard safe else { return }
+        minds[d.plugKey] = nil
+        // Still listed means it came straight back: then its normal card is the truth.
+        if !drives.contains(where: { $0.plugKey == d.plugKey }) { sayGoodbye(d) }
+        announce()
+    }
+
+    // MARK: Quit waits for a step instead of asking about it
+
+    private var quitting = false
+    func quitWhenDone() -> NSApplication.TerminateReply {
+        guard busy else { return .terminateNow }
+        quitting = true
+        return .terminateLater
+    }
+    private func finishQuit() { if quitting && !busy { quitting = false; NSApp.reply(toApplicationShouldTerminate: true) } }
+
+    // MARK: Settings
+
+    var loginAvailable: Bool { Bundle.main.bundleIdentifier != nil && Bundle.main.bundlePath.hasSuffix(".app") }
+    func refreshLogin() { loginOn = loginAvailable && SMAppService.mainApp.status == .enabled }
+    func toggleLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }
+        } catch {
+            log("open at login: \(error.localizedDescription)")
+            SMAppService.openSystemSettingsLoginItems()     // the place where it can be fixed
+        }
+        refreshLogin()
+    }
+
+    func about() {
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: "ntfs-ai",
+            .credits: NSAttributedString(string: "Old drive in. Memories out.")])
+    }
+
+    /// Kept in ~/Library/Logs/ntfs-ai-app.log for whoever is helping.
+    func log(_ text: String) {
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ntfs-ai-app.log")
+        let line = Data("\(Date().formatted(.iso8601)) \(text.replacingOccurrences(of: "\n", with: " "))\n".utf8)
+        guard let f = try? FileHandle(forWritingTo: url) else { try? line.write(to: url); return }
+        defer { try? f.close() }
+        _ = try? f.seekToEnd()
+        try? f.write(contentsOf: line)
+    }
+}
+
+enum Access {
+    /// Only a program with Full Disk Access may open this file. It is opened and closed, never read.
+    static var granted: Bool {
+        if let t = ProcessInfo.processInfo.environment["NTFS_AI_ACCESS"] { return t == "yes" }   // tests
+        let fd = Darwin.open("/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY)
+        if fd >= 0 { close(fd); return true }
+        return errno != EPERM      // any other answer says nothing about the switch
+    }
+
+    /// A drive ntfs-ai opened earlier must stay reachable, switch or no switch: it has to be ejected.
+    static var somethingIsOpen: Bool {
+        if ProcessInfo.processInfo.environment["NTFS_AI_ACCESS"] != nil { return false }   // tests
+        var list: UnsafeMutablePointer<statfs>?
+        let n = getmntinfo(&list, MNT_NOWAIT)
+        guard n > 0, let list else { return false }
+        return (0..<Int(n)).contains { i in
+            withUnsafeBytes(of: list[i].f_mntfromname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) } == "localhost:/"
+        }
+    }
+}

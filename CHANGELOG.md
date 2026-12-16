@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- The Mac app is redesigned. One panel under the menu-bar icon replaces the menu, the notices and every pop-up
+  alert. It appears when you plug in a Windows drive and leaves by itself.
+- Every message is rewritten in plain words, with the technical text behind Details. It asks a question only
+  before something changes on the drive.
+- Fixed: a damaged drive showed raw program text, a repair that was not enough was titled "Done", and the
+  advice for unfinished Windows changes contradicted itself.
+
 ## 0.2.0
 
 - A menu-bar app for macOS. Plug in a Windows drive, click the notice, and it opens in Finder. It also checks
