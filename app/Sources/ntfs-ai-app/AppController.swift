@@ -59,6 +59,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUs
         return confirm(Copy.confirmQuitWhileBusy(names)) ? .terminateNow : .terminateCancel
     }
 
+    /// Opening the app again while it runs must show something: drop the menu down.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        Task { await refresh() }
+        statusItem.button?.performClick(nil)
+        return false
+    }
+
     // MARK: Drive list
 
     /// Mount notices miss a drive macOS cannot or may not mount, such as one Windows left in a
