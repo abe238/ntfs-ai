@@ -534,8 +534,13 @@ struct Identity {
 
 /// The NTFS volume serial number, from the boot sector (offset 0x48), as 16 hex digits.
 fn boot_serial(dev: &str) -> BoxResult<String> {
-    let mut boot = [0u8; 512];
-    File::open(dev)?.read_exact(&mut boot)?;
+    let mut boot = [0u8; 4096]; // whole sectors: the raw device takes nothing less
+    match File::open(dev) {
+        // While macOS has the volume mounted, only the raw device can be read.
+        Err(e) if e.raw_os_error() == Some(libc::EBUSY) && dev.starts_with("/dev/disk") => File::open(dev.replacen("/dev/disk", "/dev/rdisk", 1))?,
+        f => f?,
+    }
+    .read_exact(&mut boot)?;
     if &boot[3..11] != b"NTFS    " {
         return Err(format!("{dev}: no NTFS boot sector").into());
     }
@@ -544,7 +549,11 @@ fn boot_serial(dev: &str) -> BoxResult<String> {
 
 fn identity(dev: &str) -> BoxResult<Identity> {
     let serial = boot_serial(dev)?;
-    let label = rust_engine::label(dev)?;
+    let label = match File::open(dev) {
+        // Mounted by macOS, which then knows the label and keeps everyone else out.
+        Err(e) if e.raw_os_error() == Some(libc::EBUSY) => drives::label(dev)?,
+        _ => rust_engine::label(dev)?,
+    };
     Ok(Identity { label, serial })
 }
 

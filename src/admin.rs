@@ -406,9 +406,10 @@ fn step(action: &str, dev: &str, user: &User, expect: Option<&str>) -> BoxResult
         None if action != "health" => return Err(coded("invalid_args", format!("admin {action} needs --expect-serial"))),
         _ => {}
     }
-    // One ntfs-ai on a volume at a time. Let go before a child takes the same lock.
-    let lock = crate::own_volume(dev, action)?;
     let taken = PutBack::unmount(dev)?;
+    // One ntfs-ai on a volume at a time. Let go before a child takes the same lock. Only now:
+    // macOS lets nobody open a volume it has mounted.
+    let lock = crate::own_volume(dev, action)?;
     // The name /dev/diskNsM can pass to another drive while the unmount waits.
     if crate::boot_serial(dev)? != id.serial {
         return Err(coded("serial_mismatch", format!("{dev} changed to another drive; nothing done")));
@@ -430,7 +431,7 @@ fn step(action: &str, dev: &str, user: &User, expect: Option<&str>) -> BoxResult
     let note = format!("macOS's own mount of {dev} could not be put back; to see the drive in Finder again, run `diskutil mount {dev}` or plug it in again");
     match done {
         // Nothing was written, so nothing is lost by saying this loudly.
-        Ok(_) if lost && action == "health" => Err(format!("the drive was checked, but {note}").into()),
+        Ok(a) if lost && action == "health" => Err(format!("the drive was checked ({}), but {note}", a.messages.join("; ")).into()),
         Ok(mut a) => {
             if lost {
                 a.messages.push(note);

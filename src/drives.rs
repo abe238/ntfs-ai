@@ -70,6 +70,12 @@ fn composed(label: String) -> String {
     unicode_normalization::UnicodeNormalization::nfc(label.as_str()).collect()
 }
 
+/// The volume label as macOS has it.
+pub fn label(dev: &str) -> BoxResult<String> {
+    let info = parse_disk_info(&diskutil_plist(&["info", "-plist", dev])?);
+    info.volume_name.map(composed).ok_or_else(|| format!("{dev}: macOS does not know its label").into())
+}
+
 fn serial_of(dev: &str) -> Serial {
     match crate::boot_serial(dev) {
         Ok(s) => Serial::Known(s),
@@ -349,10 +355,6 @@ fn mount_step(dev: &str, user: &User, write: bool) -> BoxResult<String> {
     crate::ux::preflight(dev)?;
     let id = crate::identity(dev)?;
     crate::check_not_protected(dev, &id)?;
-    if write {
-        // Say why here, with the fix, before macOS's mount is taken away.
-        crate::rust_engine::check_writable(dev).map_err(|e| crate::ux::with_fix(&format!("mount is refused: {e}")))?;
-    }
     let dir = if unsafe { libc::geteuid() } == 0 { PathBuf::from("/Volumes") } else { PathBuf::from(&user.home).join("NTFS") };
     let mp = dir.join(volume_dir_name(&id.label)).to_string_lossy().into_owned();
     if admin::mounts().iter().any(|m| admin::same_path(&m.on, &mp) && m.from != dev) {
@@ -378,6 +380,16 @@ fn mount_step(dev: &str, user: &User, write: bool) -> BoxResult<String> {
         };
         format!("{why}{note}").into()
     };
+    // The name /dev/diskNsM can pass to another drive while the unmount waits.
+    if crate::boot_serial(dev)? != id.serial {
+        return Err(restore(format!("{dev} changed to another drive; nothing done")));
+    }
+    if write {
+        // Say why here, with the fix. macOS lets nobody look this far while it has the mount.
+        if let Err(e) = crate::rust_engine::check_writable(dev) {
+            return Err(restore(crate::ux::with_fix(&format!("mount is refused: {e}"))));
+        }
+    }
 
     let mut cmd = Command::new(std::env::current_exe()?);
     if write {

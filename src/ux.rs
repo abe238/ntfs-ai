@@ -126,7 +126,7 @@ pub fn bitlocker_message(dev: &str) -> String {
 }
 
 pub fn fda_message(dev: &str) -> String {
-    format!("macOS blocked access to {dev}. Give your terminal app Full Disk Access: System Settings > Privacy & Security > Full Disk Access, then run this again.")
+    format!("macOS blocked access to {dev}. Give ntfs-ai, or the terminal app you run it in, Full Disk Access: System Settings > Privacy & Security > Full Disk Access, then run this again.")
 }
 
 /// macOS refusing a root process a disk device is the Full Disk Access (TCC) block.

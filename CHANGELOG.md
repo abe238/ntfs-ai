@@ -10,6 +10,7 @@
 - `drives --json` shows where ntfs-ai has a drive open.
 - Fixed: a link to a device (or a bare `disk4s1` typed inside `/dev`) was treated as an image file, which skipped
   the mounted, protected and serial checks. It is now refused.
+- Fixed: `open` failed with "Resource busy" on a drive macOS had already mounted.
 
 ## 0.1.0
 

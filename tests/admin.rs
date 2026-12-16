@@ -505,22 +505,50 @@ mod attached {
         d.until("opened_at back to null", || d.listed()["opened_at"].is_null());
     }
 
-    /// Where macOS mounts the image itself, health takes that mount away and puts it back.
+    /// Some Macs run a guard that refuses mounts it has not approved. Name its approve command
+    /// in NTFS_AI_TEST_APPROVE ("<program> approve"); it gets the disk's name, before each mount.
+    fn approve_mount(dev: &str) {
+        if let Ok(cmd) = std::env::var("NTFS_AI_TEST_APPROVE") {
+            let o = Command::new("/bin/sh").args(["-c", &format!("{cmd} \"$0\""), dev.trim_start_matches("/dev/")]).output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        }
+    }
+
+    /// macOS locks everyone out of a volume it has mounted, and it mounts every healthy NTFS
+    /// drive: each step must get past that, and put the mount back.
     #[test]
-    fn health_puts_macos_mount_back() {
+    fn works_on_a_drive_macos_has_mounted() {
         let d = Disk::new("putback", "PUTBACK", false);
-        let (mounted, said) = run("/usr/sbin/diskutil", &["mount", &d.dev]);
+        let s = d.serial();
+        approve_mount(&d.dev);
+        let (mounted, said) = run("/usr/sbin/diskutil", &["mount", "readOnly", &d.dev]);
         if !mounted {
             eprintln!("NOT TESTED: macOS would not mount the test image: {said}");
             return;
         }
         let was = d.listed()["mounted_at"].clone();
         assert!(was.is_string());
+        assert!(File::open(&d.dev).is_err(), "macOS no longer locks a mounted volume; this test proves nothing");
+
+        // A protected drive is refused by serial alone, with macOS's mount left as it was.
+        let list = d.dir.join(".config/ntfs-ai/protected-volumes");
+        fs::create_dir_all(list.parent().unwrap()).unwrap();
+        fs::write(&list, format!("serial:{s}\n")).unwrap();
+        d.refused(&["open", &d.dev], "protected");
+        d.refused(&["admin", "health", &d.dev], "protected");
+        assert_eq!(d.listed()["mounted_at"], was);
+        fs::remove_file(&list).unwrap();
+
+        approve_mount(&d.dev);
         assert_eq!(d.admin(&["health", &d.dev])["state"], "ok");
         assert_eq!(d.listed()["mounted_at"], was);
         // A refused step puts it back too.
-        let s = d.serial();
+        approve_mount(&d.dev);
         d.refused(&["admin", "repair", &d.dev, "--expect-serial", &s], "unsupported_state");
         assert_eq!(d.listed()["mounted_at"], was);
+
+        d.ok(&["open", &d.dev]);
+        assert!(d.listed()["opened_at"].is_string());
+        d.admin(&["eject", &d.dev]);
     }
 }

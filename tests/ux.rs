@@ -211,7 +211,7 @@ fn bitlocker_volume_is_refused_before_anything_opens_it() {
 fn full_disk_access_message_and_condition() {
     assert_eq!(
         ux::fda_message("/dev/disk4s1"),
-        "macOS blocked access to /dev/disk4s1. Give your terminal app Full Disk Access: System Settings > Privacy & Security > Full Disk Access, then run this again."
+        "macOS blocked access to /dev/disk4s1. Give ntfs-ai, or the terminal app you run it in, Full Disk Access: System Settings > Privacy & Security > Full Disk Access, then run this again."
     );
     let (eperm, eacces) = (Some(libc::EPERM), Some(libc::EACCES));
     assert!(ux::fda_denied("/dev/disk4s1", eperm, 0, true));

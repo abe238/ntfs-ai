@@ -324,12 +324,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUs
     // MARK: Alerts
 
     func show(_ m: Copy.Message) {
+        log("\(m.title): \(m.body)")
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = m.title
         a.informativeText = m.body
         a.addButton(withTitle: "OK")
         a.runModal()
+    }
+
+    /// A message is gone once closed; keep its words in ~/Library/Logs/ntfs-ai-app.log.
+    func log(_ text: String) {
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ntfs-ai-app.log")
+        let line = Data("\(Date().formatted(.iso8601)) \(text.replacingOccurrences(of: "\n", with: " "))\n".utf8)
+        guard let f = try? FileHandle(forWritingTo: url) else { try? line.write(to: url); return }
+        defer { try? f.close() }
+        _ = try? f.seekToEnd()
+        try? f.write(contentsOf: line)
     }
 
     /// Cancel is the default button, so pressing Return never changes a drive.
