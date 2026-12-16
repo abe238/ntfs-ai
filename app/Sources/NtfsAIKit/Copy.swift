@@ -93,6 +93,11 @@ public enum Copy {
         Message(title: "That did not work", body: f.fix.map { "\(f.message)\n\n\($0)" } ?? f.message)
     }
 
+    public static let diskAccess = Confirm(
+        title: "macOS needs your OK first",
+        body: "macOS does not let an app read a whole drive until you allow it. In Settings, turn on ntfs-ai under Full Disk Access, then try again.\n\nIf ntfs-ai is already on there, this is a newer version of the app: remove it from the list with the minus button, add it again with plus, and turn it on.",
+        go: "Open Settings")
+
     static func gigabytes(_ b: UInt64) -> String {
         String(format: "%.1f GB", Double(b) / 1_000_000_000)
     }

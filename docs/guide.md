@@ -109,7 +109,7 @@ without the how-to-fix line) and `fix` when there is one. Codes:
 | `dirty` | the volume is marked for a check (`fix`: chkdsk) |
 | `journal_pending` | the Windows journal holds unfinished work (`fix`: chkdsk) |
 | `bitlocker` | a BitLocker drive; unlock it in Windows |
-| `full_disk_access` | macOS blocked the disk; give the terminal Full Disk Access |
+| `full_disk_access` | macOS blocked the disk; give ntfs-ai, or the terminal you run it in, Full Disk Access |
 | `protected` | the drive is on `~/.config/ntfs-ai/protected-volumes` |
 | `serial_mismatch` | `--expect-serial` (or an undo file) names a different volume |
 | `mounted` | the device is mounted; unmount it first |

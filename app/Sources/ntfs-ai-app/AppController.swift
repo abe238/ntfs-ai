@@ -222,16 +222,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUs
         guard let d = drive(device), !state.busy.contains(device) else { return }
         state.busy.insert(device); rebuild()
         var message: Copy.Message?
+        var blocked = false
         do { message = try await work() }
         catch let f as CLIFailure {
             if !f.isCancelled {
                 await refreshNow()
-                message = drive(device) == nil ? Copy.gone(d.displayName) : Copy.failure(f)
+                blocked = f.code == "full_disk_access" && drive(device) != nil
+                message = blocked ? nil : drive(device) == nil ? Copy.gone(d.displayName) : Copy.failure(f)
             }
         } catch {
             message = Copy.failure(CLIFailure(code: "error", message: error.localizedDescription))
         }
         state.busy.remove(device); rebuild()
+        if blocked { askForDiskAccess() }
         if let m = message { show(m) }
     }
 
@@ -331,6 +334,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUs
         a.informativeText = m.body
         a.addButton(withTitle: "OK")
         a.runModal()
+    }
+
+    /// Only the person can give this permission; take them to the right page of Settings.
+    func askForDiskAccess() {
+        log(Copy.diskAccess.title)
+        guard confirm(Copy.diskAccess) else { return }
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
     }
 
     /// A message is gone once closed; keep its words in ~/Library/Logs/ntfs-ai-app.log.
