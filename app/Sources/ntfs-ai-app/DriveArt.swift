@@ -8,7 +8,6 @@ enum Brand {
     static let amber = Color(red: 0xF2/255, green: 0xA5/255, blue: 0x41/255)
     static let cream = Color(red: 0xFB/255, green: 0xF3/255, blue: 0xE4/255)
     static let teal = Color(red: 0x2B/255, green: 0xA3/255, blue: 0x9A/255)
-    static let rose = Color(red: 0xD9/255, green: 0x77/255, blue: 0x6B/255)
 }
 
 struct Sparkle: Shape {
@@ -43,7 +42,7 @@ struct DriveArt: View {
                 .overlay(Circle().fill(Brand.navy).frame(width: 12 * u).overlay(Circle().fill(Brand.teal).frame(width: 6 * u)), alignment: .bottom)
                 .rotationEffect(.degrees(lit || art == .working ? 38 : 8), anchor: .bottom)
                 .offset(x: -13 * u, y: 14 * u)
-                .animation(still ? nil : .spring(duration: 0.5), value: art)
+                .animation(still ? nil : .spring(response: 0.5, dampingFraction: 0.85), value: art)
         }
         .frame(width: w, height: h)
         .opacity(art == .resting ? 0.92 : 1)
@@ -56,7 +55,7 @@ struct DriveArt: View {
         .overlay(alignment: .bottomTrailing) {
             if art == .safe { badge("checkmark", Brand.teal, u) } else if art == .attention { badge("exclamationmark", Brand.amber, u) }
         }
-        .animation(still ? nil : .spring(duration: 0.5, bounce: 0.35), value: art)
+        .animation(still ? nil : .spring(response: 0.5, dampingFraction: 0.65), value: art)
         .accessibilityHidden(true)   // the words beside it say the same
     }
 

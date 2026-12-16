@@ -25,6 +25,7 @@ final class PanelModel: ObservableObject {
     private let store: UserDefaults
     private var tracker = NoticeTracker()
     private var refreshing = false, needsAgain = false, misses = 0
+    private var asked = 0, answered = 0
     private var accessTimer: Timer?
     private var skippedAccess = false
     var updated: Bool { store.bool(forKey: "hadAccess") }
@@ -75,7 +76,6 @@ final class PanelModel: ObservableObject {
     // MARK: The drive list
 
     func refresh() {
-        guard !needsAccess else { return }
         Task { await refreshAll() }
     }
 
@@ -87,10 +87,16 @@ final class PanelModel: ObservableObject {
     }
 
     func refreshNow() async {
-        do { apply(try await cli.drives()); misses = 0; lookFailed = false }
-        catch {
+        asked += 1
+        let mine = asked
+        do {
+            let now = try await cli.drives()
+            guard mine > answered else { return }      // a newer list is already shown
+            answered = mine
+            apply(now); misses = 0; lookFailed = false
+        } catch {
             misses += 1
-            if misses < 3 { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.refresh() } }
+            if misses < 3 { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.refresh() }; return }
             else { lookFailed = drives.isEmpty; misses = 0 }
         }
         looked = true
@@ -100,10 +106,12 @@ final class PanelModel: ObservableObject {
         let before = drives
         drives = now.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
         let here = Set(now.map { $0.plugKey })
+        for g in goodbyes where here.contains(g.id) && g.card == .pulled(g.card.name) { minds[g.id] = Mind(talk: .pulledBefore) }
         goodbyes.removeAll { here.contains($0.id) }
         for d in before where !here.contains(d.plugKey) && minds[d.plugKey]?.step == nil {
             minds[d.plugKey] = nil
-            if d.openedWritable == true { Task { await confirmPulled(d) } }
+            // Ejecting one Windows part of a disk takes its other parts along.
+            if d.openedWritable == true && !minds.values.contains(where: { $0.step == .eject }) { Task { await confirmPulled(d) } }
         }
         let fresh = tracker.update(now)
         if !fresh.isEmpty && looked && showOnPlugIn { announce() }
@@ -122,8 +130,8 @@ final class PanelModel: ObservableObject {
         announce()
     }
 
-    private func sayGoodbye(_ d: DriveEntry) {
-        goodbyes.append(Shown(id: d.plugKey, card: .safe(d.displayName)))
+    private func sayGoodbye(_ d: DriveEntry, sure: Bool) {
+        goodbyes.append(Shown(id: d.plugKey, card: sure ? .safe(d.displayName) : .unsure(d.displayName)))
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
             self?.goodbyes.removeAll { $0.id == d.plugKey && $0.card.art == .safe }
         }
@@ -154,7 +162,7 @@ final class PanelModel: ObservableObject {
         case .dismiss: say(id, nil)
         case .copyDetails:
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(minds[id]?.details ?? "", forType: .string)
+            NSPasteboard.general.setString(Card.make(d, minds[id] ?? Mind()).details ?? "", forType: .string)
         }
     }
 
@@ -167,6 +175,7 @@ final class PanelModel: ObservableObject {
     private func step(_ s: Step, _ d: DriveEntry, _ work: () async throws -> Talk?) async {
         let id = d.plugKey
         minds[id, default: Mind()].step = s
+        minds[id]?.changing = d.openedWritable == true
         say(id, nil)
         var result: Talk?, details: String?, tell = true
         do { result = try await work(); tell = result != nil }
@@ -182,7 +191,8 @@ final class PanelModel: ObservableObject {
                 if s == .change || s == .finish || s == .undo || d.openedWritable == true { pulled(d) }
                 finishQuit(); return
             }
-            if f.code == "full_disk_access" { result = nil; tell = true; skippedAccess = false; askForAccess() }
+            if f.code == "serial_mismatch" { minds[id]?.health = nil }     // that was another drive's check
+            if f.code == "full_disk_access" && !Access.granted { result = nil; tell = true; skippedAccess = false; askForAccess() }
             else { tell = result != nil }
         }
         minds[id]?.step = nil
@@ -196,7 +206,12 @@ final class PanelModel: ObservableObject {
         var opened = false
         await step(change ? .change : .open, d) {
             minds[d.plugKey]?.health = nil      // what was found before may no longer hold
-            try await cli.open(d.device, writable: change)
+            do { try await cli.open(d.device, writable: change) }
+            catch {
+                // Opened, but Finder could not show it: that is still open.
+                await refreshNow()
+                guard drives.first(where: { $0.plugKey == d.plugKey })?.openedWritable == change else { throw error }
+            }
             await refreshNow()
             opened = true
             return nil
@@ -252,6 +267,7 @@ final class PanelModel: ObservableObject {
     }
 
     private func eject(_ d: DriveEntry) async {
+        let sure = minds[d.plugKey]?.talk != .notConfirmed
         var safe = false
         await step(.eject, d) {
             let e = try await cli.eject(d.device)
@@ -263,19 +279,20 @@ final class PanelModel: ObservableObject {
         guard safe else { return }
         minds[d.plugKey] = nil
         // Still listed means it came straight back: then its normal card is the truth.
-        if !drives.contains(where: { $0.plugKey == d.plugKey }) { sayGoodbye(d) }
+        if !drives.contains(where: { $0.plugKey == d.plugKey }) { sayGoodbye(d, sure: sure) }
         announce()
     }
 
     // MARK: Quit waits for a step instead of asking about it
 
-    private var quitting = false
+    @Published private(set) var quitting = false
     func quitWhenDone() -> NSApplication.TerminateReply {
-        guard busy else { return .terminateNow }
+        guard busy, !quitting else { return .terminateNow }    // asking twice means now
         quitting = true
-        return .terminateLater
+        announce()
+        return .terminateCancel
     }
-    private func finishQuit() { if quitting && !busy { quitting = false; NSApp.reply(toApplicationShouldTerminate: true) } }
+    private func finishQuit() { if quitting && !busy { NSApp.terminate(nil) } }
 
     // MARK: Settings
 

@@ -15,6 +15,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var watchers: [Any] = []
     private var bag = Set<AnyCancellable>()
     private var autoHide: DispatchWorkItem?
+    private var openedByPerson = false
 
     init(cli: CLIClient) { model = PanelModel(cli: cli); super.init() }
 
@@ -54,9 +55,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         }) { watchers.append(w) }
     }
 
-    /// Filled while a drive is open, so a glance says whether to eject.
+    /// Filled while a drive is open or still being saved, so a glance says it is not time to unplug.
     private func paintIcon() {
-        let open = model.drives.contains { $0.isOpen }
+        let open = model.busy || model.drives.contains { $0.isOpen }
         let img = NSImage(systemSymbolName: open ? "externaldrive.fill" : "externaldrive", accessibilityDescription: "ntfs-ai")
         img?.isTemplate = true
         statusItem.button?.image = img
@@ -69,13 +70,21 @@ final class AppController: NSObject, NSApplicationDelegate {
     func show(activate: Bool) {
         guard let b = statusItem.button, b.window != nil else { return }
         autoHide?.cancel()
+        openedByPerson = activate || (popover.isShown && openedByPerson)
         popover.appearance = NSApp.effectiveAppearance     // light or dark like the rest of the Mac, whatever the menu bar is
         if !popover.isShown { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
         if activate {
             NSApp.activate(ignoringOtherApps: true)
             popover.contentViewController?.view.window?.makeKey()
             model.refresh()
-        } else { hideByItself() }
+        } else {
+            if !openedByPerson { hideByItself() }
+            let said = model.shown.first { $0.card.art == .attention || $0.card.art == .safe } ?? model.shown.first
+            if let c = said?.card {
+                NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+                    .announcement: "\(c.name). \(c.line). \(c.text ?? "")", .priority: NSAccessibilityPriorityLevel.high.rawValue])
+            }
+        }
     }
 
     func hide() { autoHide?.cancel(); popover.performClose(nil) }

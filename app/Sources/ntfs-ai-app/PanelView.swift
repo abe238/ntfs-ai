@@ -68,6 +68,7 @@ struct PanelView: View {
     private var footer: some View {
         HStack {
             if model.needsAccess { Button("Not now") { model.skipAccess() }.buttonStyle(.plain).font(.callout).foregroundStyle(.secondary) }
+            if model.quitting { Text("Will quit when this is done").font(.callout).foregroundStyle(.secondary) }
             Spacer()
             Menu {
                 Toggle("Open at login", isOn: Binding(get: { model.loginOn }, set: { _ in model.toggleLogin() })).disabled(!model.loginAvailable)
@@ -187,7 +188,7 @@ struct AccessView: View {
             Button(w.go) { model.openAccessSettings() }.buttonStyle(MainButton()).padding(.top, 20)
             HStack(spacing: 10) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 36, height: 36)
-                Text(w.drag).font(.callout).foregroundStyle(.secondary)
+                Text(w.drag).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.top, 16).onDrag { NSItemProvider(object: Bundle.main.bundleURL as NSURL) }
             .accessibilityLabel("\(w.drag). Or use the plus button in Settings and choose ntfs-ai.")

@@ -54,7 +54,7 @@ final class KitTests: XCTestCase {
                   Mind(talk: t, details: details, health: health))
     }
     static let talks: [Talk] = [.askChange, .askFinish, .finishLater, .askUndo(1), .askUndo(12), .trouble(.asleep), .trouble(.needsWindows),
-        .trouble(.unfinished), .trouble(.locked), .trouble(.damaged), .inUse(nil), .inUse("Photos"), .notConfirmed, .changeAfterReplug, .finished,
+        .trouble(.unfinished), .trouble(.locked), .trouble(.damaged), .inUse(nil, .eject), .inUse("Photos", .eject), .inUse(nil, .open), .inUse(nil, .finish), .pulledBefore, .notConfirmed, .changeAfterReplug, .finished,
         .undone(nil), .undone(1), .undoPartly, .wrongDrive, .cannotTellDrive] + Step.allCases.map { .failed($0) }
 
     func testAReadyDriveHasOneObviousStep() throws {
@@ -90,7 +90,7 @@ final class KitTests: XCTestCase {
             let c = Card.make(DriveEntry(device: "/dev/disk4s1", label: "OLD PC"), Mind(step: s, talk: .askChange))
             XCTAssertEqual(acts(c), []); XCTAssertEqual(c.art, .working)
         }
-        for s in [Step.finish, .undo, .eject] { XCTAssertTrue(Card.working("X", s, writable: true).text!.contains("don't unplug")) }
+        for s in [Step.finish, .undo, .eject] { XCTAssertTrue(Card.working("X", s, changing: true).text!.contains("don't unplug")) }
     }
 
     func testAnOpenDriveOffersOnlyWhatCanWork() {
@@ -100,7 +100,7 @@ final class KitTests: XCTestCase {
     }
 
     func testPlainShortWords() {
-        var all = Self.talks.map { card($0, details: "tech") } + Step.allCases.map { Card.working("OLD PC", $0, writable: true) } + [.safe("OLD PC"), .pulled("OLD PC")]
+        var all = Self.talks.map { card($0, details: "tech") } + Step.allCases.map { Card.working("OLD PC", $0, changing: true) } + [.safe("OLD PC"), .unsure("OLD PC"), .pulled("OLD PC")]
         for u in [true, false] { let a = Words.access(afterUpdate: u); all.append(Card(art: .resting, name: "", line: a.title, text: a.text)) }
         for c in all {
             let said = (c.line + " " + (c.text ?? "")).lowercased()
@@ -137,6 +137,17 @@ final class KitTests: XCTestCase {
             let c = card(Talk.from(CLIFailure(code: code, message: ""), during: .eject))
             XCTAssertFalse((c.line + (c.text ?? "")).lowercased().contains("safe to")); XCTAssertEqual(c.main?.act, .eject)
         }
+    }
+
+    /// Windows' ordinary Shut down is not a full one, so the safe answer is the obvious button.
+    func testFinishingPointsToTheOldPCFirst() {
+        XCTAssertEqual(card(.askFinish).main?.act, .finishLater); XCTAssertEqual(card(.askFinish).other?.act, .finish)
+        XCTAssertTrue(card(.finishLater).text!.contains("normal shutdown isn't enough"))
+    }
+
+    func testTheEjectTextHoldsWhileTheListChanges() {
+        let closed = DriveEntry(device: "/dev/disk4s1", label: "OLD PC")
+        XCTAssertTrue(Card.make(closed, Mind(step: .eject, changing: true)).text!.contains("few minutes"))
     }
 
     func testNamesTheAppThatIsUsingTheDrive() {
