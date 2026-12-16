@@ -551,4 +551,17 @@ mod attached {
         assert!(d.listed()["opened_at"].is_string());
         d.admin(&["eject", &d.dev]);
     }
+
+    #[test]
+    fn opens_a_nameless_drive_macos_has_mounted() {
+        let d = Disk::new("nameless", "", false);
+        approve_mount(&d.dev);
+        let (mounted, said) = run("/usr/sbin/diskutil", &["mount", "readOnly", &d.dev]);
+        if !mounted {
+            eprintln!("NOT TESTED: macOS would not mount the test image: {said}");
+            return;
+        }
+        d.ok(&["open", &d.dev]);
+        d.admin(&["eject", &d.dev]);
+    }
 }

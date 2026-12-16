@@ -29,7 +29,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT/app"
 # Panic messages hold source paths: keep this Mac's user name out of the downloads.
 export CARGO_TARGET_DIR="$PWD/target/release-build"
-export RUSTFLAGS="--remap-path-prefix=$PWD=/ntfs-ai --remap-path-prefix=$HOME=/build"
+export RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/ntfs-ai"
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
 for t in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl; do
   cargo build --release --locked --target "$t"
@@ -49,7 +49,7 @@ R="$CARGO_TARGET_DIR"
 lipo -create -output "$OUT/ntfs-ai" "$R/aarch64-apple-darwin/release/ntfs-ai" "$R/x86_64-apple-darwin/release/ntfs-ai"
 codesign --force --sign - "$OUT/ntfs-ai"
 scripts/build-app.sh --cli "$OUT/ntfs-ai" --out "$OUT/app"
-strip -S "$OUT/app/ntfs-ai.app/Contents/MacOS/ntfs-ai-app" 2>/dev/null
+strip -S "$OUT/app/ntfs-ai.app/Contents/MacOS/ntfs-ai-app"
 codesign --force --sign - "$OUT/app/ntfs-ai.app/Contents/MacOS/ntfs-ai-app"
 codesign --force --sign - "$OUT/app/ntfs-ai.app"
 scripts/build-app.sh --check --out "$OUT/app"
@@ -72,7 +72,6 @@ done
 ls -l "$OUT"/*.tar.gz*
 
 if [ "$PUBLISH" = 1 ]; then
-  git tag "$TAG"
-  git push origin "$TAG"
-  gh release create "$TAG" --repo abe238/ntfs-ai --verify-tag --title "$TAG" --notes "$NOTES" "$OUT"/*.tar.gz "$OUT"/*.sha256
+  # GitHub makes the tag together with the release, so a failure leaves no tag behind.
+  gh release create "$TAG" --repo abe238/ntfs-ai --target "$(git rev-parse HEAD)" --title "$TAG" --notes "$NOTES" "$OUT"/*.tar.gz "$OUT"/*.sha256
 fi

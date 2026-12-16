@@ -389,6 +389,36 @@ fn root_side(args: &[String]) -> BoxResult<Answer> {
     step(action, dev, &user, serial.as_deref())
 }
 
+/// Looked at again once macOS has let go of `dev`: the name can pass to another drive while the
+/// unmount waits, and only now can the label on the drive itself be read.
+pub fn still_allowed(dev: &str, id: &crate::Identity) -> BoxResult<()> {
+    let now = crate::identity(dev)?;
+    if now.serial != id.serial {
+        return Err(coded("serial_mismatch", format!("{dev} changed to another drive; nothing done")));
+    }
+    crate::check_not_protected(dev, &now)
+}
+
+fn unmounted_step(action: &str, dev: &str, user: &User, id: &crate::Identity) -> BoxResult<Answer> {
+    // One ntfs-ai on a volume at a time. Let go before a child takes the same lock. Only now:
+    // macOS lets nobody open a volume it has mounted.
+    let lock = crate::own_volume(dev, action)?;
+    still_allowed(dev, id)?;
+    match action {
+        "health" => health(dev, id),
+        "repair" => {
+            let state = write_state(dev)?;
+            drop(lock);
+            repair(dev, user, &id.serial, state)
+        }
+        "undo" => {
+            drop(lock);
+            undo(dev, &id.serial)
+        }
+        _ => Err(format!("unknown admin step {action}").into()),
+    }
+}
+
 /// `health`, `repair` or `undo`, as root or as a user who can open the device.
 fn step(action: &str, dev: &str, user: &User, expect: Option<&str>) -> BoxResult<Answer> {
     if let Err(e) = ux::preflight(dev) {
@@ -407,26 +437,7 @@ fn step(action: &str, dev: &str, user: &User, expect: Option<&str>) -> BoxResult
         _ => {}
     }
     let taken = PutBack::unmount(dev)?;
-    // One ntfs-ai on a volume at a time. Let go before a child takes the same lock. Only now:
-    // macOS lets nobody open a volume it has mounted.
-    let lock = crate::own_volume(dev, action)?;
-    // The name /dev/diskNsM can pass to another drive while the unmount waits.
-    if crate::boot_serial(dev)? != id.serial {
-        return Err(coded("serial_mismatch", format!("{dev} changed to another drive; nothing done")));
-    }
-    let done = match action {
-        "health" => health(dev, &id),
-        "repair" => {
-            let state = write_state(dev)?;
-            drop(lock);
-            repair(dev, user, &id.serial, state)
-        }
-        "undo" => {
-            drop(lock);
-            undo(dev, &id.serial)
-        }
-        _ => Err(format!("unknown admin step {action}").into()),
-    };
+    let done = unmounted_step(action, dev, user, &id);
     let lost = taken.put_back() == Some(false);
     let note = format!("macOS's own mount of {dev} could not be put back; to see the drive in Finder again, run `diskutil mount {dev}` or plug it in again");
     match done {

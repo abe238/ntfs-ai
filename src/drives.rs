@@ -70,10 +70,10 @@ fn composed(label: String) -> String {
     unicode_normalization::UnicodeNormalization::nfc(label.as_str()).collect()
 }
 
-/// The volume label as macOS has it.
+/// The volume label as macOS has it; empty when the volume has none.
 pub fn label(dev: &str) -> BoxResult<String> {
     let info = parse_disk_info(&diskutil_plist(&["info", "-plist", dev])?);
-    info.volume_name.map(composed).ok_or_else(|| format!("{dev}: macOS does not know its label").into())
+    Ok(info.volume_name.map(composed).unwrap_or_default())
 }
 
 fn serial_of(dev: &str) -> Serial {
@@ -380,9 +380,8 @@ fn mount_step(dev: &str, user: &User, write: bool) -> BoxResult<String> {
         };
         format!("{why}{note}").into()
     };
-    // The name /dev/diskNsM can pass to another drive while the unmount waits.
-    if crate::boot_serial(dev)? != id.serial {
-        return Err(restore(format!("{dev} changed to another drive; nothing done")));
+    if let Err(e) = admin::still_allowed(dev, &id) {
+        return Err(restore(e.to_string()));
     }
     if write {
         // Say why here, with the fix. macOS lets nobody look this far while it has the mount.

@@ -62,7 +62,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUs
     /// Opening the app again while it runs must show something: drop the menu down.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         Task { await refresh() }
-        statusItem.button?.performClick(nil)
+        if NSApp.modalWindow == nil { statusItem.button?.performClick(nil) } // not over a question
         return false
     }
 
