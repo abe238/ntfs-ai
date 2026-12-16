@@ -49,7 +49,7 @@ code{font-size:.88em;background:var(--panel);padding:.12em .38em;border-radius:5
 .pbar nav{margin-left:auto;display:flex;gap:22px;align-items:center}
 .pbar nav a{color:var(--on-night-2);text-decoration:none;font-size:14.5px;font-weight:500}
 .logo,.pbar nav a{white-space:nowrap}
-@media (max-width:1020px){.logo small{display:none}}
+@media (max-width:1080px){.logo small{display:none}.pbar nav{gap:16px}}
 .pbar nav a:hover{color:var(--on-night)}
 .pbar nav a.gh{color:var(--night);background:var(--amber);padding:7px 14px;border-radius:999px;font-weight:600}
 
@@ -125,6 +125,26 @@ h1 em{font-style:normal;color:var(--amber);display:block}
 .film{margin:0}
 .film video{display:block;width:100%;height:auto;border-radius:18px;border:1px solid var(--night-line);background:var(--night)}
 .film figcaption{margin:10px 2px 0;color:var(--on-night-3);font-size:13.5px}
+
+/* the Mac app */
+.app-grid{display:grid;grid-template-columns:1.05fr 1fr;gap:56px;align-items:start}
+.app-grid>div,.app-grid>figure{min-width:0}
+.app-grid h2{text-wrap:balance}.app-grid .sub{margin-bottom:24px}
+.app-grid .ticks{margin:0 0 28px}
+.know{margin:20px 0 0;padding:0;list-style:none;color:var(--ink-2);font-size:15.5px;line-height:1.5}
+.know li{margin:0 0 9px}.know b{color:var(--ink);font-weight:600}
+.mac{margin:0;position:sticky;top:90px}
+.desk{background:linear-gradient(160deg,#1D2F4A,#101B2D);border-radius:18px;padding:0 0 30px;color:var(--ink);font:500 15px/1.3 var(--sans);overflow:hidden}
+.desk .mbar{display:flex;justify-content:flex-end;gap:16px;align-items:center;background:rgba(251,243,228,.12);color:var(--on-night);padding:7px 18px;font-size:14px}
+.desk .mbar img{display:block;border-radius:5px}
+.note-c{display:flex;gap:13px;align-items:center;background:var(--paper);border-radius:16px;margin:20px 20px 0 auto;width:min(310px,calc(100% - 40px));padding:13px 16px}
+.note-c img{flex:none;border-radius:9px}.note-c b{display:block;font-weight:650}.note-c span{color:var(--ink-2)}
+.menu{background:var(--paper);border-radius:12px;margin:18px 20px 0 auto;width:min(330px,calc(100% - 40px));padding:7px;list-style:none}
+.menu li{padding:8px 12px;border-radius:7px}
+.menu li.h{font-weight:650;color:var(--ink)}
+.menu li.on{background:var(--amber);color:var(--night);font-weight:600}
+.menu li.sep{height:1px;padding:0;margin:6px 12px;background:var(--line);border-radius:0}
+.mac figcaption{margin:10px 2px 0;color:var(--ink-3);font-size:13.5px}
 
 /* how it works */
 .how{list-style:none;margin:40px 0 0;padding:0;display:grid;grid-template-columns:repeat(5,1fr);gap:34px}
@@ -273,7 +293,7 @@ details p{color:var(--ink-2);margin:10px 0 0}details p code{white-space:nowrap}
 @media (max-width:980px){.moments{grid-template-columns:1fr 1fr}.stats .row{grid-template-columns:1fr 1fr}}
 @media (max-width:860px){
   .hero-grid,.split{grid-template-columns:1fr;gap:36px}
-  .reasons,.limits,.leaves{grid-template-columns:1fr}
+  .reasons,.limits,.leaves,.app-grid{grid-template-columns:1fr}.app-grid{gap:36px}.mac{position:static}
   .pbar nav a:not(.gh){display:none}
   .hero{min-height:0;padding:56px 0 72px}
   .hero.px{flex-direction:column;align-items:stretch;padding:0 0 56px}
@@ -354,6 +374,7 @@ details p{color:var(--ink-2);margin:10px 0 0}details p code{white-space:nowrap}
       ntfs-ai <small>Windows drives, agent-ready</small>
     </a>
     <nav aria-label="ntfs-ai">
+      <a href="#mac-app">Mac app</a>
       <a href="#agents">AI agents</a>
       <a href="#safety">Safety</a>
       <a href="#install">Install</a>
@@ -399,7 +420,7 @@ curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-li
   sudo tar -xz -C /usr/local/bin ./ntfs-ai</pre><button class="copy" data-event="install Linux" data-copy="sudo mkdir -p /usr/local/bin&#10;curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-linux-x86_64.tar.gz |&#10;  sudo tar -xz -C /usr/local/bin ./ntfs-ai">Copy</button></div></div></div>
           <div class="panel" role="tabpanel" id="p-src" aria-labelledby="t-src" hidden><pre>git clone https://github.com/abe238/ntfs-ai
 cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git clone https://github.com/abe238/ntfs-ai&#10;cargo install --locked --path ntfs-ai">Copy</button></div>
-          <small>One file. No kernel extension, no driver to approve. Checksums are on the <a href="https://github.com/abe238/ntfs-ai/releases">releases page</a>.</small>
+          <small>Rather click than type? <a href="#mac-app">Get the Mac app</a>. This is the command line, for your agent: one file, no kernel extension, no driver. Checksums are on the <a href="https://github.com/abe238/ntfs-ai/releases">releases page</a>.</small>
         </div>
         <div class="ctas">
           <a class="btn amber" href="https://github.com/abe238/ntfs-ai">Get it on GitHub</a>
@@ -416,7 +437,7 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
   <div class="wrap">
     <div class="row">
       <div><b>Free</b><span>and open source, for Mac and Linux. No license fee, no subscription.</span></div>
-      <div><b>0</b><span>drivers or kernel extensions. Nothing to approve after a macOS update.</span></div>
+      <div><b>0</b><span>drivers or kernel extensions to install.</span></div>
       <div><b>Every byte</b><span>of every file it copies onto a drive is read back and checked before it says done.</span></div>
       <div><b>AI-ready</b><span>Claude Code, Codex and other agents run it out of the box.</span></div>
     </div>
@@ -441,6 +462,47 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
 <section class="band band-mem px" aria-label="Decades of memories, still on the drive.">
   <div class="px-stage" aria-hidden="true"><div class="px-plate" data-speed="0.16"><img src="assets/img/memories-2400.webp" srcset="assets/img/memories-1200.webp 1200w, assets/img/memories-2400.webp 2400w" sizes="108vw" width="2400" height="1350" alt="" loading="lazy"></div></div>
   <div class="band-copy" data-speed="-0.05"><h2>Decades of memories, still on the drive.</h2><p>The birthday videos, the road-trip photos, the recipe your mom typed up in 2004. Your agent can find them for you.</p></div>
+</section>
+
+<section id="mac-app">
+  <div class="wrap drift app-grid">
+    <div>
+      <p class="eyebrow">The Mac app</p>
+      <h2>Plug it in. Click. There it is.</h2>
+      <p class="sub">Plug in a Windows drive, click the notice, and it opens in Finder. The app is for you. The command line is for your agent.</p>
+      <ul class="ticks light">
+        <li><b>It lives in your menu bar.</b> Every Windows drive you plug in shows up there by name.</li>
+        <li><b>Look without worry.</b> Drives open read-only unless you choose editing.</li>
+        <li><b>The careful parts are one click too.</b> Check a drive's health, undo the last batch, and eject safely.</li>
+      </ul>
+      <div class="install"><div class="panel"><pre>curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-app-macos.tar.gz |
+  tar -xz -C /Applications &amp;&amp; open /Applications/ntfs-ai.app</pre><button class="copy" data-event="install Mac app" data-copy="curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-app-macos.tar.gz |&#10;  tar -xz -C /Applications &amp;&amp; open /Applications/ntfs-ai.app">Copy</button></div></div>
+      <ul class="know">
+        <li><b>Your password, each time.</b> macOS asks for it whenever you open a drive.</li>
+        <li><b>One switch, the first time.</b> Turn on ntfs-ai in System Settings &gt; Privacy &amp; Security &gt; Full Disk Access. The app takes you there. After each update, remove it from that list and add it again.</li>
+        <li><b>Use the command above, not your browser.</b> The app isn't signed with an Apple Developer ID, so macOS blocks a browser download.</li>
+        <li><b>Editing in Finder is still a preview.</b> Files you delete there are gone for good.</li>
+        <li><b>Needs macOS 13 or later.</b> An Intel build is included, but it hasn't been tested on an Intel Mac.</li>
+      </ul>
+    </div>
+    <figure class="mac">
+      <div class="desk" role="img" aria-label="The app on a Mac. A notice says: OLD PC is ready. Open it in Finder? Below it, the menu for OLD PC, 500 GB, Healthy, offers Open in Finder, Open with Editing (Preview), Check Health, Undo Last Changes and Eject Safely.">
+        <div class="mbar"><img src="assets/img/logo-32.png" width="20" height="20" alt=""><span>9:41</span></div>
+        <div class="note-c"><img src="assets/img/logo-64.png" width="40" height="40" alt=""><div><b>OLD PC is ready.</b><span>Open it in Finder?</span></div></div>
+        <ul class="menu">
+          <li class="h">OLD PC, 500 GB: Healthy</li>
+          <li class="sep"></li>
+          <li class="on">Open in Finder</li>
+          <li>Open with Editing (Preview)...</li>
+          <li>Check Health</li>
+          <li>Undo Last Changes...</li>
+          <li class="sep"></li>
+          <li>Eject Safely</li>
+        </ul>
+      </div>
+      <figcaption>An illustration of the notice and the drive's menu.</figcaption>
+    </figure>
+  </div>
 </section>
 
 <section id="agents" class="agents">
@@ -527,7 +589,7 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
     <p class="eyebrow">Install</p>
     <h2>Three steps.</h2>
     <div class="steps">
-      <div class="step"><div><p>Get it. On a Mac, Apple silicon or Intel:</p>
+      <div class="step"><div><p>Get the command line. (For clicks instead, <a href="#mac-app">get the Mac app</a>.) On a Mac:</p>
 <pre>sudo mkdir -p /usr/local/bin
 curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-macos-universal.tar.gz |
   sudo tar -xz -C /usr/local/bin ./ntfs-ai</pre>
@@ -535,9 +597,8 @@ curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-ma
       <div class="step"><div><p>Teach your agent. One command adds the skill for Claude Code, Codex, OpenCode, pi, Kiro and Antigravity:</p>
 <pre>ntfs-ai skill install</pre></div></div>
       <div class="step"><div><p>Plug in an old drive and ask your agent. Or do it yourself:</p>
-<pre>diskutil unmount /dev/disk4s1
-sudo ntfs-ai mount /dev/disk4s1      # browse in Finder, read-only
-sudo ntfs-ai info /dev/disk4s1       # label, serial, free space</pre></div></div>
+<pre>ntfs-ai drives              # the Windows drives plugged in, by name
+ntfs-ai open "OLD PC"       # browse it in Finder, read-only</pre></div></div>
     </div>
   </div>
 </section>
@@ -552,25 +613,25 @@ sudo ntfs-ai info /dev/disk4s1       # label, serial, free space</pre></div></di
       <div class="ref-in">
         <p class="usage"><s>$ </s>ntfs-ai help</p>
         <p class="usage"><span>usage:</span> ntfs-ai [<em>--json</em>] [<em>--dry-run</em>] [<em>--allow-device</em> <em>--expect-serial</em> <i>&lt;serial&gt;</i>] <b>&lt;command&gt;</b> <i>&lt;volume&gt;</i> [args]</p>
-        <p class="note">&lt;volume&gt; is an unmounted partition such as /dev/disk4s1 (needs sudo), or an NTFS image file.</p>
+        <p class="note">&lt;volume&gt; is the drive's name, such as "OLD PC", its partition, such as /dev/disk4s1, or an NTFS image file. Real drives need sudo, and to be unmounted first: diskutil unmount "OLD PC".</p>
         <h3>READ THE DRIVE (changes nothing)</h3>
         <dl>
-          <div><dt><code><b>info</b> <i>&lt;volume&gt;</i></code></dt><dd>label, serial number, size, free space<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> info /dev/disk4s1</code></dd></div>
-          <div><dt><code><b>ls</b> <i>&lt;volume&gt;</i> [path] [<em>-l</em>]</code></dt><dd>list a folder<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> ls /dev/disk4s1 "/My Pictures" <span class="nb">-l</span></code></dd></div>
-          <div><dt><code><b>find</b> <i>&lt;volume&gt;</i> [dir] [<em>--ext</em> jpg,png] [<em>--name</em> <i>&lt;glob&gt;</i>] [<em>--newer</em> <i>&lt;date&gt;</i>] [<em>--older</em> <i>&lt;date&gt;</i>] [<em>--min-size</em> <i>&lt;n&gt;</i>] [<em>--type</em> f|d]</code></dt><dd>find files anywhere under a folder<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> find /dev/disk4s1 / <span class="nb">--ext</span> jpg,jpeg <span class="nb">--newer</span> 2000 <span class="nb">--older</span> 2010</code></dd></div>
-          <div><dt><code><b>get</b> <i>&lt;volume&gt;</i> <i>&lt;ntfs-path&gt;</i> <i>&lt;local&gt;</i></code></dt><dd>copy a file to your computer; never overwrites<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> get /dev/disk4s1 "/My Pictures/beach.jpg" ~/Pictures/beach.jpg</code></dd></div>
-          <div><dt><code><b>windows-ready</b> <i>&lt;volume&gt;</i> [<em>--plan</em> <i>&lt;file&gt;</i>]</code></dt><dd>will Windows open it cleanly? lists any problems; --plan writes a batch file that fixes what it can<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> windows-ready /dev/disk4s1 <span class="nb">--plan</span> fixes.txt</code></dd></div>
+          <div><dt><code><b>info</b> <i>&lt;volume&gt;</i></code></dt><dd>label, serial number, size, free space<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> info "OLD PC"</code></dd></div>
+          <div><dt><code><b>ls</b> <i>&lt;volume&gt;</i> [path] [<em>-l</em>]</code></dt><dd>list a folder<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> ls "OLD PC" "/My Pictures" <span class="nb">-l</span></code></dd></div>
+          <div><dt><code><b>find</b> <i>&lt;volume&gt;</i> [dir] [<em>--ext</em> jpg,png] [<em>--name</em> <i>&lt;glob&gt;</i>] [<em>--newer</em> <i>&lt;date&gt;</i>] [<em>--older</em> <i>&lt;date&gt;</i>] [<em>--min-size</em> <i>&lt;n&gt;</i>] [<em>--type</em> f|d]</code></dt><dd>find files anywhere under a folder<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> find "OLD PC" / <span class="nb">--ext</span> jpg,jpeg <span class="nb">--newer</span> 2000 <span class="nb">--older</span> 2010</code></dd></div>
+          <div><dt><code><b>get</b> <i>&lt;volume&gt;</i> <i>&lt;ntfs-path&gt;</i> <i>&lt;local&gt;</i></code></dt><dd>copy a file to your computer; never overwrites<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> get "OLD PC" "/My Pictures/beach.jpg" ~/Pictures/beach.jpg</code></dd></div>
+          <div><dt><code><b>windows-ready</b> <i>&lt;volume&gt;</i> [<em>--plan</em> <i>&lt;file&gt;</i>]</code></dt><dd>will Windows open it cleanly? lists any problems; --plan writes a batch file that fixes what it can<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> windows-ready "OLD PC" <span class="nb">--plan</span> fixes.txt</code></dd></div>
           <div><dt><code><b>streams</b> <i>&lt;volume&gt;</i> <i>&lt;path&gt;</i></code></dt><dd>list a file's hidden named streams</dd></div>
           <div><dt><code><b>owner</b> <i>&lt;volume&gt;</i> <i>&lt;path&gt;</i></code></dt><dd>Windows owner, group and permissions</dd></div>
           <div><dt><code><b>changes</b> <i>&lt;volume&gt;</i> [<em>--since</em> <i>&lt;usn&gt;</i>] [<em>--limit</em> <i>&lt;n&gt;</i>]</code></dt><dd>the drive's change journal: what changed, when, why</dd></div>
         </dl>
         <h3>CHANGE THE DRIVE (add --dry-run to preview)</h3>
         <dl>
-          <div><dt><code><b>put</b> <i>&lt;volume&gt;</i> <i>&lt;local&gt;</i> <i>&lt;ntfs-path&gt;</i></code></dt><dd>copy a file on, then read it back and check every byte<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> <span class="nb">--dry-run</span> put /dev/disk4s1 trip.mov /Videos/trip.mov</code></dd></div>
+          <div><dt><code><b>put</b> <i>&lt;volume&gt;</i> <i>&lt;local&gt;</i> <i>&lt;ntfs-path&gt;</i></code></dt><dd>copy a file on, then read it back and check every byte<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> <span class="nb">--dry-run</span> put "OLD PC" trip.mov /Videos/trip.mov</code></dd></div>
           <div><dt><code><b>mkdir</b> <i>&lt;volume&gt;</i> <i>&lt;ntfs-path&gt;</i></code></dt><dd>make a folder</dd></div>
-          <div><dt><code><b>mv</b> <i>&lt;volume&gt;</i> <i>&lt;old&gt;</i> <i>&lt;new&gt;</i></code></dt><dd>rename or move<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> <span class="nb">--dry-run</span> mv /dev/disk4s1 /IMG_0412.JPG /Photos/beach.jpg</code></dd></div>
+          <div><dt><code><b>mv</b> <i>&lt;volume&gt;</i> <i>&lt;old&gt;</i> <i>&lt;new&gt;</i></code></dt><dd>rename or move<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> <span class="nb">--dry-run</span> mv "OLD PC" /IMG_0412.JPG /Photos/beach.jpg</code></dd></div>
           <div><dt><code><b>rm</b> <i>&lt;volume&gt;</i> <i>&lt;ntfs-path&gt;</i></code></dt><dd>delete a file or an empty folder; permanent</dd></div>
-          <div><dt><code><b>batch</b> <i>&lt;volume&gt;</i> [file|-]</code></dt><dd>run a list of changes; every line is checked before the first write<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> <span class="nb">--dry-run</span> batch /dev/disk4s1 plan.txt</code></dd></div>
+          <div><dt><code><b>batch</b> <i>&lt;volume&gt;</i> [file|-]</code></dt><dd>run a list of changes; every line is checked before the first write<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> <span class="nb">--dry-run</span> batch "OLD PC" plan.txt</code></dd></div>
           <div><dt><code><b>undo</b> <i>&lt;volume&gt;</i></code></dt><dd>reverse the last batch, where it can be reversed</dd></div>
           <div><dt><code><b>label</b> <i>&lt;volume&gt;</i> <i>&lt;new-label&gt;</i></code></dt><dd>rename the drive</dd></div>
           <div><dt><code><b>touch</b> <i>&lt;volume&gt;</i> <i>&lt;path&gt;</i> <em>--mtime</em> <i>&lt;unix-seconds&gt;</i></code></dt><dd>set a file's date</dd></div>
@@ -580,9 +641,9 @@ sudo ntfs-ai info /dev/disk4s1       # label, serial, free space</pre></div></di
         <h3>FIND AND OPEN A DRIVE</h3>
         <dl>
           <div><dt><code><b>drives</b></code></dt><dd>list the NTFS drives plugged in (macOS)<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> drives</code></dd></div>
-          <div><dt><code><b>open</b> <i>&lt;device&gt;</i> [<em>--write</em>]</code></dt><dd>show a drive in Finder in one step (macOS); read-only unless --write (preview)<code class="ex"><s aria-hidden="true">$ </s><span class="nb">ntfs-ai</span> open /dev/disk4s1</code></dd></div>
+          <div><dt><code><b>open</b> <i>&lt;drive&gt;</i> [<em>--write</em>]</code></dt><dd>show a drive in Finder in one step (macOS); read-only unless --write (preview)<code class="ex"><s aria-hidden="true">$ </s><span class="nb">ntfs-ai</span> open "OLD PC"</code></dd></div>
           <div><dt><code><b>autostart</b> install|uninstall|status</code></dt><dd>when you plug in an NTFS drive, show a notice with the open command to run (macOS)<code class="ex"><s aria-hidden="true">$ </s><span class="nb">ntfs-ai</span> autostart install</code></dd></div>
-          <div><dt><code><b>mount</b> <i>&lt;volume&gt;</i> [mountpoint] [<em>--write</em>]</code></dt><dd>show the drive in Finder; read-only unless --write (preview)<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> mount /dev/disk4s1</code></dd></div>
+          <div><dt><code><b>mount</b> <i>&lt;volume&gt;</i> [mountpoint] [<em>--write</em>]</code></dt><dd>show the drive in Finder; read-only unless --write (preview)<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> mount "OLD PC"</code></dd></div>
         </dl>
         <h3>CHECK AND RESCUE</h3>
         <dl>
@@ -649,7 +710,8 @@ line 1: undone (remove directory /Photos/2004)</span>
         <tr><th>Read Windows drives</th><td class="us">Yes</td><td>Yes</td><td>Yes</td></tr>
         <tr><th>Write to them</th><td class="us">Yes</td><td>Yes</td><td>No</td></tr>
         <tr><th>Built for AI agents: skills, JSON, dry run, batch undo</th><td class="us">Yes</td><td>No</td><td>No</td></tr>
-        <tr><th>Opens in Finder automatically</th><td class="us">Preview</td><td>Yes</td><td>Read-only</td></tr>
+        <tr><th>Opens in Finder</th><td class="us">One click and your password</td><td>Automatically</td><td>Automatically, read-only</td></tr>
+        <tr><th>Edit files in Finder</th><td class="us">Preview</td><td>Yes</td><td>No</td></tr>
         <tr><th>Writes compressed, EFS or BitLocker files</th><td class="us">No</td><td>Yes</td><td>No</td></tr>
         <tr><th>Open source</th><td class="us">Yes</td><td>No</td><td>No</td></tr>
         <tr><th>Cost</th><td class="us">Free</td><td>Paid license or subscription</td><td>Free</td></tr>
@@ -666,7 +728,7 @@ line 1: undone (remove directory /Photos/2004)</span>
     <details><summary>Can I undo it?</summary><p>Yes, for the last batch of moves, renames, new folders and copies: <code>ntfs-ai undo</code>. Deletes are permanent, and the dry run tells you which lines can't be undone before you agree.</p></details>
     <details><summary>Do I need a Windows PC?</summary><p>Usually not. The exception is a drive Windows left hibernated, or one that needs a repair. ntfs-ai won't write to it until Windows has finished with it, and it tells you exactly what to run there.</p></details>
     <details><summary>Will my photos be uploaded?</summary><p>Not by ntfs-ai. It sends nothing. Your AI agent does send what it reads to its model, such as file names. <a href="#privacy">Here's exactly what leaves your computer</a>.</p></details>
-    <details><summary>Do I have to know any commands?</summary><p>No. Install it, run <code>ntfs-ai skill install</code> once, then ask your agent in plain words. Claude Code, Codex, OpenCode, pi, Kiro and Antigravity all learn it that way.</p></details>
+    <details><summary>Do I have to know any commands?</summary><p>No. On a Mac, <a href="#mac-app">the app</a> is all clicks once it's installed. For the bigger jobs, run <code>ntfs-ai skill install</code> once, then ask your agent in plain words. Claude Code, Codex, OpenCode, pi, Kiro and Antigravity all learn it that way.</p></details>
     <details><summary>My drive is failing. Can it help?</summary><p>If it clicks, grinds or keeps dropping out and the files matter, stop and talk to a data recovery service first. Every extra read can make it worse. If it still reads, <code>ntfs-ai rescue</code> copies every readable byte to an image file, so you can work from the copy.</p></details>
   </div>
 </section>
@@ -794,22 +856,22 @@ if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
 </script>
 <script>
 (function(){
-  var V='/dev/disk4s1', S='--allow-device --expect-serial 1A2B3C4D5E6F7081';
+  var V='"OLD PC"', D='/dev/disk4s1', S='--allow-device --expect-serial 1A2B3C4D5E6F7081';
   var R=[
    ['Find every photo from the 2000s on my old drive and copy them to my Mac.',
-    ['$ ntfs-ai --json find /dev/disk4s1 / --ext jpg,jpeg --newer 2000 --older 2010 --type f','# 1,284 photos from 2000 to 2009, mostly in /My Pictures','# dates are file-modified dates, so copied photos may show the copy date','$ ntfs-ai get /dev/disk4s1 "/My Pictures/2004/beach.jpg" ~/Pictures/Recovered/2004/beach.jpg','# ...one get per photo; reading never changes the drive, and it never overwrites a file on your Mac'],
+    ['$ ntfs-ai --json find "OLD PC" / --ext jpg,jpeg --newer 2000 --older 2010 --type f','# 1,284 photos from 2000 to 2009, mostly in /My Pictures','# dates are file-modified dates, so copied photos may show the copy date','$ ntfs-ai get "OLD PC" "/My Pictures/2004/beach.jpg" ~/Pictures/Recovered/2004/beach.jpg','# ...one get per photo; reading never changes the drive, and it never overwrites a file on your Mac'],
     ['> Your drive "OLD PC" has 1,284 photos from 2000 to 2009, mostly in My Pictures. I\'ll copy them to Pictures/Recovered on your Mac. Nothing on the drive will change. Go ahead?','you > Yes.','> Done. All 1,284 photos are in Pictures/Recovered, sorted by year. The drive is untouched.']],
    ['Find the videos I forgot I had and copy them to my Mac.',
     ['$ ntfs-ai --json find '+V+' / --ext avi,mpg,mov,mp4,wmv --type f','# 213 videos, 96 GB, oldest from 2001','$ ntfs-ai get '+V+' "/Old PC/Videos/wedding.avi" ~/Movies/wedding.avi','# ...one get per video; it never overwrites a file on your Mac','> Copied 213 videos to ~/Movies/From old drive.'],
     ['> I found 213 videos, 96 GB, the oldest from 2001. Want them all in Movies/From old drive?','you > Yes, all of them.','> Done. They\'re in Movies/From old drive, and nothing on your Mac was overwritten.']],
    ['Sort twenty years of photos on this drive into folders by year.',
-    ['$ ntfs-ai --json find '+V+' / --ext jpg,jpeg,heic --type f','# 2,964 photos, each with its file date','# writes plan.txt: mkdir /Photos, mkdir /Photos/2009, ..., then one mv per photo','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would create directory /Photos','line 2: would create directory /Photos/2009','line 22: would move /IMG_0412.JPG to /Photos/2009/IMG_0412.JPG','...','2,985 lines checked; nothing written','> Nothing written yet. Go ahead?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 2,985 lines; to reverse it: ntfs-ai undo '+V,'> Done. Not happy with it? One undo puts it all back.'],
+    ['$ ntfs-ai --json find '+V+' / --ext jpg,jpeg,heic --type f','# 2,964 photos, each with its file date','# writes plan.txt: mkdir /Photos, mkdir /Photos/2009, ..., then one mv per photo','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would create directory /Photos','line 2: would create directory /Photos/2009','line 22: would move /IMG_0412.JPG to /Photos/2009/IMG_0412.JPG','...','2,985 lines checked; nothing written','> Nothing written yet. Go ahead?','you > Yes.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 2,985 lines; to reverse it: ntfs-ai undo '+D,'> Done. Not happy with it? One undo puts it all back.'],
     ['> I can put your 2,964 photos into one folder per year. I\'ve checked every move first, and nothing is written yet. Go ahead?','you > Yes.','> Done. Not happy with it? One undo puts it all back.']],
    ['Tell me what\'s on more than one of my old backup drives.',
-    ['$ ntfs-ai --json find /dev/disk4s1 / --type f > a.json','$ ntfs-ai --json find /dev/disk5s1 / --type f > b.json','# ...one find per drive, nothing written','# compare names and sizes across drives','> 41,207 files are on two or more drives (318 GB).','> The full list is in duplicates.csv.'],
+    ['$ ntfs-ai --json find "OLD PC" / --type f > a.json','$ ntfs-ai --json find "BACKUP 2" / --type f > b.json','# ...one find per drive, nothing written','# compare names and sizes across drives','> 41,207 files are on two or more drives (318 GB).','> The full list is in duplicates.csv.'],
     ['> I compared the files on each drive by name and size, without changing anything. 41,207 files are on two or more drives (318 GB).','> The full list is in duplicates.csv.']],
    ['Rename the camera files in /DCIM to names I can read.',
-    ['$ ntfs-ai --json find '+V+' /DCIM --ext jpg --type f','# 812 photos, named from their file dates','# writes plan.txt: one mv per photo','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would move /DCIM/IMG_0412.JPG to /DCIM/2009-07-04 0412.jpg','...','812 lines checked; nothing written','you > Do it.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 812 lines; to reverse it: ntfs-ai undo '+V],
+    ['$ ntfs-ai --json find '+V+' /DCIM --ext jpg --type f','# 812 photos, named from their file dates','# writes plan.txt: one mv per photo','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1: would move /DCIM/IMG_0412.JPG to /DCIM/2009-07-04 0412.jpg','...','812 lines checked; nothing written','you > Do it.','$ ntfs-ai '+S+' batch '+V+' plan.txt','batch done: 812 lines; to reverse it: ntfs-ai undo '+D],
     ['> I\'ll name your 812 camera photos from their dates, like 2009-07-04 0412.jpg. Here\'s the list. Nothing is renamed yet.','you > Do it.','> Done. If you don\'t like the names, one undo puts them back.']],
    ['Delete the old .mp3s in the Music folder. I don\'t want them anymore.',
     ['$ ntfs-ai --json find '+V+' /Music --ext mp3 --type f','# 3,402 files, 14 GB','# writes plan.txt: one rm per song','$ ntfs-ai --dry-run batch '+V+' plan.txt','line 1 can\'t be undone (rm)','…','line 1: would remove /Music/track01.mp3','…','3,402 lines checked; nothing written','you > Delete them.','$ ntfs-ai '+S+' batch '+V+' plan.txt','line 1 can\'t be undone (rm)','…','line 1 ok: rm /Music/track01.mp3','…','batch done: 3,402 lines; none can be undone'],
