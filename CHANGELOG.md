@@ -6,6 +6,10 @@
   alert. It appears when you plug in a Windows drive and leaves by itself.
 - Every message is rewritten in plain words, with the technical text behind Details. It asks a question only
   before something changes on the drive.
+- Builds are signed with one lasting key, so macOS keeps the Full Disk Access you gave when the app updates.
+  Coming from 0.2.0, remove the old ntfs-ai from that list and add the new one, one last time.
+- Fixed: quitting the app cut off a drive that was still open. Quit now waits until you eject it.
+- Fixed: macOS kept asking whether ntfs-ai may use removable volumes.
 - Fixed: a damaged drive showed raw program text, a repair that was not enough was titled "Done", and the
   advice for unfinished Windows changes contradicted itself.
 

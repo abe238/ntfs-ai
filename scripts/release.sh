@@ -25,6 +25,8 @@ if [ "$PUBLISH" = 1 ]; then
   ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null || die "$TAG is already released"
 fi
 
+. scripts/sign.sh
+[ "$SIGN" != "-" ] || die "the \"$SIGN_NAME\" key is not in the keychain: every user would have to allow the app again"
 rm -rf "$OUT"
 mkdir -p "$OUT/app"
 # Panic messages hold source paths: keep this Mac's user name out of the downloads.
@@ -47,11 +49,11 @@ pack() {
 }
 R="$CARGO_TARGET_DIR"
 lipo -create -output "$OUT/ntfs-ai" "$R/aarch64-apple-darwin/release/ntfs-ai" "$R/x86_64-apple-darwin/release/ntfs-ai"
-codesign --force --sign - "$OUT/ntfs-ai"
+sign --identifier com.ntfs-ai.cli "$OUT/ntfs-ai"
 scripts/build-app.sh --cli "$OUT/ntfs-ai" --out "$OUT/app"
 strip -S "$OUT/app/ntfs-ai.app/Contents/MacOS/ntfs-ai-app"
-codesign --force --sign - "$OUT/app/ntfs-ai.app/Contents/MacOS/ntfs-ai-app"
-codesign --force --sign - "$OUT/app/ntfs-ai.app"
+sign "$OUT/app/ntfs-ai.app/Contents/MacOS/ntfs-ai-app"
+sign "$OUT/app/ntfs-ai.app"
 scripts/build-app.sh --check --out "$OUT/app"
 # No version in the names: the README links releases/latest/download.
 pack ntfs-ai-macos-universal "$OUT/ntfs-ai"

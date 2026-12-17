@@ -5,6 +5,7 @@
 # Without --cli the Rust binary is built for both Mac architectures and joined with lipo.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/sign.sh
 OUT=target/app; CLI=""; CHECK=0; STUB=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -78,9 +79,9 @@ done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/ntfs-ai.icns"
 rm -rf "$(dirname "$ICONSET")"
 
-# 5. ad-hoc signature, inside out
-codesign --force --sign - "$APP/Contents/MacOS/ntfs-ai-cli"
-codesign --force --sign - "$APP/Contents/MacOS/ntfs-ai-app"
-codesign --force --sign - "$APP"
+# 5. signature, inside out
+sign --identifier com.ntfs-ai.cli "$APP/Contents/MacOS/ntfs-ai-cli"
+sign "$APP/Contents/MacOS/ntfs-ai-app"
+sign "$APP"
 echo "built $APP"
 check
