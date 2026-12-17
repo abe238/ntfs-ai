@@ -110,3 +110,6 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    drive are remembered (`Pin::failed`), apart from what the engine refuses. A drive's name can pass
    to the next one plugged in between two steps of one command. The facade's `Error` carries the
    engine's `Kind`, so callers need not read the message.
+19. `Stat::sequence` (src/read.rs) and `Attr::sequence` (src/facade.rs): a lookup by path also gives the
+   record's sequence number. A record number alone names whichever file has the record now, so a file
+   handle or an undo log kept past a delete could reach the file that took its place.

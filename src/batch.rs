@@ -254,7 +254,7 @@ fn raw_stat(dev: &str, path: &str) -> BoxResult<(u64, fs_ntfs::read::Stat)> {
 /// Run one line, reading first what its undo needs.
 fn step(fs: &Filesystem, dev: &str, l: &Line) -> BoxResult<Undo> {
     let a = &l.args;
-    let rec = |p: &str| -> BoxResult<u64> { Ok(fs.stat(p)?.file_record_number) };
+    let rec = |p: &str| -> BoxResult<Rec> { Ok(Rec::of(&fs.stat(p)?)) };
     if matches!(l.cmd.as_str(), "mkdir" | "put" | "mv" | "rm") {
         rust_engine::exec(fs, &l.cmd, dev, a, false).map_err(extras_write::no_such)?;
         return Ok(match l.cmd.as_str() {
@@ -268,12 +268,12 @@ fn step(fs: &Filesystem, dev: &str, l: &Line) -> BoxResult<Undo> {
     let before = match &op {
         Op::Touch { path, mtime, created } => {
             let (rec, st) = raw_stat(dev, path).map_err(extras_write::no_such)?;
-            Undo::Times { path: path.clone(), rec, mtime: mtime.map(|_| st.modified_nt), created: created.map(|_| st.created_nt) }
+            Undo::Times { path: path.clone(), rec: Rec { no: rec, seq: Some(st.sequence) }, mtime: mtime.map(|_| st.modified_nt), created: created.map(|_| st.created_nt) }
         }
         Op::Attrib { path, add, remove } => {
             let st = fs.stat(path).map_err(|e| extras_write::no_such(e.into()))?;
             let changed = add | remove;
-            Undo::Attrib { path: path.clone(), rec: st.file_record_number, add: st.attributes & changed, remove: changed & !st.attributes }
+            Undo::Attrib { path: path.clone(), rec: Rec::of(&st), add: st.attributes & changed, remove: changed & !st.attributes }
         }
         Op::Label(_) => Undo::Label { label: fs.volume_info()?.volume_name },
         _ => Undo::Never,
@@ -535,14 +535,40 @@ fn plan(fs: &Filesystem, dev: &str, sim: &mut Sim, l: &Line, put_bytes: &mut u64
 // ---------------------------------------------------------------------------
 // The undo log and `undo`.
 
+/// Which file an undo is for: its record on the drive, and the record's sequence number,
+/// which is another once the record is another file's. None in a log of 0.2 and before.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rec {
+    no: u64,
+    seq: Option<u16>,
+}
+
+impl Rec {
+    fn of(a: &Attr) -> Rec {
+        Rec { no: a.file_record_number, seq: Some(a.sequence) }
+    }
+
+    fn is(&self, a: &Attr) -> bool {
+        a.file_record_number == self.no && self.seq.is_none_or(|s| s == a.sequence)
+    }
+}
+
+/// As the undo log has it, after `"rec":`.
+impl std::fmt::Display for Rec {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}", self.no)?;
+        self.seq.map_or(Ok(()), |s| write!(f, ",\"seq\":{s}"))
+    }
+}
+
 /// How to reverse one line. Every path-based undo names the file record it
 /// expects, so it never acts on a different file that took the name since.
 enum Undo {
-    Rmdir { path: String, rec: u64 },
-    Unlink { path: String, rec: u64 },
-    Mv { from: String, to: String, rec: u64 },
-    Times { path: String, rec: u64, mtime: Option<u64>, created: Option<u64> },
-    Attrib { path: String, rec: u64, add: u32, remove: u32 },
+    Rmdir { path: String, rec: Rec },
+    Unlink { path: String, rec: Rec },
+    Mv { from: String, to: String, rec: Rec },
+    Times { path: String, rec: Rec, mtime: Option<u64>, created: Option<u64> },
+    Attrib { path: String, rec: Rec, add: u32, remove: u32 },
     Label { label: String },
     Never,
 }
@@ -576,12 +602,13 @@ impl Step {
         let get = |k: &str| m.get(k).cloned();
         let num = |k: &str| m.get(k).and_then(|v| v.parse::<u64>().ok());
         let path = || get("path");
+        let rec = || Some(Rec { no: num("rec")?, seq: num("seq").and_then(|s| s.try_into().ok()) });
         let undo = match get("undo")?.as_str() {
-            "rmdir" => Undo::Rmdir { path: path()?, rec: num("rec")? },
-            "unlink" => Undo::Unlink { path: path()?, rec: num("rec")? },
-            "mv" => Undo::Mv { from: get("from")?, to: get("to")?, rec: num("rec")? },
-            "times" => Undo::Times { path: path()?, rec: num("rec")?, mtime: num("mtime"), created: num("created") },
-            "attrib" => Undo::Attrib { path: path()?, rec: num("rec")?, add: u32::try_from(num("add")?).ok()?, remove: u32::try_from(num("remove")?).ok()? },
+            "rmdir" => Undo::Rmdir { path: path()?, rec: rec()? },
+            "unlink" => Undo::Unlink { path: path()?, rec: rec()? },
+            "mv" => Undo::Mv { from: get("from")?, to: get("to")?, rec: rec()? },
+            "times" => Undo::Times { path: path()?, rec: rec()?, mtime: num("mtime"), created: num("created") },
+            "attrib" => Undo::Attrib { path: path()?, rec: rec()?, add: u32::try_from(num("add")?).ok()?, remove: u32::try_from(num("remove")?).ok()? },
             "label" => Undo::Label { label: get("label")? },
             "none" => Undo::Never,
             _ => return None,
@@ -728,9 +755,9 @@ impl UndoLog {
 
 /// Whether `u` can be reversed on the volume as `sim` sees it, and what reversing it does.
 fn undo_check(sim: &Sim, u: &Undo) -> Result<String, String> {
-    let same = |path: &str, rec: u64| -> Result<bool, String> {
+    let same = |path: &str, rec: Rec| -> Result<bool, String> {
         match sim.look(path) {
-            At::Real(a) if a.file_record_number == rec => Ok(a.file_type == FileType::Directory),
+            At::Real(a) if rec.is(&a) => Ok(a.file_type == FileType::Directory),
             At::Gone => Err(format!("{path} is not there any more")),
             _ => Err(format!("{path} is a different file now")),
         }
@@ -919,6 +946,53 @@ mod tests {
         done.unwrap();
     }
 
+    /// A file deleted since the batch, and another that got its name and its record.
+    #[test]
+    fn an_undo_leaves_the_file_that_took_the_record() {
+        let _one = rust_engine::ONE_SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        let root = crate::invoker::sys::PretendRoot::new("undo-reuse");
+        let img = root.0.with_extension("img");
+        let vol = img.to_str().unwrap();
+        std::fs::File::create(&img).unwrap().set_len(16 << 20).unwrap();
+        let done = (|| -> BoxResult<()> {
+            extras_write::format(vol, &[], false, false, None)?;
+            let serial = crate::boot_serial(vol)?;
+            let log = UndoLog::path(&serial);
+            let script = root.0.join("batch.txt");
+            let batch = |text: &str| {
+                root.open(|| std::fs::write(&script, text))?;
+                run(vol, &[script.to_string_lossy().into_owned()], false, &serial)
+            };
+            let replace = || -> BoxResult<()> {
+                let fs = Filesystem::mount_rw(vol)?;
+                let was = fs.stat("/A")?.file_record_number;
+                fs.remove("/A")?;
+                fs.mkdir("/", "A")?;
+                assert_eq!(fs.stat("/A")?.file_record_number, was, "the record was not used again, so this shows nothing");
+                Ok(())
+            };
+            batch("mkdir /A\n")?;
+            replace()?;
+            let e = undo(vol, &[], false, &serial).unwrap_err();
+            assert_eq!(ux::error_code(e.as_ref()), "undo_incomplete");
+            assert!(Filesystem::mount(vol)?.stat("/A").is_ok());
+
+            // A log of 0.2 and before has no sequence number: it still loads, and goes by the record alone.
+            Filesystem::mount_rw(vol)?.remove("/A")?;
+            batch("mkdir /A\n")?;
+            root.open(|| -> BoxResult<()> {
+                let text = std::fs::read_to_string(&log)?;
+                let (start, rest) = text.split_once(",\"seq\":").unwrap_or((&text, ""));
+                Ok(std::fs::write(&log, format!("{start}{}", rest.trim_start_matches(|c: char| c.is_ascii_digit())))?)
+            })?;
+            undo(vol, &[], false, &serial)?;
+            assert!(Filesystem::mount(vol)?.stat("/A").is_err());
+            Ok(())
+        })();
+        std::fs::remove_file(&img).unwrap();
+        done.unwrap();
+    }
+
     #[test]
     fn words_quotes_and_escapes() {
         let w = |s: &str| words(s).unwrap();
@@ -932,11 +1006,11 @@ mod tests {
 
     #[test]
     fn flat_round_trips_a_step() {
-        let st = Step { line: 7, cmd: "mv \"/a b\" /c\\d\t".into(), undo: Undo::Times { path: "/Mamá's\n".into(), rec: 42, mtime: Some(1), created: None } };
+        let st = Step { line: 7, cmd: "mv \"/a b\" /c\\d\t".into(), undo: Undo::Times { path: "/Mamá's\n".into(), rec: Rec { no: 42, seq: Some(7) }, mtime: Some(1), created: None } };
         let back = Step::from_json(&st.to_json()).unwrap();
         assert_eq!((back.line, back.cmd.as_str()), (7, "mv \"/a b\" /c\\d\t"));
         let Undo::Times { path, rec, mtime, created } = back.undo else { panic!() };
-        assert_eq!((path.as_str(), rec, mtime, created), ("/Mamá's\n", 42, Some(1), None));
+        assert_eq!((path.as_str(), rec, mtime, created), ("/Mamá's\n", Rec { no: 42, seq: Some(7) }, Some(1), None));
         let head = flat("{\"ntfs_ai_undo\":1,\"serial\":\"AB\",\"volume\":\"/x\",").unwrap();
         assert_eq!(head["serial"], "AB");
         assert_eq!(head["ntfs_ai_undo"], "1");

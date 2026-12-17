@@ -17,6 +17,7 @@ public enum Talk: Hashable {
     case inUse(String?, Step), notConfirmed, changeAfterReplug, pulledBefore, cutOff
     case finished, maybeFinished, undone(Int?), undoPartly
     case wrongDrive, cannotTellDrive, listUnclear, appChanged
+    case macOSTooOld(String)
     case failed(Step)
 }
 
@@ -178,6 +179,8 @@ public struct Card: Equatable {
                         "Your list of protected drives has an entry ntfs-ai can't compare with this drive, so it won't change anything on it. You can still look at your files. Details says how to fix the list.", look, eject, details: true)
         case .appChanged:
             return card(.attention, "ntfs-ai changed while it was open", "Quit ntfs-ai and open it again. Then try once more.", Choice("OK", .dismiss), nil, details: true)
+        case .macOSTooOld(let why):
+            return card(.attention, "It can't be opened for changes", why, look, eject)
         case .failed(let s):
             switch s {
             case .open, .change: return card(.attention, "It didn't open", "Try once more. If it still won't open, try another cable or port.", Choice("Try again", s == .open ? .open : .askChange), eject, details: true)
@@ -257,6 +260,7 @@ public extension Talk {
         case "protected" where f.fix != nil: return .listUnclear
         case "undo_incomplete": return .undoPartly
         case "app_changed": return .appChanged
+        case "macos_too_old": return .macOSTooOld(f.message)     // already in plain words
         default: return .failed(s)
         }
     }
@@ -301,6 +305,12 @@ public enum SwitchState: Equatable {
         if opened { return .on }
         return e == EPERM ? .off : .unknown      // any other answer says nothing about the switch
     }
+}
+
+/// Is this the source of a mount of ntfs-ai's own, as the system's mount table has it? The same
+/// rule as `is_our_mount` in the command, which says why.
+public func isOurMount(_ from: String) -> Bool {
+    from == "localhost:/" || from.range(of: #"^<(/private/var/run|/private/var/folders/[^/]{2}/[^/]{3,}/C)/ntfs-ai-mount\.[0-9a-f]{16}/nfs>:/\z"#, options: .regularExpression) != nil
 }
 
 /// Is `device` being ejected along with another part of its disk? `ejecting` are the plug keys of

@@ -208,7 +208,7 @@ Recipes (sort photos by year, copy every large video, find duplicates across dri
 | `undo-replay <volume> <file>` | Put back what `replay-log` overwrote |
 | `rescue <device> <out-image>` | Copy every readable byte of a failing drive to an image (`--map`, `--resume`) |
 | `format <image-or-device>` | Make a new, empty NTFS volume (erases the target) |
-| `mount <volume> [mountpoint]` | Show the volume in Finder; read-only unless `--write` (preview) |
+| `mount <volume> [mountpoint]` | Show the volume in Finder; read-only unless `--write` (preview; on a Mac it needs macOS 13.3 or later) |
 | `drives` | List attached NTFS partitions (macOS) |
 | `open <drive>` | Open a drive in Finder in one step (macOS) |
 | `autostart install\|uninstall\|status` | Notify when an NTFS drive is plugged in (macOS) |

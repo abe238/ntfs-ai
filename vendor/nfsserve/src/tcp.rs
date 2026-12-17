@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use anyhow;
 use async_trait::async_trait;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 use crate::context::RPCContext;
 use crate::rpcwire::*;
@@ -22,7 +22,6 @@ pub struct NFSTcpListener<T: NFSFileSystem + Send + Sync + 'static> {
     arcfs: Arc<T>,
     mount_signal: Option<mpsc::Sender<bool>>,
     export_name: Arc<String>,
-    transaction_tracker: Arc<TransactionTracker>,
 }
 
 pub fn generate_host_ip(hostnum: u16) -> String {
@@ -30,9 +29,10 @@ pub fn generate_host_ip(hostnum: u16) -> String {
 }
 
 /// processes an established socket
-async fn process_socket(mut socket: tokio::net::TcpStream, context: RPCContext) -> Result<(), anyhow::Error> {
+// ntfsw: of any kind.
+async fn process_socket<S: AsyncRead + AsyncWrite + Unpin>(mut socket: S, context: RPCContext) -> Result<(), anyhow::Error> {
     let (mut message_handler, mut socksend, mut msgrecvchan) = SocketMessageHandler::new(&context);
-    let _ = socket.set_nodelay(true);
+    let mut buf = vec![0; 128000];
 
     tokio::spawn(async move {
         loop {
@@ -44,18 +44,13 @@ async fn process_socket(mut socket: tokio::net::TcpStream, context: RPCContext) 
     });
     loop {
         tokio::select! {
-            _ = socket.readable() => {
-                let mut buf = [0; 128000];
-
-                match socket.try_read(&mut buf) {
+            read = socket.read(&mut buf) => {
+                match read {
                     Ok(0) => {
                         return Ok(());
                     }
                     Ok(n) => {
                         let _ = socksend.write_all(&buf[..n]).await;
-                    }
-                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        continue;
                     }
                     Err(e) => {
                         debug!("Message handling closed : {:?}", e);
@@ -82,6 +77,25 @@ async fn process_socket(mut socket: tokio::net::TcpStream, context: RPCContext) 
             }
         }
     }
+}
+
+/// ntfsw: serve one client on a stream of any kind until it ends. Who may connect is for the
+/// caller to say, before this.
+pub async fn serve_stream<S, T>(socket: S, fs: Arc<T>)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    T: NFSFileSystem + Send + Sync + 'static,
+{
+    let context = RPCContext {
+        local_port: 0,
+        client_addr: "stream".to_string(),
+        auth: crate::rpc::auth_unix::default(),
+        vfs: fs,
+        mount_signal: None,
+        export_name: Arc::from("/".to_string()),
+        transaction_tracker: Arc::new(TransactionTracker::new(Duration::from_secs(60))),
+    };
+    let _ = process_socket(socket, context).await;
 }
 
 #[async_trait]
@@ -158,7 +172,6 @@ impl<T: NFSFileSystem + Send + Sync + 'static> NFSTcpListener<T> {
             arcfs,
             mount_signal: None,
             export_name: Arc::from("/".to_string()),
-            transaction_tracker: Arc::new(TransactionTracker::new(Duration::from_secs(60))),
         })
     }
 
@@ -195,16 +208,33 @@ impl<T: NFSFileSystem + Send + Sync + 'static> NFSTcp for NFSTcpListener<T> {
     /// Loops forever and never returns handling all incoming connections.
     async fn handle_forever(&self) -> io::Result<()> {
         loop {
-            let (socket, _) = self.listener.accept().await?;
+            // ntfsw: a connection that fails as it comes in, or when there are too many,
+            // does not end the server for the others.
+            let (socket, peer) = match self.listener.accept().await {
+                Ok(accepted) => accepted,
+                Err(e) => {
+                    error!("could not accept a connection: {e}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                },
+            };
+            // ntfsw: only this computer.
+            if !peer.ip().is_loopback() {
+                warn!("refused a connection from {peer}");
+                continue;
+            }
             let context = RPCContext {
                 local_port: self.port,
-                client_addr: socket.peer_addr().unwrap().to_string(),
+                client_addr: peer.to_string(),
                 auth: crate::rpc::auth_unix::default(),
                 vfs: self.arcfs.clone(),
                 mount_signal: self.mount_signal.clone(),
                 export_name: self.export_name.clone(),
-                transaction_tracker: self.transaction_tracker.clone(),
+                // ntfsw: one for each connection. A client that connects again from the same port
+                // sends again what it had no answer to, and that was dropped as a repeat.
+                transaction_tracker: Arc::new(TransactionTracker::new(Duration::from_secs(60))),
             };
+            let _ = socket.set_nodelay(true);
             info!("Accepting connection from {}", context.client_addr);
             debug!("Accepting socket {:?} {:?}", socket, context);
             tokio::spawn(async move {

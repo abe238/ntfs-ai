@@ -360,7 +360,8 @@ pub async fn nfsproc3_read(
         Ok(v) => nfs::post_op_attr::attributes(v),
         Err(_) => nfs::post_op_attr::Void,
     };
-    match context.vfs.read(id, args.offset, args.count).await {
+    // ntfsw: no more than rtmax, whatever is asked for.
+    match context.vfs.read(id, args.offset, args.count.min(MAX_OPAQUE as u32)).await {
         Ok((bytes, eof)) => {
             let res = READ3resok {
                 file_attributes: obj_attr,
@@ -686,15 +687,25 @@ pub async fn nfsproc3_fsstat(
         Ok(v) => nfs::post_op_attr::attributes(v),
         Err(_) => nfs::post_op_attr::Void,
     };
+    // ntfsw: the real size and free space, which change.
+    let (total, free) = match context.vfs.space().await {
+        Ok(space) => space,
+        Err(stat) => {
+            make_success_reply(xid).serialize(output)?;
+            stat.serialize(output)?;
+            obj_attr.serialize(output)?;
+            return Ok(());
+        },
+    };
     let res = FSSTAT3resok {
         obj_attributes: obj_attr,
-        tbytes: 1024 * 1024 * 1024 * 1024,
-        fbytes: 1024 * 1024 * 1024 * 1024,
-        abytes: 1024 * 1024 * 1024 * 1024,
+        tbytes: total,
+        fbytes: free,
+        abytes: free,
         tfiles: 1024 * 1024 * 1024,
         ffiles: 1024 * 1024 * 1024,
         afiles: 1024 * 1024 * 1024,
-        invarsec: u32::MAX,
+        invarsec: 0,
     };
     make_success_reply(xid).serialize(output)?;
     nfs::nfsstat3::NFS3_OK.serialize(output)?;
@@ -866,7 +877,7 @@ pub async fn nfsproc3_readdirplus(
         return Ok(());
     }*/
     // subtract off the final entryplus* field (which must be false) and the eof
-    let max_bytes_allowed = args.maxcount as usize - 128;
+    let max_bytes_allowed = (args.maxcount as usize).min(MAX_OPAQUE).saturating_sub(128); // ntfsw: was not bounded either way
     // args.dircount is bytes of just fileid, name, cookie.
     // This is hard to ballpark, so we just divide it by 16
     let estimated_max_results = args.dircount / 16;
@@ -880,22 +891,31 @@ pub async fn nfsproc3_readdirplus(
 
             // this is a wrapper around a writer that also just counts the number of bytes
             // written
-            let mut counting_output = crate::write_counter::WriteCounter::new(output);
+            let mut page: Vec<u8> = Vec::new(); // ntfsw: kept back until it is known to hold an entry
+            let mut counting_output = crate::write_counter::WriteCounter::new(&mut page);
 
             make_success_reply(xid).serialize(&mut counting_output)?;
             nfs::nfsstat3::NFS3_OK.serialize(&mut counting_output)?;
             dir_attr.serialize(&mut counting_output)?;
             dirversion.serialize(&mut counting_output)?;
             for entry in result.entries {
-                let obj_attr = entry.attr;
-                let handle = nfs::post_op_fh3::handle(context.vfs.id_to_fh(entry.fileid));
+                // ntfsw: an entry that cannot be read goes without attributes and handle, so
+                // that the client asks for them, and gets the error, when it wants them.
+                let (fileid, name_attributes, name_handle) = match entry.attr {
+                    Some(attr) => (
+                        attr.fileid,
+                        nfs::post_op_attr::attributes(attr),
+                        nfs::post_op_fh3::handle(context.vfs.id_to_fh(entry.fileid)),
+                    ),
+                    None => (entry.fileid, nfs::post_op_attr::Void, nfs::post_op_fh3::Void),
+                };
 
                 let entry = entryplus3 {
-                    fileid: entry.fileid,
+                    fileid,
                     name: entry.name,
-                    cookie: entry.fileid,
-                    name_attributes: nfs::post_op_attr::attributes(obj_attr),
-                    name_handle: handle,
+                    cookie: entry.cookie,
+                    name_attributes,
+                    name_handle,
                 };
                 // write the entry into a buffer first
                 let mut write_buf: Vec<u8> = Vec::new();
@@ -944,6 +964,14 @@ pub async fn nfsproc3_readdirplus(
                 "readir {}, has_version {},  start at {}, flushing {} entries, complete {}",
                 dirid, has_version, args.cookie, ctr, all_entries_written
             );
+            // ntfsw: no room for even one entry. An empty page would be asked for again forever.
+            if ctr == 0 && !all_entries_written {
+                make_success_reply(xid).serialize(output)?;
+                nfs::nfsstat3::NFS3ERR_TOOSMALL.serialize(output)?;
+                dir_attr.serialize(output)?;
+            } else {
+                output.write_all(&page)?;
+            }
         },
         Err(stat) => {
             error!("readdir error {:?} --> {:?} ", xid, stat);
@@ -991,12 +1019,12 @@ pub async fn nfsproc3_readdir(
     debug!(" -- Dir version {:?}", dirversion);
     let has_version = args.cookieverf != nfs::cookieverf3::default();
     // subtract off the final entryplus* field (which must be false) and the eof
-    let max_bytes_allowed = args.dircount as usize - 128;
+    let max_bytes_allowed = (args.dircount as usize).min(MAX_OPAQUE).saturating_sub(128); // ntfsw: was not bounded either way
     // args.dircount is bytes of just fileid, name, cookie.
     // This is hard to ballpark, so we just divide it by 16
     let estimated_max_results = args.dircount / 16;
     let mut ctr = 0;
-    match context.vfs.readdir_simple(dirid, estimated_max_results as usize).await {
+    match context.vfs.readdir_simple(dirid, args.cookie, estimated_max_results as usize).await {
         Ok(result) => {
             // we count dir_count seperately as it is just a subset of fields
             let mut accumulated_dircount: usize = 0;
@@ -1004,7 +1032,8 @@ pub async fn nfsproc3_readdir(
 
             // this is a wrapper around a writer that also just counts the number of bytes
             // written
-            let mut counting_output = crate::write_counter::WriteCounter::new(output);
+            let mut page: Vec<u8> = Vec::new(); // ntfsw: kept back until it is known to hold an entry
+            let mut counting_output = crate::write_counter::WriteCounter::new(&mut page);
 
             make_success_reply(xid).serialize(&mut counting_output)?;
             nfs::nfsstat3::NFS3_OK.serialize(&mut counting_output)?;
@@ -1014,7 +1043,7 @@ pub async fn nfsproc3_readdir(
                 let entry = entry3 {
                     fileid: entry.fileid,
                     name: entry.name,
-                    cookie: entry.fileid,
+                    cookie: entry.cookie,
                 };
                 // write the entry into a buffer first
                 let mut write_buf: Vec<u8> = Vec::new();
@@ -1060,6 +1089,14 @@ pub async fn nfsproc3_readdir(
                 "readir {}, has_version {},  start at {}, flushing {} entries, complete {}",
                 dirid, has_version, args.cookie, ctr, all_entries_written
             );
+            // ntfsw: no room for even one entry. An empty page would be asked for again forever.
+            if ctr == 0 && !all_entries_written {
+                make_success_reply(xid).serialize(output)?;
+                nfs::nfsstat3::NFS3ERR_TOOSMALL.serialize(output)?;
+                dir_attr.serialize(output)?;
+            } else {
+                output.write_all(&page)?;
+            }
         },
         Err(stat) => {
             error!("readdir error {:?} --> {:?} ", xid, stat);

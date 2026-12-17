@@ -422,6 +422,10 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
     if let Some(msg) = names::check_command(cmd, rest) {
         return Err(msg.into());
     }
+    // Before anything opens the volume.
+    if cmd == "mount" && write_mount {
+        mount::may_write()?;
+    }
     // One look at the boot sector first: BitLocker, or macOS blocking the disk. `rescue` copies
     // raw bytes, so it works on a BitLocker drive and makes its own opens.
     if cmd != "rescue" {

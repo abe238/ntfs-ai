@@ -1555,6 +1555,9 @@ pub struct Stat {
     pub file_attributes: u32,
     /// Hard-link count from the FILE record header (+0x12).
     pub link_count: u16,
+    /// [MacOS-NTFS-Writer patch 19] The record's sequence number: with the record
+    /// number it names this file, and no later one that is given the same record.
+    pub sequence: u16,
     pub created_nt: u64,
     pub modified_nt: u64,
     pub mft_modified_nt: u64,
@@ -1610,6 +1613,7 @@ pub fn read_stat<T: BlockIo + ?Sized>(io: &mut T, record_number: u64) -> Result<
         is_dir,
         file_attributes,
         link_count,
+        sequence: crate::mft_io::record_sequence(&record), // [MacOS-NTFS-Writer patch 19]
         created_nt,
         modified_nt,
         mft_modified_nt,

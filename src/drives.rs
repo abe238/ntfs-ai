@@ -17,6 +17,13 @@ mod parse;
 use crate::invoker::{as_invoker, as_user, user_from_uid, User};
 use crate::{human, json_str, BoxResult};
 use parse::*;
+#[cfg(target_os = "macos")]
+pub(crate) use admin::{mounts, same_path};
+#[cfg(target_os = "macos")]
+pub(crate) use parse::DOOR;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use parse::is_our_mount;
+pub(crate) use parse::volume_dir_name;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -279,6 +286,9 @@ fn open(args: &[String], write: bool, dry_run: bool, expect: Option<&str>) -> Bo
     }
     let t = target(dev_arg, "open")?;
     t.refuse_protected(write)?;
+    if write {
+        crate::mount::may_write()?;
+    }
     admin::refuse_open_in_ntfs_ai(&t.dev)?;
     let (dev, what) = (&t.dev, t.shown());
 
@@ -358,6 +368,9 @@ fn root_helper(args: &[String], write: bool) -> BoxResult<admin::Answer> {
 /// the serial number of the drive that was asked for. Without it, the drive found first is the one.
 fn mount_step(dev: &str, user: &User, write: bool, expect: Option<&str>) -> BoxResult<String> {
     use std::os::unix::process::CommandExt;
+    if write {
+        crate::mount::may_write()?;
+    }
     crate::ux::preflight(dev)?;
     let mut id = crate::identity(dev)?;
     expected(dev, &id, expect)?;

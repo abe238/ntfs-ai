@@ -744,6 +744,22 @@ pub fn volume_dir_name(label: &str) -> String {
     if matches!(l.trim(), "" | "." | "..") { "NTFS".to_string() } else { l }
 }
 
+/// How the name of the folder starts that the socket behind a mount is in. 16 random hex digits follow.
+pub const DOOR: &str = "ntfs-ai-mount.";
+
+/// Is this a mount source of ntfs-ai's own: `<`, the socket, and `>:/`? Anyone's NFS mount may
+/// look much like it, so the whole path has to be one `mount` makes. Versions before the socket
+/// left `localhost:/`, and such a mount can still be open after an update.
+pub fn is_our_mount(from: &str) -> bool {
+    let Some((base, name)) = from.strip_prefix('<').and_then(|f| f.strip_suffix("/nfs>:/")).and_then(|f| f.rsplit_once('/')) else {
+        return from == "localhost:/";
+    };
+    let hex = |h: &str| h.len() == 16 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    // A user's own cache folder, as macOS names it: two names below /var/folders, then C.
+    let user = |b: &str| matches!(b.strip_prefix("/private/var/folders/").map(|b| b.split('/').collect::<Vec<_>>()).as_deref(), Some([a, b, "C"]) if a.chars().count() == 2 && b.chars().count() > 2);
+    name.strip_prefix(DOOR).is_some_and(hex) && (base == "/private/var/run" || user(base))
+}
+
 /// Is `mountpoint` an entry in `mount` output?
 pub fn mount_table_has(table: &str, mountpoint: &str) -> bool {
     let needle = format!(" on {mountpoint} (");

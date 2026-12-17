@@ -54,7 +54,7 @@ ntfs-ai batch VOL plan.txt                           # run them (or pipe lines o
 ntfs-ai undo  VOL                                    # reverse the last batch
 ntfs-ai check VOL                                    # read-only structure check
 ntfs-ai --json windows-ready VOL --plan fix.txt      # will Windows open it cleanly? plan = fix batch
-ntfs-ai mount VOL                                    # open in Finder, read-only (--write to allow writes)
+ntfs-ai mount VOL                                    # open in Finder, read-only (--write to allow writes; needs macOS 13.3 or later)
 ```
 
 `find` filters: `--name` glob (`*`, `?`, any case), `--ext a,b`, `--min-size`/`--max-size` (`10K`

@@ -245,7 +245,7 @@ mod attached {
             // Only mounts under this test's own folder.
             let root = self.dir.join("NTFS").to_string_lossy().into_owned();
             for l in run("/sbin/mount", &[]).1.lines() {
-                if let Some(mp) = l.strip_prefix("localhost:/ on ").filter(|m| m.starts_with(&root)).and_then(|m| m.rsplit_once(" (")) {
+                if let Some(mp) = l.split_once(":/ on ").map(|(_, m)| m).filter(|m| m.starts_with(&root)).and_then(|m| m.rsplit_once(" (")) {
                     run("/sbin/umount", &["-f", mp.0]);
                     std::thread::sleep(Duration::from_secs(2));
                 }
