@@ -95,7 +95,7 @@ final class PanelModel: ObservableObject {
             answered = mine
             let first = !looked
             apply(now); misses = 0; lookFailed = false
-            if first && Access.granted { findCutOff() }
+            if first { for d in drives { checkReach(d) } }
         } catch {
             misses += 1
             if misses < 3 { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.refresh() }; return }
@@ -104,15 +104,15 @@ final class PanelModel: ObservableObject {
         looked = true
     }
 
-    /// A drive that was already open when this app started lost its reader if the app before it
-    /// quit or was replaced. Only asked with the switch on: without it, macOS would ask back.
-    private func findCutOff() {
-        for d in drives where d.isOpen && !d.isProtected {
-            guard let folder = d.folder else { continue }
-            Task.detached { [weak self] in
-                guard (try? FileManager.default.contentsOfDirectory(atPath: folder)) == nil else { return }
-                await self?.cutOff(d.plugKey)
-            }
+    /// An open drive lost its reader if the app that opened it quit or was replaced: Finder then
+    /// shows nothing and says nothing. Without the switch the reader cannot work either, and
+    /// looking would only make macOS ask, so that counts as cut off without a look.
+    private func checkReach(_ d: DriveEntry) {
+        guard d.isOpen, !d.isProtected, let folder = d.folder else { return }
+        guard Access.granted else { cutOff(d.plugKey); return }
+        Task.detached { [weak self] in
+            guard (try? FileManager.default.contentsOfDirectory(atPath: folder)) == nil else { return }
+            await self?.cutOff(d.plugKey)
         }
     }
     private func cutOff(_ id: String) {
@@ -240,7 +240,7 @@ final class PanelModel: ObservableObject {
     }
 
     private func reveal(_ d: DriveEntry) {
-        if let f = d.folder { NSWorkspace.shared.open(URL(fileURLWithPath: f)); putAway() }
+        if let f = d.folder { NSWorkspace.shared.open(URL(fileURLWithPath: f)); putAway(); checkReach(d) }
         else { announce() }
     }
 
