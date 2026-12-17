@@ -26,6 +26,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
             ws.addObserver(self, selector: #selector(volumesChanged), name: name, object: nil)
         }
+        ws.addObserver(self, selector: #selector(someoneElsesTurn), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
         watchDisks()
         model.start()
         Task { await model.cli.turnOffOldAutostart() }   // never two notices
@@ -142,6 +143,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         debounce = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: w)
     }
+
+    /// The password was for the person who typed it, not for whoever the Mac is switched to.
+    @objc func someoneElsesTurn() { model.cli.root?.end() }
 
     // MARK: Finder Services
 

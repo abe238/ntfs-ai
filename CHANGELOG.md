@@ -6,6 +6,12 @@
   alert. It appears when you plug in a Windows drive and leaves by itself.
 - Every message is rewritten in plain words, with the technical text behind Details. It asks a question only
   before something changes on the drive.
+- The app asks for your password once, until you quit it, instead of for every step. It does not ask again for
+  another drive. The [guide](docs/guide.md#in-finder) says what that allows. A copy you build yourself still
+  asks each time.
+- Before the app starts anything with your password, it checks that this is the program it was built with.
+- With your password, an eject is refused for a drive that is not a Windows drive, and for another drive that
+  took the place of yours.
 - Builds are signed with one lasting key, so macOS keeps the Full Disk Access you gave when the app updates.
   Coming from 0.2.0, remove the old ntfs-ai from that list and add the new one, one last time.
 - Fixed: quitting the app cut off a drive that was still open. Quit now waits until you eject it.

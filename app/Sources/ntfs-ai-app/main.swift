@@ -30,7 +30,7 @@ let lockFd = open(NSTemporaryDirectory() + "com.ntfs-ai.app.lock", O_CREAT | O_R
 if lockFd >= 0 && flock(lockFd, LOCK_EX | LOCK_NB) != 0 { exit(0) }
 
 let app = NSApplication.shared
-let controller = MainActor.assumeIsolated { AppController(cli: CLIClient(path: cliPath)) }
+let controller = MainActor.assumeIsolated { AppController(cli: CLIClient(path: cliPath, root: Password.helper())) }
 app.delegate = controller
 app.setActivationPolicy(.accessory)
 if let i = args.firstIndex(of: "--quit-after"), i + 1 < args.count, let s = Double(args[i + 1]) {

@@ -16,7 +16,7 @@ public enum Talk: Hashable {
     case trouble(Trouble)
     case inUse(String?, Step), notConfirmed, changeAfterReplug, pulledBefore, cutOff
     case finished, maybeFinished, undone(Int?), undoPartly
-    case wrongDrive, cannotTellDrive, listUnclear
+    case wrongDrive, cannotTellDrive, listUnclear, appChanged
     case failed(Step)
 }
 
@@ -94,7 +94,7 @@ public struct Card: Equatable {
         switch s {
         case .open, .change: return Card(art: .working, name: name, line: "Opening...", text: "Your Mac may ask for your password.")
         case .check: return Card(art: .working, name: name, line: "Checking...", text: "Big drives take a few minutes. Your Mac may ask for your password.")
-        case .finish: return Card(art: .working, name: name, line: "Finishing the save...", text: "Please don't unplug it. Your Mac may ask for your password twice.")
+        case .finish: return Card(art: .working, name: name, line: "Finishing the save...", text: "Please don't unplug it. Your Mac may ask for your password.")
         case .undo: return Card(art: .working, name: name, line: "Putting things back...", text: "Please don't unplug it. Your Mac may ask for your password.")
         case .eject: return Card(art: .working, name: name, line: "Ejecting...",
                                  text: (changing ? "Please don't unplug it. Saving can take a few minutes." : "Please don't unplug it yet.") + " Your Mac may ask for your password.")
@@ -176,6 +176,8 @@ public struct Card: Equatable {
         case .listUnclear:
             return card(.attention, "This drive may be protected",
                         "Your list of protected drives has an entry ntfs-ai can't compare with this drive, so it won't change anything on it. You can still look at your files. Details says how to fix the list.", look, eject, details: true)
+        case .appChanged:
+            return card(.attention, "ntfs-ai changed while it was open", "Quit ntfs-ai and open it again. Then try once more.", Choice("OK", .dismiss), nil, details: true)
         case .failed(let s):
             switch s {
             case .open, .change: return card(.attention, "It didn't open", "Try once more. If it still won't open, try another cable or port.", Choice("Try again", s == .open ? .open : .askChange), eject, details: true)
@@ -254,6 +256,7 @@ public extension Talk {
         // A listed drive comes without a fix; with one, it is the list that has to be put right.
         case "protected" where f.fix != nil: return .listUnclear
         case "undo_incomplete": return .undoPartly
+        case "app_changed": return .appChanged
         default: return .failed(s)
         }
     }

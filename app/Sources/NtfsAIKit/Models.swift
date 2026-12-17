@@ -107,6 +107,8 @@ public struct UndoEntry: Decodable, Equatable { public var device: String; publi
 public struct EjectEntry: Decodable, Equatable { public var device: String; public var safeToUnplug: Bool
     enum CodingKeys: String, CodingKey { case device; case safeToUnplug = "safe_to_unplug" } }
 
+public struct IdentityEntry: Decodable, Equatable { public var device: String; public var serial: String? }
+
 /// A failed CLI call, with the CLI's own words.
 public struct CLIFailure: Error, Equatable {
     public var code: String

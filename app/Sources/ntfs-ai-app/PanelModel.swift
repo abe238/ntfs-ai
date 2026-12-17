@@ -285,7 +285,7 @@ final class PanelModel: ObservableObject {
         let sure = minds[d.plugKey]?.talk != .notConfirmed
         var safe = false
         await step(.eject, d) {
-            let e = try await cli.eject(d.device)
+            let e = try await cli.eject(d.device, serial: minds[d.plugKey]?.health?.serial ?? d.serial)
             guard e.safeToUnplug else { return .failed(.eject) }   // "safe" only when the CLI says so
             safe = true
             await refreshNow()

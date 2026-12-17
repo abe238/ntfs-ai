@@ -575,7 +575,27 @@ pub fn admin_helper_command(a: &HelperArgs, action: &str, serial: Option<&str>) 
     Ok(c)
 }
 
-pub const ADMIN_ACTIONS: &[&str] = &["health", "repair", "undo", "eject"];
+/// The same root-side steps as words, for the root server: it starts them without a shell.
+/// `action` is one of [`ADMIN_ACTIONS`] or "open".
+pub fn helper_argv(a: &HelperArgs, action: &str, serial: Option<&str>) -> Result<Vec<String>, String> {
+    // The same checks, and the same refusals.
+    if action == "open" { helper_command(a, serial)? } else { admin_helper_command(a, action, serial)? };
+    let mut w: Vec<String> = if action == "open" { vec!["open".into(), "--root-helper".into()] } else { vec!["admin".into(), "--root-helper".into(), action.into()] };
+    w.push(a.dev.into());
+    for (flag, value) in [("--user", a.user.to_string()), ("--uid", a.uid.to_string()), ("--gid", a.gid.to_string()), ("--home", a.home.to_string())] {
+        w.extend([flag.to_string(), value]);
+    }
+    if action == "open" && a.write {
+        w.push("--write".into());
+    }
+    if let Some(s) = serial {
+        w.extend(["--serial".to_string(), s.to_string()]);
+    }
+    Ok(w)
+}
+
+/// `identity` only reads which drive it is: the app needs the serial number before it may change files.
+pub const ADMIN_ACTIONS: &[&str] = &["health", "repair", "undo", "eject", "identity"];
 
 /// An NTFS volume serial number as `ntfs-ai info` prints it.
 pub fn valid_serial(s: &str) -> bool {
