@@ -89,7 +89,7 @@ struct OneDrive: View {
     var press: (Act) -> Void
     var body: some View {
         VStack(spacing: 0) {
-            DriveArt(art: card.art, height: 104).padding(.top, 30).padding(.bottom, 18)
+            DriveArt(art: card.art, height: 104).help(card.hint).padding(.top, 30).padding(.bottom, 18)
             Text(card.name).font(.system(size: 25, weight: .semibold, design: .serif)).lineLimit(2).multilineTextAlignment(.center)
             Text(card.line).font(.title3).foregroundStyle(card.art == .attention ? .primary : .secondary).multilineTextAlignment(.center).padding(.top, 3)
             if let t = card.text {
@@ -111,13 +111,14 @@ struct DriveRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             // Side by side, different pictures raise a question. The same one, and a green dot for open.
-            DriveArt(art: isOpen ? .resting : card.art, height: 48).padding(.top, 4)
+            DriveArt(art: isOpen ? .resting : card.art, height: 48).help(card.hint).padding(.top, 4)
             VStack(alignment: .leading, spacing: 2) {
                 Text(card.name).font(.system(size: 17, weight: .semibold, design: .serif)).lineLimit(1)
                 HStack(spacing: 6) {
                     if isOpen { Circle().fill(Brand.teal).frame(width: 8, height: 8).accessibilityHidden(true) }
                     Text(card.line).font(.body).foregroundStyle(card.art == .attention ? .primary : .secondary).fixedSize(horizontal: false, vertical: true)
                 }
+                .help(card.hint)
                 if let t = card.text { Text(t).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 3) }
                 Buttons(card: card, press: press).padding(.top, 9)
                 Details(text: card.details, press: press)
@@ -134,8 +135,8 @@ struct Buttons: View {
         if card.main != nil || card.other != nil || !card.more.isEmpty {
             HStack(spacing: 8) {
                 // Return never presses anything here: no button that changes a drive is a default.
-                if let o = card.other { Button(o.title) { press(o.act) }.buttonStyle(QuietButton()) }
-                if let m = card.main { Button(m.title) { press(m.act) }.buttonStyle(MainButton()) }
+                if let o = card.other { Button(o.title) { press(o.act) }.buttonStyle(QuietButton()).help(o.act.hint) }
+                if let m = card.main { Button(m.title) { press(m.act) }.buttonStyle(MainButton()).help(m.act.hint) }
                 if !card.more.isEmpty {
                     Menu { ForEach(card.more, id: \.act) { c in Button(c.title) { press(c.act) } } }
                         label: { Image(systemName: "ellipsis").frame(width: 14, height: 20) }

@@ -42,7 +42,7 @@ public struct Mind: Equatable {
     }
 }
 
-public enum Art: Equatable { case resting, working, open, changing, safe, attention }
+public enum Art: Equatable, CaseIterable { case resting, working, open, changing, safe, attention }
 
 public struct Card: Equatable {
     public var art: Art
@@ -202,9 +202,34 @@ public struct Card: Equatable {
         return gb >= 1 ? String(format: "%.0f GB", gb) : String(format: "%.0f MB", gb * 1000)
     }
 
+    /// Shown while the pointer rests on the picture or the state: what the look means.
+    public var hint: String {
+        switch art {
+        case .resting: return main?.act == .open ? "Plain picture: closed. Press Open to see its files." : line
+        case .working: return "Moving: ntfs-ai is working on this drive. Don't unplug it."
+        case .open: return "Green dot or star: open. Eject it before you unplug."
+        case .changing: return "Green dot or star: open, and files can be changed. Eject it before you unplug."
+        case .safe: return "Green check: safe to unplug."
+        case .attention: return "Orange mark: this drive needs you. The text says what to do."
+        }
+    }
+
     public var rendered: String {
         func b(_ c: Choice?) -> String { c.map { " [\($0.title)]" } ?? "" }
         return "\(name): \(line)\(text.map { " " + $0 } ?? "")\(b(main))\(b(other))" + more.map { " (\($0.title))" }.joined()
+    }
+}
+
+public extension Act {
+    /// Shown while the pointer rests on a button, where the word alone may not be enough.
+    var hint: String {
+        switch self {
+        case .open: return "Shows the files in Finder. Nothing on the drive changes."
+        case .eject: return "Makes it safe to unplug."
+        case .check: return "Looks for problems. Nothing on the drive changes."
+        case .show: return "Shows the files in Finder."
+        default: return ""
+        }
     }
 }
 

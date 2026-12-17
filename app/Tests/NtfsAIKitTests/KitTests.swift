@@ -150,6 +150,11 @@ final class KitTests: XCTestCase {
         XCTAssertTrue(Card.make(closed, Mind(step: .eject, changing: true)).text!.contains("few minutes"))
     }
 
+    func testPointingAtAPictureExplainsIt() {
+        XCTAssertTrue(card(nil).hint.contains("closed")); XCTAssertTrue(card(nil, open: false).hint.contains("open"))
+        XCTAssertEqual(Set(Art.allCases.map { Card(art: $0, name: "", line: "x", main: Choice("Open", .open)).hint }).count, Art.allCases.count)
+    }
+
     func testNamesTheAppThatIsUsingTheDrive() {
         XCTAssertEqual(Talk.appUsing("could not be ejected (Unmount was dissented by PID 12 (Finder))"), "Finder")
         XCTAssertEqual(Talk.appUsing("dissented by PID 98 (/Applications/Photos.app/Contents/MacOS/Photos)"), "Photos")

@@ -73,6 +73,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         openedByPerson = activate || (popover.isShown && openedByPerson)
         popover.appearance = NSApp.effectiveAppearance     // light or dark like the rest of the Mac, whatever the menu bar is
         if !popover.isShown { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
+        // The panel can show while another app is in front; pointing at things must still explain them.
+        popover.contentViewController?.view.window?.allowsToolTipsWhenApplicationIsInactive = true
         if activate {
             NSApp.activate(ignoringOtherApps: true)
             popover.contentViewController?.view.window?.makeKey()
