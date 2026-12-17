@@ -103,6 +103,22 @@ impl<const N: usize> XDR for [u8; N] {
     }
 }
 
+/// ntfsw: the most data one call carries, the rtmax and wtmax of FSINFO.
+pub const MAX_OPAQUE: usize = 1024 * 1024;
+/// ntfsw: the most groups in an AUTH_UNIX credential, the only list of numbers
+/// that is read (RFC 5531, appendix A).
+const MAX_WORDS: usize = 16;
+
+/// ntfsw: the length of a list, refused if it is more than `max`.
+fn read_length<R: Read>(src: &mut R, max: usize) -> std::io::Result<usize> {
+    let mut length: u32 = 0;
+    length.deserialize(src)?;
+    if length as usize > max {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("a list of {length}, more than {max}")));
+    }
+    Ok(length as usize)
+}
+
 impl XDR for Vec<u8> {
     fn serialize<R: Write>(&self, dest: &mut R) -> std::io::Result<()> {
         assert!(self.len() < u32::MAX as usize);
@@ -118,10 +134,12 @@ impl XDR for Vec<u8> {
         Ok(())
     }
     fn deserialize<R: Read>(&mut self, src: &mut R) -> std::io::Result<()> {
-        let mut length: u32 = 0;
-        length.deserialize(src)?;
-        self.resize(length as usize, 0);
-        src.read_exact(self)?;
+        let length = read_length(src, MAX_OPAQUE)?;
+        // ntfsw: memory for the bytes that are there, not for those only claimed.
+        self.clear();
+        if src.take(length as u64).read_to_end(self)? != length {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
         // read padding
         let pad = ((4 - length % 4) % 4) as usize;
         let mut zeros: [u8; 4] = [0, 0, 0, 0];
@@ -150,9 +168,8 @@ impl XDR for Vec<u32> {
         Ok(())
     }
     fn deserialize<R: Read>(&mut self, src: &mut R) -> std::io::Result<()> {
-        let mut length: u32 = 0;
-        length.deserialize(src)?;
-        self.resize(length as usize, 0);
+        let length = read_length(src, MAX_WORDS)?;
+        self.resize(length, 0);
         for i in self {
             i.deserialize(src)?;
         }

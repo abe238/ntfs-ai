@@ -12,3 +12,19 @@ BSD-3-Clause (see vendor/nfsserve/LICENSE).
 3. SETATTR with a guard time that does not match returns after its
    NFS3ERR_NOT_SYNC reply (src/nfs_handlers.rs). It went on to make the change
    the guard was there to prevent, and sent a second reply.
+4. Listings (src/vfs.rs, src/nfs_handlers.rs): each entry has a cookie of its own,
+   where the fileid served as one and two hard links shared it. READDIR starts after
+   the cookie it is given; it always sent the first page. An entry whose attributes
+   cannot be read is sent without them (`DirEntry::attr` is an Option). A page too
+   small for one entry gets NFS3ERR_TOOSMALL, and one under 128 bytes no longer
+   wraps around to no limit at all.
+5. Sizes on the wire (src/rpcwire.rs, src/xdr.rs, src/nfs_handlers.rs): a call of more
+   than 1 MiB and its headers, a list longer than the protocol has, and a READ of
+   more than the 1 MiB that FSINFO allows are refused or cut before memory is set
+   aside for them. It was up to 2 GB for four bytes, from anyone who could connect.
+6. Connections (src/tcp.rs): one that fails as it is accepted no longer ends the server
+   or panics. Only this computer may connect. Repeated calls are told apart for each
+   connection: a client that connected again from the same port had what it sent
+   again dropped, and waited.
+7. FSSTAT tells the size and free space that the file system gives (`space`, src/vfs.rs),
+   where it always said 1 TiB.

@@ -14,8 +14,10 @@
 //! The server listens on 127.0.0.1 only and answers only calls made as the
 //! user who mounted it (or root), with file handles that carry a random
 //! per-mount secret. NFS's AUTH_UNIX identity is the client's own claim, so
-//! this keeps out other accounts' ordinary programs, not a hostile program
-//! that forges its own requests; a later version moves to a private socket.
+//! this keeps out other accounts' ordinary programs only. The gap that is left:
+//! while a drive is mounted, a program of another account on this Mac that
+//! forges its uid can still connect, and read and change what is on the drive.
+//! A port below 1024 would prove nothing: any account on a Mac can use one.
 //!
 //! Ceilings, on purpose for a first version: one volume per process, every
 //! request served one at a time under one lock (the engine allows a single
@@ -44,8 +46,11 @@ type BoxResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// The root directory's MFT record number.
 const ROOT: u64 = 5;
-/// Ids at and above this are Finder's in-memory files, never on the drive.
-const VIRTUAL: u64 = 1 << 62;
+/// Ids from here to 1 << 48 are Finder's in-memory files, never on the drive:
+/// no volume has this many records.
+const VIRTUAL: u64 = 1 << 47;
+/// The part of an id, and of a file reference on the drive, that is the record number.
+const RECORD: u64 = (1 << 48) - 1;
 /// The most one in-memory file may hold. Larger is refused as too big.
 const VIRTUAL_MAX: u64 = 1 << 30;
 
@@ -58,6 +63,21 @@ fn is_mac_clutter(name: &str) -> bool {
         )
 }
 
+/// The id of the file or folder `a`: its record number, and above it the
+/// record's sequence number, which is another for the next file in that record.
+fn id_of(a: &Attr) -> u64 {
+    id_of_reference(u64::from(a.sequence) << 48 | a.file_record_number)
+}
+
+/// The id of what a file reference on the drive names.
+fn id_of_reference(r: u64) -> u64 {
+    if r & RECORD == ROOT { ROOT } else { r }
+}
+
+fn is_virtual(id: u64) -> bool {
+    id >> 47 == 1
+}
+
 struct Virtual {
     parent: u64,
     name: String,
@@ -68,7 +88,7 @@ struct Virtual {
 struct State {
     fs: Filesystem,
     dev: String,
-    /// MFT record number to path, for every id handed to the client.
+    /// Id (see [`id_of`]) to path, for every id handed to the client.
     paths: HashMap<u64, String>,
     virt: BTreeMap<u64, Virtual>,
     next_virt: u64,
@@ -81,6 +101,9 @@ struct State {
     /// what a failed write leaves at the end is trimmed too.
     logical: HashMap<u64, u64>,
     last_write: std::time::Instant,
+    /// The size of the volume and what was free of it, when that was counted,
+    /// and how long the count took.
+    space: Option<((u64, u64), std::time::Instant, std::time::Duration)>,
 }
 
 impl State {
@@ -107,7 +130,7 @@ impl State {
     /// Cut the file `id` at `path` to `size` bytes if it is longer.
     fn cut(&self, id: u64, path: &str, size: u64) -> Result<(), Error> {
         let a = self.fs.stat(path)?;
-        if a.file_record_number != id {
+        if id_of(&a) != id {
             return Err(format!("{path} is now another file").into());
         }
         if a.size > size {
@@ -118,8 +141,31 @@ impl State {
 
     /// What to call the file `id` in a message.
     fn called(&self, id: u64) -> String {
-        self.paths.get(&id).cloned().unwrap_or_else(|| format!("file number {id}"))
+        self.paths.get(&id).cloned().unwrap_or_else(|| format!("file number {}", id & RECORD))
     }
+}
+
+/// Entries in the order they are listed, each with its place: from its record
+/// number and its name, so that it keeps its place whatever comes or goes
+/// around it. Two names of one record that come out the same (one chance in
+/// 2^30) are told apart by their order.
+fn cookies(list: Vec<fs_ntfs::facade::DirEntry>) -> Vec<(u64, fs_ntfs::facade::DirEntry)> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut list: Vec<_> = list
+        .into_iter()
+        .map(|e| {
+            let mut h = DefaultHasher::new();
+            e.name.hash(&mut h);
+            ((e.file_record_number & 0xFFFF_FFFF) << 31 | h.finish() >> 34, e)
+        })
+        .collect();
+    list.sort_by(|a, b| (a.0, &a.1.name).cmp(&(b.0, &b.1.name)));
+    let mut last = 0;
+    for (cookie, _) in &mut list {
+        *cookie = (*cookie).max(last + 1);
+        last = *cookie;
+    }
+    list
 }
 
 pub struct NtfsNfs {
@@ -130,6 +176,8 @@ pub struct NtfsNfs {
     /// A rename left two files where one should be. Errors of the drive itself
     /// are in its [`fs_ntfs::block_io::Pin`].
     broken: Arc<AtomicBool>,
+    /// Something may have changed on the drive since its free space was counted.
+    changed: AtomicBool,
     /// Random per mount, inside every file handle, so a handle cannot be
     /// guessed from outside.
     secret: u64,
@@ -182,7 +230,7 @@ fn time(sec: i64, nsec: u32) -> nfstime3 {
 }
 
 impl NtfsNfs {
-    fn attr_of(&self, id: u64, a: &Attr) -> fattr3 {
+    fn attr_of(&self, a: &Attr) -> fattr3 {
         let dir = a.file_type == FileType::Directory;
         let mode = if dir { 0o755 } else if self.writable { 0o644 } else { 0o444 };
         fattr3 {
@@ -195,7 +243,7 @@ impl NtfsNfs {
             used: a.size,
             rdev: specdata3::default(),
             fsid: 0,
-            fileid: id,
+            fileid: a.file_record_number,
             atime: time(a.atime_sec, a.atime_nsec),
             mtime: time(a.mtime_sec, a.mtime_nsec),
             ctime: time(a.ctime_sec, a.ctime_nsec),
@@ -222,22 +270,52 @@ impl NtfsNfs {
         }
     }
 
+    /// Where the file or folder `id` is and what it is, if it is still there. Another
+    /// file can have its path or its record by now: that is NFS3ERR_STALE, as is none.
+    fn known(st: &State, id: u64) -> Result<(String, Attr), nfsstat3> {
+        let path = st.paths.get(&id).ok_or(nfsstat3::NFS3ERR_STALE)?;
+        match st.fs.stat(path).map_err(err) {
+            Ok(a) if id_of(&a) == id => Ok((path.clone(), a)),
+            Ok(_) | Err(nfsstat3::NFS3ERR_NOENT | nfsstat3::NFS3ERR_NOTDIR) => Err(nfsstat3::NFS3ERR_STALE),
+            Err(e) => Err(e),
+        }
+    }
+
     fn path(st: &State, id: u64) -> Result<String, nfsstat3> {
-        st.paths.get(&id).cloned().ok_or(nfsstat3::NFS3ERR_STALE)
+        if id == ROOT { Ok("/".into()) } else { Ok(Self::known(st, id)?.0) }
     }
 
     fn stat(&self, st: &mut State, path: &str) -> Result<(u64, fattr3), nfsstat3> {
-        let mut a = st.fs.stat(path).map_err(err)?;
-        let id = a.file_record_number;
+        let a = st.fs.stat(path).map_err(err)?;
+        Ok(self.told(st, path, a))
+    }
+
+    /// The id and attributes to tell the client for `a`, which is at `path`.
+    fn told(&self, st: &mut State, path: &str, mut a: Attr) -> (u64, fattr3) {
+        let id = id_of(&a);
         st.paths.insert(id, path.to_string());
         if let Some(&n) = st.logical.get(&id) {
             a.size = n;
         }
-        Ok((id, self.attr_of(id, &a)))
+        (id, self.attr_of(&a))
     }
 
+    /// Every change to the drive asks this first.
     fn rw(&self) -> Result<(), nfsstat3> {
+        self.changed.store(true, Ordering::Relaxed);
         if self.writable { Ok(()) } else { Err(nfsstat3::NFS3ERR_ROFS) }
+    }
+
+    /// Count the free clusters, which reads the whole bitmap. Space reserved ahead of
+    /// a file's data is given back soon, and counts as free.
+    fn count_space(st: &State) -> Result<(u64, u64), Error> {
+        let info = st.fs.volume_info()?;
+        let cluster = u64::from(info.cluster_size);
+        let dev = Path::new(&st.dev);
+        let free = fs_ntfs::bitmap::count_free(dev, &fs_ntfs::bitmap::locate_bitmap(dev)?)?;
+        let ahead: u64 = st.logical.iter().filter_map(|(id, size)| Some(st.fs.stat(st.paths.get(id)?).ok()?.size.saturating_sub(*size))).sum();
+        let total = info.total_clusters * cluster;
+        Ok((total, (free * cluster + ahead / cluster * cluster).min(total)))
     }
 
     fn find_virtual(st: &State, dir: u64, name: &str) -> Option<u64> {
@@ -351,7 +429,7 @@ impl NtfsNfs {
         let res = if dir == to_dir { fs_ntfs::write::rename(vol, &old, to) } else { fs_ntfs::write::move_to(vol, &old, to_dir, to) };
         if let Err(e) = res {
             // The last step, the folder's new time, can fail with the rename done.
-            let at = |path: &str| st.fs.stat(path).is_ok_and(|a| a.file_record_number == id);
+            let at = |path: &str| st.fs.stat(path).is_ok_and(|a| id_of(&a) == id);
             if at(&old) || !at(&new) {
                 return Err(e);
             }
@@ -406,9 +484,9 @@ impl NtfsNfs {
         let new = join(to_dir, to);
         let aside = Self::spare_name(st, to_dir, "old", to)?;
         let kept = join(to_dir, &aside);
-        Self::move_name(st, target.file_record_number, (to_dir, to), (to_dir, &aside)).map_err(err)?;
+        Self::move_name(st, id_of(&target), (to_dir, to), (to_dir, &aside)).map_err(err)?;
         if let Err(e) = Self::move_name(st, id, from, (to_dir, to)) {
-            if let Err(back) = Self::move_name(st, target.file_record_number, (to_dir, &aside), (to_dir, to)) {
+            if let Err(back) = Self::move_name(st, id_of(&target), (to_dir, &aside), (to_dir, to)) {
                 eprintln!("ntfs-ai mount: renaming {} to {new} failed, and the file that was {new} is now {kept}: {back}", join(from.0, from.1));
                 self.broken.store(true, Ordering::Relaxed);
             }
@@ -424,14 +502,14 @@ impl NtfsNfs {
     /// Remove the name `path` of the file or folder `a`. A file with another
     /// name (a hard link) lives on, and its id goes on working by that name.
     fn remove_name(st: &mut State, path: &str, a: &Attr) -> Result<(), fs_ntfs::facade::Error> {
-        let id = a.file_record_number;
+        let id = id_of(a);
         let mut others = Vec::new();
         if a.link_count > 1 {
             const DOS: u8 = 2; // the 8.3 alias of another name
             others.extend(st.paths.get(&id).cloned());
             for n in fs_ntfs::write::read_file_names(Path::new(&st.dev), path).unwrap_or_default() {
                 if n.namespace != DOS {
-                    others.extend(st.paths.get(&(n.parent_reference & 0xFFFF_FFFF_FFFF)).map(|dir| join(dir, &n.name)));
+                    others.extend(st.paths.get(&id_of_reference(n.parent_reference)).map(|dir| join(dir, &n.name)));
                 }
             }
             // No path to trim it by may be known once this one is gone.
@@ -442,7 +520,7 @@ impl NtfsNfs {
         st.fs.remove(path)?;
         st.paths.remove(&id);
         st.logical.remove(&id);
-        if let Some(other) = others.into_iter().find(|p| st.fs.stat(p).is_ok_and(|a| a.file_record_number == id)) {
+        if let Some(other) = others.into_iter().find(|p| st.fs.stat(p).is_ok_and(|a| id_of(&a) == id)) {
             st.paths.insert(id, other);
         }
         Ok(())
@@ -455,7 +533,7 @@ impl NtfsNfs {
         st.fs.create_file(dir, &name).map_err(err)?;
         let written = if data.is_empty() { Ok(()) } else { st.fs.write_file_contents(&path, data).map(drop) };
         match written.and_then(|()| st.fs.stat(&path)) {
-            Ok(a) => Ok((a.file_record_number, name)),
+            Ok(a) => Ok((id_of(&a), name)),
             Err(e) => {
                 Self::drop_spare(st, &path);
                 Err(err(e))
@@ -502,7 +580,7 @@ impl NFSFileSystem for NtfsNfs {
         if is_mac_clutter(&name) {
             return Self::find_virtual(&st, dirid, &name).ok_or(nfsstat3::NFS3ERR_NOENT);
         }
-        if dirid >= VIRTUAL {
+        if is_virtual(dirid) {
             return Err(nfsstat3::NFS3ERR_NOENT);
         }
         if name == "." {
@@ -521,8 +599,8 @@ impl NFSFileSystem for NtfsNfs {
         if let Some(v) = st.virt.get(&id) {
             return Ok(self.virt_attr(id, v));
         }
-        let path = Self::path(&st, id)?;
-        Ok(self.stat(&mut st, &path)?.1)
+        let (path, a) = Self::known(&st, id)?;
+        Ok(self.told(&mut st, &path, a).1)
     }
 
     async fn setattr(&self, id: fileid3, setattr: sattr3) -> Result<fattr3, nfsstat3> {
@@ -561,9 +639,8 @@ impl NFSFileSystem for NtfsNfs {
             let e = (s + count as usize).min(v.data.len());
             return Ok((v.data[s..e].to_vec(), e == v.data.len()));
         }
-        let path = Self::path(&st, id)?;
-        let real = st.fs.stat(&path).map_err(err)?.size;
-        let size = st.logical.get(&id).copied().unwrap_or(real);
+        let (path, a) = Self::known(&st, id)?;
+        let size = st.logical.get(&id).copied().unwrap_or(a.size);
         if offset >= size {
             return Ok((Vec::new(), true));
         }
@@ -602,7 +679,7 @@ impl NFSFileSystem for NtfsNfs {
     async fn create(&self, dirid: fileid3, filename: &filename3, attr: sattr3) -> Result<(fileid3, fattr3), nfsstat3> {
         let name = name_of(filename)?;
         let mut st = self.st.lock().unwrap();
-        if is_mac_clutter(&name) || dirid >= VIRTUAL {
+        if is_mac_clutter(&name) || is_virtual(dirid) {
             let id = match Self::find_virtual(&st, dirid, &name) {
                 Some(id) => {
                     st.virt.get_mut(&id).unwrap().data.clear();
@@ -623,7 +700,7 @@ impl NFSFileSystem for NtfsNfs {
             // made was written to, must not empty it.
             Some(a) => {
                 if let set_size3::size(n) = attr.size {
-                    self.set_size(&mut st, a.file_record_number, &path, n)?;
+                    self.set_size(&mut st, id_of(&a), &path, n)?;
                 }
             }
             None => {
@@ -637,7 +714,7 @@ impl NFSFileSystem for NtfsNfs {
     async fn create_exclusive(&self, dirid: fileid3, filename: &filename3) -> Result<fileid3, nfsstat3> {
         let name = name_of(filename)?;
         let mut st = self.st.lock().unwrap();
-        if is_mac_clutter(&name) || dirid >= VIRTUAL {
+        if is_mac_clutter(&name) || is_virtual(dirid) {
             if Self::find_virtual(&st, dirid, &name).is_some() {
                 return Err(nfsstat3::NFS3ERR_EXIST);
             }
@@ -657,7 +734,7 @@ impl NFSFileSystem for NtfsNfs {
     async fn mkdir(&self, dirid: fileid3, dirname: &filename3) -> Result<(fileid3, fattr3), nfsstat3> {
         let name = name_of(dirname)?;
         let mut st = self.st.lock().unwrap();
-        if is_mac_clutter(&name) || dirid >= VIRTUAL {
+        if is_mac_clutter(&name) || is_virtual(dirid) {
             if Self::find_virtual(&st, dirid, &name).is_some() {
                 return Err(nfsstat3::NFS3ERR_EXIST);
             }
@@ -677,7 +754,7 @@ impl NFSFileSystem for NtfsNfs {
     async fn remove(&self, dirid: fileid3, filename: &filename3) -> Result<(), nfsstat3> {
         let name = name_of(filename)?;
         let mut st = self.st.lock().unwrap();
-        if is_mac_clutter(&name) || dirid >= VIRTUAL {
+        if is_mac_clutter(&name) || is_virtual(dirid) {
             let id = Self::find_virtual(&st, dirid, &name).ok_or(nfsstat3::NFS3ERR_NOENT)?;
             st.virt.retain(|k, v| *k != id && v.parent != id);
             return Ok(());
@@ -692,9 +769,9 @@ impl NFSFileSystem for NtfsNfs {
     async fn rename(&self, from_dirid: fileid3, from_filename: &filename3, to_dirid: fileid3, to_filename: &filename3) -> Result<(), nfsstat3> {
         let (from, to) = (name_of(from_filename)?, name_of(to_filename)?);
         let mut st = self.st.lock().unwrap();
-        if is_mac_clutter(&from) || from_dirid >= VIRTUAL {
+        if is_mac_clutter(&from) || is_virtual(from_dirid) {
             let id = Self::find_virtual(&st, from_dirid, &from).ok_or(nfsstat3::NFS3ERR_NOENT)?;
-            if is_mac_clutter(&to) || to_dirid >= VIRTUAL {
+            if is_mac_clutter(&to) || is_virtual(to_dirid) {
                 if let Some(old) = Self::find_virtual(&st, to_dirid, &to).filter(|old| *old != id) {
                     st.virt.remove(&old);
                 }
@@ -711,12 +788,12 @@ impl NFSFileSystem for NtfsNfs {
             windows_name(&to)?;
             let dir = Self::path(&st, to_dirid)?;
             let target = Self::replaceable(&st, &join(&dir, &to), false)?;
-            let was = target.as_ref().map(|a| a.file_record_number);
+            let was = target.as_ref().map(id_of);
             let (new_id, spare) = Self::write_spare(&st, &dir, &to, &st.virt[&id].data)?;
             if let Err(e) = self.move_over(&mut st, new_id, (&dir, &spare), (&dir, &to), target) {
                 // The data is still in memory, so this copy goes, unless the
                 // file it was to replace could not be put back.
-                if Self::look(&st, &join(&dir, &to)).is_ok_and(|a| a.map(|a| a.file_record_number) == was) {
+                if Self::look(&st, &join(&dir, &to)).is_ok_and(|a| a.as_ref().map(id_of) == was) {
                     Self::drop_spare(&st, &join(&dir, &spare));
                 }
                 return Err(e);
@@ -737,8 +814,8 @@ impl NFSFileSystem for NtfsNfs {
             return Ok(());
         }
         windows_name(&to)?;
-        let (id, from, to) = (a.file_record_number, (from_dir.as_str(), from.as_str()), (to_dir.as_str(), to.as_str()));
-        if Self::look(&st, &new)?.is_some_and(|t| t.file_record_number == id) {
+        let (id, from, to) = (id_of(&a), (from_dir.as_str(), from.as_str()), (to_dir.as_str(), to.as_str()));
+        if Self::look(&st, &new)?.is_some_and(|t| id_of(&t) == id) {
             // The same name in other capitals, or another name (a hard link) of
             // the same file, which POSIX rename leaves as it is. The engine
             // tells them apart, by Windows' own table of capitals.
@@ -757,24 +834,46 @@ impl NFSFileSystem for NtfsNfs {
 
     async fn readdir(&self, dirid: fileid3, start_after: fileid3, max_entries: usize) -> Result<ReadDirResult, nfsstat3> {
         let mut st = self.st.lock().unwrap();
-        if dirid >= VIRTUAL {
+        if is_virtual(dirid) {
             return Ok(ReadDirResult { entries: Vec::new(), end: true });
         }
         let dir = Self::path(&st, dirid)?;
-        let mut list = crate::rust_engine::visible_entries(st.fs.read_dir(&dir).map_err(err)?, &dir);
-        list.retain(|e| !is_mac_clutter(&e.name));
+        let mut list = st.fs.read_dir(&dir).map_err(err)?;
+        list.retain(|e| e.name != "." && e.name != ".." && !(dirid == ROOT && e.file_record_number < 24) && !is_mac_clutter(&e.name));
         let mut entries = Vec::new();
-        let mut rest = list.iter().filter(|e| e.file_record_number > start_after).peekable();
-        while let Some(e) = rest.next() {
+        let mut rest = cookies(list).into_iter().filter(|(cookie, _)| *cookie > start_after).peekable();
+        for (cookie, e) in rest.by_ref() {
+            // One that cannot be read is listed, and gives its error when it is opened.
             let path = join(&dir, &e.name);
-            let Ok((id, attr)) = self.stat(&mut st, &path) else { continue };
-            entries.push(DirEntry { fileid: id, name: e.name.as_bytes().into(), attr });
+            let (fileid, attr) = match self.stat(&mut st, &path) {
+                Ok((id, attr)) => (id, Some(attr)),
+                Err(why) => {
+                    eprintln!("ntfs-ai mount: {path} is in its folder but cannot be read ({why:?})");
+                    (e.file_record_number, None)
+                }
+            };
+            entries.push(DirEntry { fileid, name: e.name.as_bytes().into(), cookie, attr });
             if entries.len() >= max_entries {
                 break;
             }
         }
         let end = rest.peek().is_none();
         Ok(ReadDirResult { entries, end })
+    }
+
+    /// Counted again after a change, but for no more than a twentieth of the time:
+    /// the bitmap of a 4 TB drive is 128 MB, and nothing else is served meanwhile.
+    async fn space(&self) -> Result<(u64, u64), nfsstat3> {
+        let mut st = self.st.lock().unwrap();
+        let changed = self.changed.load(Ordering::Relaxed);
+        if let Some((space, ..)) = st.space.filter(|(_, when, took)| !changed || when.elapsed() < *took * 20) {
+            return Ok(space);
+        }
+        self.changed.store(false, Ordering::Relaxed);
+        let start = std::time::Instant::now();
+        let space = Self::count_space(&st).map_err(err)?;
+        st.space = Some((space, std::time::Instant::now(), start.elapsed()));
+        Ok(space)
     }
 
     async fn symlink(&self, _dirid: fileid3, _linkname: &filename3, _symlink: &nfspath3, _attr: &sattr3) -> Result<(fileid3, fattr3), nfsstat3> {
@@ -800,11 +899,35 @@ const MOUNT: &str = if cfg!(target_os = "macos") { "/sbin/mount" } else { "mount
 
 /// Make the folder to mount on, if it is not there: whether this made it, and its real path
 /// (`mount` lists /tmp as /private/tmp on a Mac). In the user's home it is made as them.
+/// One that is there is used only if it is theirs or this process's, and empty. A link is not.
 fn make_mount_point(mp: &Path) -> BoxResult<(bool, PathBuf)> {
+    use std::os::unix::fs::MetadataExt;
+    let owners = [unsafe { libc::geteuid() }, owner().0];
     Ok(as_invoker(mp, || -> std::io::Result<_> {
-        let made = !mp.exists();
-        std::fs::create_dir_all(mp)?;
-        Ok((made, mp.canonicalize()?))
+        let name = mp.file_name().ok_or_else(|| std::io::Error::other(format!("{} does not name a folder to mount on", mp.display())))?;
+        let top = mp.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        std::fs::create_dir_all(top)?;
+        let mp = top.canonicalize()?.join(name);
+        let refused = |why: &str| Err(std::io::Error::other(format!("{} {why}", mp.display())));
+        // Asked first: a mount whose server is gone would hang what looks into it.
+        if is_mounted(&mp) {
+            return refused("already has something mounted on it");
+        }
+        match std::fs::create_dir(&mp) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            made => return made.map(|()| (true, mp)),
+        }
+        let there = mp.symlink_metadata()?;
+        if !there.is_dir() {
+            return refused("is a link or a file; name a folder to mount on");
+        }
+        if !owners.contains(&there.uid()) {
+            return refused("belongs to someone else; name another folder to mount on");
+        }
+        if std::fs::read_dir(&mp)?.any(|e| e.map_or(true, |e| !is_mac_clutter(&e.file_name().to_string_lossy()))) {
+            return refused("is not empty; name another folder to mount on");
+        }
+        Ok((false, mp))
     })??)
 }
 
@@ -818,6 +941,13 @@ fn give_mount_point(mp: &Path, (uid, gid): (u32, u32)) -> BoxResult<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn is_mounted(mountpoint: &Path) -> bool {
+    let mp = mountpoint.to_string_lossy();
+    crate::drives::mounts().iter().any(|m| crate::drives::same_path(&m.on, &mp))
+}
+
+#[cfg(not(target_os = "macos"))]
 fn is_mounted(mountpoint: &Path) -> bool {
     let Ok(out) = std::process::Command::new(MOUNT).output() else { return false };
     let mp = mountpoint.to_string_lossy();
@@ -842,7 +972,7 @@ fn unmount(mountpoint: &Path, force: bool) -> bool {
 #[cfg(target_os = "linux")]
 pub fn mount(dev: &str, mountpoint: Option<&str>, writable: bool) -> BoxResult<()> {
     let label = Filesystem::mount(dev)?.volume_info()?.volume_name;
-    let label = if label.trim().is_empty() { "NTFS".to_string() } else { label.replace('/', "") };
+    let label = crate::drives::volume_dir_name(&label);
     let mp = mountpoint.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/mnt").join(&label));
     as_invoker(&mp, || std::fs::create_dir_all(&mp))??;
     let (uid, gid) = owner();
@@ -866,20 +996,13 @@ pub fn mount(dev: &str, mountpoint: Option<&str>, writable: bool) -> BoxResult<(
 pub fn mount(dev: &str, mountpoint: Option<&str>, writable: bool) -> BoxResult<()> {
     let pin = crate::rust_engine::pin(dev, None)?;
     let fs = if writable { Filesystem::mount_rw(dev)? } else { Filesystem::mount(dev)? };
-    let label = {
-        let l = fs.volume_info()?.volume_name;
-        let l: String = l.chars().filter(|c| !matches!(c, '/' | '\0')).collect();
-        if l.trim().is_empty() { "NTFS".to_string() } else { l }
-    };
+    let label = crate::drives::volume_dir_name(&fs.volume_info()?.volume_name);
     let mountpoint = match mountpoint {
         Some(m) => PathBuf::from(m),
         None if unsafe { libc::geteuid() } == 0 && cfg!(target_os = "macos") => PathBuf::from("/Volumes").join(&label),
         None => PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())).join("NTFS").join(&label),
     };
     let (made_dir, mountpoint) = make_mount_point(&mountpoint)?;
-    if is_mounted(&mountpoint) {
-        return Err(format!("{} already has something mounted on it", mountpoint.display()).into());
-    }
     if made_dir {
         let _ = give_mount_point(&mountpoint, owner());
     }
@@ -900,6 +1023,7 @@ pub fn mount(dev: &str, mountpoint: Option<&str>, writable: bool) -> BoxResult<(
         next_virt: 0,
         logical: HashMap::new(),
         last_write: std::time::Instant::now(),
+        space: None,
     }));
     let broken = Arc::new(AtomicBool::new(false));
     let server = NtfsNfs {
@@ -908,6 +1032,7 @@ pub fn mount(dev: &str, mountpoint: Option<&str>, writable: bool) -> BoxResult<(
         uid,
         gid,
         broken: broken.clone(),
+        changed: AtomicBool::new(false),
         secret: u64::from_le_bytes(secret),
     };
     nfsserve::ALLOWED_UID.store(uid, Ordering::Relaxed);
@@ -968,6 +1093,18 @@ fn close_session(st: &mut State, pin: &fs_ntfs::block_io::Pin, trouble: bool) ->
     if why.is_empty() { Ok(()) } else { Err(why) }
 }
 
+/// What to ask of the system's NFS client. Nothing on the drive runs with someone else's
+/// rights or acts as a device, even when root does the mounting. nofollow: nor does a link
+/// that took the mount point's place since lead root to mount elsewhere.
+fn options(port: u16, writable: bool) -> String {
+    let mut opts = format!("nosuid,nodev,vers=3,tcp,port={port},mountport={port},rsize=1048576,wsize=1048576,soft,intr,timeo=600,retrans=2");
+    opts.push_str(if cfg!(target_os = "macos") { ",nolocks,locallocks,nofollow" } else { ",nolock" });
+    if !writable {
+        opts.push_str(",ro");
+    }
+    opts
+}
+
 fn serve(server: NtfsNfs, state: Arc<Mutex<State>>, mountpoint: &Path, writable: bool, label: &str, dev: &str) -> BoxResult<()> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     rt.block_on(async {
@@ -975,14 +1112,7 @@ fn serve(server: NtfsNfs, state: Arc<Mutex<State>>, mountpoint: &Path, writable:
         let port = listener.get_listen_port();
         let task = tokio::spawn(async move { listener.handle_forever().await });
 
-        // Nothing on the drive runs with someone else's rights or acts as a device, even when
-        // root does the mounting. nofollow: nor does a link that took the mount point's place
-        // since lead root to mount elsewhere.
-        let mut opts = format!("nosuid,nodev,vers=3,tcp,port={port},mountport={port},rsize=1048576,wsize=1048576,soft,intr,timeo=600,retrans=2");
-        opts.push_str(if cfg!(target_os = "macos") { ",nolocks,locallocks,nofollow" } else { ",nolock" });
-        if !writable {
-            opts.push_str(",ro");
-        }
+        let opts = options(port, writable);
         let status = tokio::task::spawn_blocking({
             let mp = mountpoint.to_path_buf();
             move || {
@@ -1002,16 +1132,18 @@ fn serve(server: NtfsNfs, state: Arc<Mutex<State>>, mountpoint: &Path, writable:
         let stop = Arc::new(AtomicU64::new(0));
         let stop2 = stop.clone();
         tokio::spawn(async move {
-            let _ = tokio::signal::ctrl_c().await;
-            stop2.store(1, Ordering::Relaxed);
+            while tokio::signal::ctrl_c().await.is_ok() {
+                stop2.store(1, Ordering::Relaxed);
+            }
         });
         #[cfg(unix)]
         {
             let stop3 = stop.clone();
             tokio::spawn(async move {
                 if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                    s.recv().await;
-                    stop3.store(1, Ordering::Relaxed);
+                    while s.recv().await.is_some() {
+                        stop3.store(1, Ordering::Relaxed);
+                    }
                 }
             });
         }
@@ -1023,12 +1155,11 @@ fn serve(server: NtfsNfs, state: Arc<Mutex<State>>, mountpoint: &Path, writable:
                     st.trim();
                 }
             }
-            if stop.load(Ordering::Relaxed) == 1 {
+            if stop.swap(0, Ordering::Relaxed) == 1 {
                 let mp = mountpoint.to_path_buf();
                 let ok = tokio::task::spawn_blocking(move || unmount(&mp, false)).await.unwrap_or(false);
                 if !ok {
                     eprintln!("ntfs-ai: {} is busy; close what is using it, then eject it", mountpoint.display());
-                    stop.store(0, Ordering::Relaxed);
                     continue;
                 }
                 break;
@@ -1127,8 +1258,9 @@ mod tests {
             next_virt: 0,
             logical: HashMap::new(),
             last_write: std::time::Instant::now(),
+            space: None,
         };
-        let nfs = NtfsNfs { st: Arc::new(Mutex::new(state)), writable: true, uid: 0, gid: 0, broken: Arc::default(), secret: 0 };
+        let nfs = NtfsNfs { st: Arc::new(Mutex::new(state)), writable: true, uid: 0, gid: 0, broken: Arc::default(), changed: AtomicBool::new(false), secret: 0 };
         Vol { nfs, pin: fs_ntfs::block_io::Pin::new(&image).unwrap(), image, rt: tokio::runtime::Builder::new_current_thread().build().unwrap() }
     }
 
@@ -1633,35 +1765,15 @@ mod tests {
     /// answered once. Sent as the bytes a client sends.
     #[test]
     fn a_size_guarded_by_an_old_time_is_left_alone() {
-        use std::io::Write;
         let v = vol("guard");
         let a = v.file(ROOT, "a", b"kept");
-        let (st, fh) = (v.nfs.st.clone(), v.nfs.id_to_fh(a).data);
         let time = v.rt.block_on(v.nfs.getattr(a)).unwrap().ctime;
-        let nfs = NtfsNfs { st, writable: true, uid: 0, gid: 0, broken: Arc::default(), secret: 0 };
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let listener = rt.block_on(NFSTcpListener::bind("127.0.0.1:0", nfs)).unwrap();
-        let mut c = std::net::TcpStream::connect(("127.0.0.1", listener.get_listen_port())).unwrap();
-        c.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
-        std::thread::spawn(move || rt.block_on(listener.handle_forever()));
-        let mut call = |xid: u32, procedure: u32, args: &[u32]| -> Vec<u32> {
-            let mut words = vec![xid, 0, 2, 100_003, 3, procedure, 0, 0, 0, 0];
-            words.extend(args);
-            let mut bytes = (0x8000_0000 | (words.len() as u32 * 4)).to_be_bytes().to_vec();
-            bytes.extend(words.iter().flat_map(|w| w.to_be_bytes()));
-            c.write_all(&bytes).unwrap();
-            let mut head = [0u8; 4];
-            c.read_exact(&mut head).unwrap();
-            let mut body = vec![0u8; (u32::from_be_bytes(head) & 0x7FFF_FFFF) as usize];
-            c.read_exact(&mut body).unwrap();
-            body.chunks(4).map(|w| u32::from_be_bytes(w.try_into().unwrap())).collect()
-        };
+        let (fh, mut c) = (v.handle(a), Wire::connect(v.serve()));
         let mut setattr = |xid: u32, seconds: u32| {
-            let mut args = vec![fh.len() as u32];
-            args.extend(fh.chunks(4).map(|w| u32::from_be_bytes(w.try_into().unwrap())));
+            let mut args = fh.clone();
             // No mode, uid or gid; size 0; no times; the guard.
             args.extend([0, 0, 0, 1, 0, 0, 0, 0, 1, seconds, time.nseconds]);
-            call(xid, 2, &args)
+            c.call(xid, 2, &args).unwrap()
         };
         const NOT_SYNC: u32 = 10_002;
         let stale = setattr(1, time.seconds + 1);
@@ -1685,5 +1797,368 @@ mod tests {
             assert!(matches!(v.rt.block_on(v.nfs.setattr(a, size)), Err(nfsstat3::NFS3ERR_FBIG)));
         }
         assert_eq!(v.read(a).unwrap(), b"data");
+    }
+
+    /// The NFS client's side of a connection, sending the bytes a client sends.
+    struct Wire(std::net::TcpStream);
+
+    fn words(bytes: &[u8]) -> Vec<u32> {
+        bytes.chunks(4).map(|w| u32::from_be_bytes(w.try_into().unwrap())).collect()
+    }
+
+    impl Wire {
+        fn connect(port: u16) -> Wire {
+            Wire::over(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap())
+        }
+        /// From the port `from`.
+        fn from_port(from: u16, port: u16) -> Wire {
+            let c = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+                let s = tokio::net::TcpSocket::new_v4().unwrap();
+                s.set_reuseaddr(true).unwrap();
+                s.bind(([0, 0, 0, 0], from).into()).unwrap();
+                s.connect(([127, 0, 0, 1], port).into()).await.unwrap().into_std().unwrap()
+            });
+            c.set_nonblocking(false).unwrap();
+            // Cut when it is closed, so that the port is free again at once.
+            use std::os::fd::AsRawFd;
+            let cut = libc::linger { l_onoff: 1, l_linger: 0 };
+            assert_eq!(unsafe { libc::setsockopt(c.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER, (&raw const cut).cast(), 8) }, 0);
+            Wire::over(c)
+        }
+        fn over(c: std::net::TcpStream) -> Wire {
+            c.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+            Wire(c)
+        }
+        fn call(&mut self, xid: u32, procedure: u32, args: &[u32]) -> std::io::Result<Vec<u32>> {
+            use std::io::Write;
+            let mut words_out = vec![xid, 0, 2, 100_003, 3, procedure, 0, 0, 0, 0];
+            words_out.extend(args);
+            let mut bytes = (0x8000_0000 | (words_out.len() as u32 * 4)).to_be_bytes().to_vec();
+            bytes.extend(words_out.iter().flat_map(|w| w.to_be_bytes()));
+            self.0.write_all(&bytes)?;
+            let mut head = [0u8; 4];
+            self.0.read_exact(&mut head)?;
+            let mut body = vec![0u8; (u32::from_be_bytes(head) & 0x7FFF_FFFF) as usize];
+            self.0.read_exact(&mut body)?;
+            Ok(words(&body))
+        }
+        #[allow(clippy::type_complexity)]
+        /// One page of a folder by READDIR (16) or READDIRPLUS (17): each entry's
+        /// name, cookie and whether it came with attributes, and whether it was the last page.
+        fn page(&mut self, procedure: u32, dir: &[u32], cookie: u64, count: u32) -> Result<(Vec<(String, u64, bool)>, bool), u32> {
+            static XID: AtomicU64 = AtomicU64::new(1000);
+            let mut args = dir.to_vec();
+            args.extend([(cookie >> 32) as u32, cookie as u32, 0, 0, count]);
+            if procedure == 17 {
+                args.push(count);
+            }
+            let r = self.call(XID.fetch_add(1, Ordering::Relaxed) as u32, procedure, &args).unwrap();
+            if r[6] != 0 {
+                return Err(r[6]);
+            }
+            let mut at = 7;
+            let mut next = |n: usize| {
+                at += n;
+                r[at - n..at].to_vec()
+            };
+            let attributes = |next: &mut dyn FnMut(usize) -> Vec<u32>| {
+                let there = next(1)[0] == 1;
+                next(if there { 21 } else { 0 });
+                there
+            };
+            attributes(&mut next);
+            next(2);
+            let mut out = Vec::new();
+            while next(1)[0] == 1 {
+                next(2);
+                let len = next(1)[0] as usize;
+                let name: Vec<u8> = next(len.div_ceil(4)).iter().flat_map(|w| w.to_be_bytes()).take(len).collect();
+                let cookie = next(2);
+                let mut there = false;
+                if procedure == 17 {
+                    there = attributes(&mut next);
+                    if next(1)[0] == 1 {
+                        let len = next(1)[0] as usize;
+                        next(len.div_ceil(4));
+                    }
+                }
+                out.push((String::from_utf8(name).unwrap(), u64::from(cookie[0]) << 32 | u64::from(cookie[1]), there));
+            }
+            Ok((out, next(1)[0] == 1))
+        }
+        /// Every name in a folder, read in pages of `count` bytes, with `between` run after each page.
+        fn list(&mut self, procedure: u32, dir: &[u32], count: u32, mut between: impl FnMut(usize)) -> Vec<String> {
+            let (mut names, mut cookie) = (Vec::new(), 0);
+            for page in 0..200 {
+                let (entries, end) = self.page(procedure, dir, cookie, count).unwrap();
+                assert!(end || !entries.is_empty(), "an empty page that is not the last");
+                if let Some(last) = entries.last() {
+                    cookie = last.1;
+                }
+                names.extend(entries.into_iter().map(|e| e.0));
+                if end {
+                    return names;
+                }
+                between(page);
+            }
+            panic!("the listing has no end");
+        }
+    }
+
+    impl Vol {
+        /// Serve this volume to NFS clients on a port of its own.
+        fn serve(&self) -> u16 {
+            self.serve_at(0).0
+        }
+        /// The same at `port`, until what this returns is called.
+        fn serve_at(&self, port: u16) -> (u16, impl FnOnce()) {
+            let nfs = NtfsNfs { st: self.nfs.st.clone(), writable: true, uid: 0, gid: 0, broken: Arc::default(), changed: AtomicBool::new(false), secret: 0 };
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let listener = rt.block_on(NFSTcpListener::bind(&format!("127.0.0.1:{port}"), nfs)).unwrap();
+            let port = listener.get_listen_port();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stopped = stop.clone();
+            let server = std::thread::spawn(move || {
+                rt.block_on(async {
+                    tokio::spawn(async move { listener.handle_forever().await });
+                    while !stopped.load(Ordering::Relaxed) {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                })
+            });
+            (port, move || {
+                stop.store(true, Ordering::Relaxed);
+                server.join().unwrap();
+            })
+        }
+        /// A file handle as it goes over the wire, its length first.
+        fn handle(&self, id: u64) -> Vec<u32> {
+            let fh = self.nfs.id_to_fh(id).data;
+            std::iter::once(fh.len() as u32).chain(words(&fh)).collect()
+        }
+    }
+
+    #[test]
+    fn an_old_handle_never_reaches_the_file_that_took_its_record() {
+        let v = vol("reuse");
+        let d = v.dir(ROOT, "d");
+        v.file(ROOT, "keep", b"keep");
+        let record = |path: &str| v.nfs.st.lock().unwrap().fs.stat(path).unwrap().file_record_number;
+        let old = v.file(ROOT, "old", b"old");
+        let was = record("/old");
+        v.rm(ROOT, "old").unwrap();
+        let new = v.file(ROOT, "new", b"new");
+        assert_eq!(record("/new"), was, "the record was not used again, so this shows nothing");
+        assert!(matches!(v.read(old), Err(nfsstat3::NFS3ERR_STALE)));
+        assert!(matches!(v.write(old, 0, b"bad"), Err(nfsstat3::NFS3ERR_STALE)));
+        assert!(matches!(v.set_size(old, 0), Err(nfsstat3::NFS3ERR_STALE)));
+        assert!(matches!(v.rt.block_on(v.nfs.getattr(old)), Err(nfsstat3::NFS3ERR_STALE)));
+        assert_eq!(v.read(new).unwrap(), b"new");
+        // A folder too: nothing lands in the one that took its record.
+        v.rm(ROOT, "d").unwrap();
+        let e = v.dir(ROOT, "e");
+        assert!(matches!(v.id(d, "x"), Err(nfsstat3::NFS3ERR_STALE)));
+        assert!(matches!(v.rt.block_on(v.nfs.create(d, &f("x"), sattr3::default())), Err(nfsstat3::NFS3ERR_STALE)));
+        v.file(e, "x", b"x");
+        assert_eq!(v.ls("/e"), ["x"]);
+        v.clean();
+    }
+
+    /// A folder looked up in other capitals, and then renamed, leaves old paths
+    /// behind for what is in it. They must not lead to what is there now.
+    #[test]
+    fn an_old_path_never_leads_to_another_file() {
+        let v = vol("old-path");
+        let d = v.dir(ROOT, "Trip");
+        assert_eq!(v.id(ROOT, "trip").unwrap(), d);
+        let a = v.file(d, "a", b"first");
+        let sub = v.dir(d, "sub");
+        assert_eq!(v.id(ROOT, "Trip").unwrap(), d);
+        v.mv(ROOT, "Trip", ROOT, "Old").unwrap();
+        let d = v.dir(ROOT, "Trip");
+        v.file(d, "a", b"second");
+        v.dir(d, "sub");
+        assert!(v.read(a).is_ok_and(|b| b == b"first") || matches!(v.read(a), Err(nfsstat3::NFS3ERR_STALE)));
+        let _ = v.rt.block_on(v.nfs.create(sub, &f("x"), sattr3::default()));
+        assert!(v.ls("/Trip/sub").is_empty());
+        v.clean();
+    }
+
+    #[test]
+    fn a_listing_names_every_hard_link_at_any_page_size() {
+        let v = vol("list-links");
+        let d = v.dir(ROOT, "d");
+        let mut want = Vec::new();
+        for i in 0..10 {
+            v.file(d, &format!("f{i}"), b"");
+            want.push(format!("f{i}"));
+        }
+        for n in ["a", "another", "z"] {
+            v.link("/d/f4", "/d", n);
+            want.push(n.into());
+        }
+        want.sort();
+        let (dir, mut c) = (v.handle(d), Wire::connect(v.serve()));
+        for procedure in [17, 16] {
+            for count in (420..1400).step_by(60).chain([1 << 17]) {
+                let mut got = c.list(procedure, &dir, count, |_| {});
+                got.sort();
+                assert_eq!(got, want, "procedure {procedure}, {count} bytes a page");
+            }
+            // No room for one entry: said so, not an empty page that goes on forever.
+            for count in [0, 100, 200] {
+                assert_eq!(c.page(procedure, &dir, 0, count), Err(10_005), "{count}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_listing_is_right_while_files_come_and_go() {
+        let v = vol("list-change");
+        let d = v.dir(ROOT, "d");
+        for i in 0..30 {
+            v.file(d, &format!("f{i:02}"), b"");
+        }
+        v.link("/d/f10", "/d", "link");
+        let (dir, mut c) = (v.handle(d), Wire::connect(v.serve()));
+        for procedure in [17, 16] {
+            // Take away a file that was listed and one that was not, and add two, after each page.
+            let gone: Vec<String> = (0..4).flat_map(|i| [format!("f{i:02}"), format!("f{:02}", 29 - i)]).collect();
+            let got = c.list(procedure, &dir, 800, |page| {
+                if page < 4 {
+                    v.rm(d, &gone[page * 2]).unwrap();
+                    v.rm(d, &gone[page * 2 + 1]).unwrap();
+                    v.file(d, &format!("new{page}"), b"");
+                    v.link("/d/f12", "/d", &format!("more{page}"));
+                }
+            });
+            let stayed = (4..26).map(|i| format!("f{i:02}")).chain(["link".to_string()]);
+            for n in stayed {
+                assert_eq!(got.iter().filter(|g| **g == n).count(), 1, "{n} in {got:?}");
+            }
+            for (i, n) in gone.iter().enumerate() {
+                let _ = v.rm(d, &format!("more{}", i / 2));
+                let _ = v.rm(d, &format!("new{}", i / 2));
+                v.file(d, n, b"");
+            }
+        }
+        v.clean();
+    }
+
+    #[test]
+    fn an_entry_that_cannot_be_read_is_still_listed() {
+        use std::os::unix::fs::FileExt;
+        let v = vol("list-bad");
+        let d = v.dir(ROOT, "d");
+        for n in ["a", "bad", "c"] {
+            v.file(d, n, b"");
+        }
+        let rec = v.nfs.st.lock().unwrap().fs.stat("/d/bad").unwrap().file_record_number;
+        let img = File::options().read(true).write(true).open(&v.image).unwrap();
+        let mut lcn = [0u8; 8];
+        img.read_exact_at(&mut lcn, 0x30).unwrap();
+        img.write_all_at(b"BAAD", u64::from_le_bytes(lcn) * 4096 + rec * 1024).unwrap();
+        let (entries, end) = Wire::connect(v.serve()).page(17, &v.handle(d), 0, 1 << 17).unwrap();
+        assert!(end);
+        assert_eq!(entries.iter().map(|e| (e.0.as_str(), e.2)).collect::<Vec<_>>(), [("a", true), ("bad", false), ("c", true)]);
+    }
+
+    #[test]
+    fn a_bad_connection_is_closed_and_the_others_go_on() {
+        use std::io::Write;
+        let v = vol("wire");
+        let port = v.serve();
+        let mut good = Wire::connect(port);
+        let root = v.handle(ROOT);
+        assert_eq!(good.call(1, 1, &root).unwrap()[6], 0);
+        let closed = |bytes: &[u8]| {
+            let mut bad = Wire::connect(port);
+            bad.0.write_all(bytes).unwrap();
+            matches!(bad.0.read(&mut [0]), Ok(0)) || bad.0.read(&mut [0]).is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset)
+        };
+        // One part of a call that says it is 2 GB, then parts of 1 MB that never end.
+        assert!(closed(&[0xFF; 4]), "2 GB was waited for");
+        let part = [&(1u32 << 20).to_be_bytes()[..], &vec![0; 1 << 20]].concat();
+        let mut bad = Wire::connect(port);
+        assert!((0..64).any(|_| bad.0.write_all(&part).is_err()), "parts are added up without end");
+        // Lists inside a short call that say they are 4 GB: a handle, and a credential.
+        for args in [vec![0x8000_0028 + 4, 2, 0, 2, 100_003, 3, 1, 0, 0, 0, 0, u32::MAX], vec![0x8000_0020, 3, 0, 2, 100_003, 3, 1, 1, u32::MAX]] {
+            let bytes: Vec<u8> = args.iter().flat_map(|w| w.to_be_bytes()).collect();
+            assert!(closed(&bytes), "{args:x?}");
+        }
+        // Gone before it was let in.
+        for _ in 0..50 {
+            drop(Wire::connect(port));
+        }
+        assert_eq!(good.call(4, 1, &root).unwrap()[6], 0);
+        assert_eq!(Wire::connect(port).call(5, 1, &root).unwrap()[6], 0);
+    }
+
+    /// A client that connects again from the same port sends again what it had no answer to.
+    #[test]
+    fn a_call_sent_again_on_a_new_connection_is_answered() {
+        let v = vol("again");
+        let (port, root) = (v.serve(), v.handle(ROOT));
+        for _ in 0..2 {
+            let mut c = Wire::from_port(40_113, port);
+            assert_eq!(c.call(7, 1, &root).unwrap()[6], 0);
+        }
+    }
+
+    #[test]
+    fn only_a_folder_of_ones_own_with_nothing_in_it_is_mounted_on() {
+        let top = std::env::temp_dir().canonicalize().unwrap().join(format!("ntfs-ai-mp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(top.join("full/in")).unwrap();
+        std::fs::create_dir(top.join("empty")).unwrap();
+        std::fs::write(top.join("file"), "").unwrap();
+        std::os::unix::fs::symlink(top.join("empty"), top.join("link")).unwrap();
+        std::os::unix::fs::symlink(top.join("nowhere"), top.join("dead")).unwrap();
+        for bad in ["full", "file", "link", "dead", "full/..", "full/in/../../full"] {
+            assert!(make_mount_point(&top.join(bad)).is_err(), "{bad}");
+        }
+        assert!(!top.join("nowhere").exists());
+        // Somebody else's, and empty.
+        assert!(make_mount_point(Path::new("/private/var/empty")).is_err());
+        assert_eq!(make_mount_point(&top.join("empty")).unwrap(), (false, top.join("empty")));
+        assert_eq!(make_mount_point(&top.join("a/b")).unwrap(), (true, top.join("a/b")));
+        // What Finder leaves behind in a folder is no reason to refuse it.
+        std::fs::write(top.join("empty/.DS_Store"), "").unwrap();
+        assert!(make_mount_point(&top.join("empty")).is_ok());
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    /// The system's own client, when every connection is cut and the server comes back.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_system_client_connects_again() {
+        struct Unmount(PathBuf);
+        impl Drop for Unmount {
+            fn drop(&mut self) {
+                if is_mounted(&self.0) {
+                    unmount(&self.0, true);
+                }
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        let v = vol("reconnect");
+        for n in ["a", "b", "c"] {
+            v.file(ROOT, n, n.as_bytes());
+        }
+        let mp = make_mount_point(&v.image.with_extension("mp")).unwrap().1;
+        let (port, mut stop) = v.serve_at(0);
+        let _gone = Unmount(mp.clone());
+        let mounted = std::process::Command::new("/sbin/mount_nfs").args(["-o", &options(port, true), "localhost:/"]).arg(&mp).status().unwrap();
+        assert!(mounted.success() && is_mounted(&mp));
+        for n in ["a", "b", "c"] {
+            assert_eq!(std::fs::read_to_string(mp.join(n)).unwrap(), n);
+            stop();
+            stop = v.serve_at(port).1;
+        }
+        std::fs::write(mp.join("d"), "d").unwrap();
+        assert!(unmount(&mp, false));
+        stop();
+        assert_eq!(v.read(v.id(ROOT, "d").unwrap()).unwrap(), b"d");
+        v.clean();
     }
 }

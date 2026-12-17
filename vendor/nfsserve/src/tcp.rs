@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 use crate::context::RPCContext;
 use crate::rpcwire::*;
@@ -22,7 +22,6 @@ pub struct NFSTcpListener<T: NFSFileSystem + Send + Sync + 'static> {
     arcfs: Arc<T>,
     mount_signal: Option<mpsc::Sender<bool>>,
     export_name: Arc<String>,
-    transaction_tracker: Arc<TransactionTracker>,
 }
 
 pub fn generate_host_ip(hostnum: u16) -> String {
@@ -158,7 +157,6 @@ impl<T: NFSFileSystem + Send + Sync + 'static> NFSTcpListener<T> {
             arcfs,
             mount_signal: None,
             export_name: Arc::from("/".to_string()),
-            transaction_tracker: Arc::new(TransactionTracker::new(Duration::from_secs(60))),
         })
     }
 
@@ -195,15 +193,31 @@ impl<T: NFSFileSystem + Send + Sync + 'static> NFSTcp for NFSTcpListener<T> {
     /// Loops forever and never returns handling all incoming connections.
     async fn handle_forever(&self) -> io::Result<()> {
         loop {
-            let (socket, _) = self.listener.accept().await?;
+            // ntfsw: a connection that fails as it comes in, or when there are too many,
+            // does not end the server for the others.
+            let (socket, peer) = match self.listener.accept().await {
+                Ok(accepted) => accepted,
+                Err(e) => {
+                    error!("could not accept a connection: {e}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                },
+            };
+            // ntfsw: only this computer.
+            if !peer.ip().is_loopback() {
+                warn!("refused a connection from {peer}");
+                continue;
+            }
             let context = RPCContext {
                 local_port: self.port,
-                client_addr: socket.peer_addr().unwrap().to_string(),
+                client_addr: peer.to_string(),
                 auth: crate::rpc::auth_unix::default(),
                 vfs: self.arcfs.clone(),
                 mount_signal: self.mount_signal.clone(),
                 export_name: self.export_name.clone(),
-                transaction_tracker: self.transaction_tracker.clone(),
+                // ntfsw: one for each connection. A client that connects again from the same port
+                // sends again what it had no answer to, and that was dropped as a repeat.
+                transaction_tracker: Arc::new(TransactionTracker::new(Duration::from_secs(60))),
             };
             info!("Accepting connection from {}", context.client_addr);
             debug!("Accepting socket {:?} {:?}", socket, context);

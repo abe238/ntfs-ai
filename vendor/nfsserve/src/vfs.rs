@@ -10,6 +10,7 @@ use crate::nfs::*;
 pub struct DirEntrySimple {
     pub fileid: fileid3,
     pub name: filename3,
+    pub cookie: cookie3,
 }
 #[derive(Default, Debug)]
 pub struct ReadDirSimpleResult {
@@ -21,7 +22,11 @@ pub struct ReadDirSimpleResult {
 pub struct DirEntry {
     pub fileid: fileid3,
     pub name: filename3,
-    pub attr: fattr3,
+    /// ntfsw: this entry's own place in the folder, above 0. Not the fileid, which
+    /// two hard links share.
+    pub cookie: cookie3,
+    /// ntfsw: None for an entry that is there but cannot be read.
+    pub attr: Option<fattr3>,
 }
 #[derive(Default, Debug)]
 pub struct ReadDirResult {
@@ -35,8 +40,9 @@ impl ReadDirSimpleResult {
             .entries
             .iter()
             .map(|e| DirEntrySimple {
-                fileid: e.fileid,
+                fileid: e.attr.map_or(e.fileid, |a| a.fileid),
                 name: e.name.clone(),
+                cookie: e.cookie,
             })
             .collect();
         ReadDirSimpleResult {
@@ -162,20 +168,21 @@ pub trait NFSFileSystem: Sync {
     /// Up to max_entries may be returned, and start_after is used
     /// to determine where to start returning entries from.
     ///
-    /// For instance if the directory has entry with ids [1,6,2,11,8,9]
-    /// and start_after=6, readdir should returning 2,11,8,...
+    /// For instance if the directory has entry with cookies [1,2,6,8,9,11]
+    /// and start_after=6, readdir should returning 8,9,11
+    /// (ntfsw: cookies, where it was ids), also when 6 is gone since.
     //
     async fn readdir(
         &self,
         dirid: fileid3,
-        start_after: fileid3,
+        start_after: cookie3,
         max_entries: usize,
     ) -> Result<ReadDirResult, nfsstat3>;
 
     /// Simple version of readdir.
     /// Only need to return filename and id
-    async fn readdir_simple(&self, dirid: fileid3, count: usize) -> Result<ReadDirSimpleResult, nfsstat3> {
-        Ok(ReadDirSimpleResult::from_readdir_result(&self.readdir(dirid, 0, count).await?))
+    async fn readdir_simple(&self, dirid: fileid3, start_after: cookie3, count: usize) -> Result<ReadDirSimpleResult, nfsstat3> {
+        Ok(ReadDirSimpleResult::from_readdir_result(&self.readdir(dirid, start_after, count).await?))
     }
 
     /// Makes a symlink with the following attributes.
@@ -191,6 +198,11 @@ pub trait NFSFileSystem: Sync {
 
     /// Reads a symlink
     async fn readlink(&self, id: fileid3) -> Result<nfspath3, nfsstat3>;
+
+    /// ntfsw: the size of the file system and what is free of it, in bytes.
+    async fn space(&self) -> Result<(u64, u64), nfsstat3> {
+        Ok((1024 * 1024 * 1024 * 1024, 1024 * 1024 * 1024 * 1024))
+    }
 
     /// Get static file system Information
     async fn fsinfo(&self, root_fileid: fileid3) -> Result<fsinfo3, nfsstat3> {

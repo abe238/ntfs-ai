@@ -84,6 +84,10 @@ async fn handle_rpc(
     }
 }
 
+/// ntfsw: the longest call is a WRITE of the 1 MiB that FSINFO allows; the rest
+/// of it (credentials, handle, sizes) is under 1 KiB.
+const MAX_RECORD: usize = MAX_OPAQUE + (64 << 10);
+
 /// RFC 1057 Section 10
 /// When RPC messages are passed on top of a byte stream transport
 /// protocol (like TCP), it is necessary to delimit one message from
@@ -110,7 +114,11 @@ async fn read_fragment(socket: &mut DuplexStream, append_to: &mut Vec<u8>) -> Re
     let length = (fragment_header & ((1 << 31) - 1)) as usize;
     trace!("Reading fragment length:{}, last:{}", length, is_last);
     let start_offset = append_to.len();
-    append_to.resize(append_to.len() + length, 0);
+    // ntfsw: refused before any memory is set aside for it.
+    if length > MAX_RECORD - start_offset {
+        return Err(anyhow!("a call of more than {MAX_RECORD} bytes"));
+    }
+    append_to.resize(start_offset + length, 0);
     socket.read_exact(&mut append_to[start_offset..]).await?;
     trace!("Finishing Reading fragment length:{}, last:{}", length, is_last);
     Ok(is_last)

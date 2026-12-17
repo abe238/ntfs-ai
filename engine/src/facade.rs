@@ -67,6 +67,8 @@ pub enum FileType {
 #[derive(Debug, Clone)]
 pub struct Attr {
     pub file_record_number: u64,
+    /// [MacOS-NTFS-Writer patch 19] See [`read::Stat::sequence`].
+    pub sequence: u16,
     pub size: u64,
     pub atime_sec: i64,
     pub mtime_sec: i64,
@@ -267,6 +269,7 @@ impl Filesystem {
         let (ctime_sec, ctime_nsec) = nt_parts(st.mft_modified_nt);
         let mut attr = Attr {
             file_record_number: rec,
+            sequence: st.sequence,
             size: st.size,
             atime_sec,
             mtime_sec,

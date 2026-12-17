@@ -17,6 +17,9 @@ mod parse;
 use crate::invoker::{as_invoker, as_user, user_from_uid, User};
 use crate::{human, json_str, BoxResult};
 use parse::*;
+#[cfg(target_os = "macos")]
+pub(crate) use admin::{mounts, same_path};
+pub(crate) use parse::volume_dir_name;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 

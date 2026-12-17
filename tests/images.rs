@@ -1364,6 +1364,154 @@ fn mount_in_finder() {
     assert!(ok(&["check", v]).contains("dirty flag: clear"));
 }
 
+/// A mount of an image of one's own, unmounted and stopped when the test ends.
+#[cfg(target_os = "macos")]
+struct Mounted {
+    child: std::process::Child,
+    mp: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl Mounted {
+    /// Mount `args`, and wait until something is mounted on `mp`.
+    fn start(s: &Scratch, args: &[&str], mp: PathBuf) -> Mounted {
+        let child = Command::new(env!("CARGO_BIN_EXE_ntfs-ai")).args(["mount", "--write"]).args(args).env("HOME", &s.0).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let mut m = Mounted { child, mp };
+        for _ in 0..40 {
+            if m.is_mounted() {
+                return m;
+            }
+            assert!(m.child.try_wait().unwrap().is_none(), "the mount ended at once");
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        panic!("nothing was mounted at {}", m.mp.display());
+    }
+    /// A folder that is mounted on is on another device than the one around it.
+    fn is_mounted(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let dev = |p: &Path| fs::symlink_metadata(p).map(|m| m.dev()).ok();
+        dev(&self.mp).is_some_and(|d| Some(d) != dev(self.mp.parent().unwrap()))
+    }
+    fn signal(&self, signal: i32) {
+        assert_eq!(unsafe { libc::kill(self.child.id() as i32, signal) }, 0);
+    }
+    /// Whether ntfs-ai finishes, and well, within ten seconds.
+    fn ends(&mut self) -> bool {
+        for _ in 0..40 {
+            if let Some(st) = self.child.try_wait().unwrap() {
+                return st.success();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        if self.child.try_wait().is_ok_and(|st| st.is_none()) {
+            let _ = Command::new("/usr/sbin/diskutil").args(["unmount", "force"]).arg(&self.mp).output();
+            if !self.ends() {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mount_ends_with_its_own_volume() {
+    let s = Scratch::new("mount-ends");
+    let (a, b) = (make_image_named(&s, "a.img", 32, 4096), make_image_named(&s, "b.img", 32, 4096));
+    let top = s.0.canonicalize().unwrap();
+    // One name is the start of the other.
+    let mut old = Mounted::start(&s, &[a.to_str().unwrap(), top.join("OLD").to_str().unwrap()], top.join("OLD"));
+    let pc = Mounted::start(&s, &[b.to_str().unwrap(), top.join("OLD PC").to_str().unwrap()], top.join("OLD PC"));
+    assert!(Command::new("/usr/sbin/diskutil").arg("unmount").arg(&old.mp).output().unwrap().status.success());
+    assert!(old.ends(), "still running after its volume was ejected");
+    assert!(pc.is_mounted());
+}
+
+/// In use, it stays mounted. Asked again later, it goes.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_busy_mount_can_be_asked_to_stop_again() {
+    let s = Scratch::new("mount-busy");
+    let img = make_image(&s, 32, 4096);
+    let mp = s.0.canonicalize().unwrap().join("mp");
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let mut m = Mounted::start(&s, &[img.to_str().unwrap(), mp.to_str().unwrap()], mp.clone());
+        let open = File::create(mp.join("open")).unwrap();
+        m.signal(signal);
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        assert!(m.is_mounted() && m.child.try_wait().unwrap().is_none());
+        drop(open);
+        m.signal(signal);
+        assert!(m.ends(), "signal {signal} was not heard the second time");
+        ntfsfix_clean(&img);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_label_never_leads_out_of_the_folder_for_mounts() {
+    let s = Scratch::new("mount-label");
+    let img = make_image(&s, 32, 4096);
+    ok(&["label", img.to_str().unwrap(), ".."]);
+    let mut m = Mounted::start(&s, &[img.to_str().unwrap()], s.0.canonicalize().unwrap().join("NTFS/NTFS"));
+    m.signal(libc::SIGTERM);
+    assert!(m.ends());
+    assert!(!m.mp.exists(), "the folder it made is left behind");
+}
+
+/// What the system's own NFS client shows of a folder with hard links, and of the space left.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mount_lists_hard_links_and_tells_the_free_space() {
+    let s = Scratch::new("mount-list");
+    let img = make_image(&s, 64, 4096);
+    let v = img.to_str().unwrap();
+    ok(&["mkdir", v, "/d"]);
+    let src = s.path("a.txt");
+    fs::write(&src, b"hello").unwrap();
+    ok(&["put", v, src.to_str().unwrap(), "/d/a.txt"]);
+    ok(&["ln", v, "/d/a.txt", "/d/b.txt"]);
+    let mp = s.0.canonicalize().unwrap().join("mp");
+    let mut m = Mounted::start(&s, &[v, mp.to_str().unwrap()], mp.clone());
+    let names = || {
+        let mut l: Vec<_> = fs::read_dir(mp.join("d")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        l.sort();
+        l
+    };
+    assert_eq!(names(), ["a.txt", "b.txt"]);
+    let mut want: Vec<String> = vec!["a.txt".into(), "b.txt".into()];
+    for i in 0..800 {
+        want.push(format!("file {i:04} with a name of some length, so that the folder takes a second page"));
+        File::create(mp.join("d").join(want.last().unwrap())).unwrap();
+    }
+    want.sort();
+    assert_eq!(names(), want);
+    // Deleting what a listing names while it is read, as rm -r does, misses nothing.
+    for e in fs::read_dir(mp.join("d")).unwrap() {
+        fs::remove_file(e.unwrap().path()).unwrap();
+    }
+    assert!(names().is_empty());
+
+    let (free, total) = disk_bytes(&mp);
+    assert!(total <= 64 << 20 && free < total && free > 50 << 20, "{free} of {total}");
+    let big = fs::read(env!("CARGO_BIN_EXE_ntfs-ai")).unwrap()[..4 << 20].to_vec();
+    fs::write(mp.join("big"), &big).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let less = free - disk_bytes(&mp).0;
+    assert!((4 << 20..5 << 20).contains(&less), "{less}");
+    m.signal(libc::SIGTERM);
+    assert!(m.ends());
+    ntfsfix_clean(&img);
+    allocation_consistent(&img);
+}
+
 /// After a crash, the next run offers a GitHub issue link once, with no
 /// names, paths or serial numbers in it.
 #[test]
