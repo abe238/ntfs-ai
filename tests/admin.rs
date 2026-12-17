@@ -231,7 +231,7 @@ mod attached {
             fs::read(&self.dev).unwrap()
         }
 
-        fn until(&self, what: &str, f: impl Fn() -> bool) {
+        fn until(&self, what: &str, mut f: impl FnMut() -> bool) {
             let end = Instant::now() + Duration::from_secs(20);
             while !f() {
                 assert!(Instant::now() < end, "waited 20 s: {what}");
@@ -490,16 +490,20 @@ mod attached {
         let d = Disk::new("byname", &label, false);
         let mp = d.dir.join("NTFS").join("named");
         fs::create_dir_all(&mp).unwrap();
+        let said = d.dir.join("said");
         let mut c = Command::new(env!("CARGO_BIN_EXE_ntfs-ai"))
             .args(["mount", &label.to_lowercase(), mp.to_str().unwrap()])
             .env("HOME", &d.dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(fs::File::create(&said).unwrap())
             .spawn()
             .unwrap();
         let mounted = || run("/sbin/mount", &[]).1.contains(&format!(" on {} (", mp.display()));
-        d.until("the named mount", mounted);
+        d.until("the named mount", || {
+            assert!(c.try_wait().unwrap().is_none(), "the mount ended: {}", fs::read_to_string(&said).unwrap());
+            mounted()
+        });
         let seen = d.listed()["opened_at"].clone();
         let x = d.cli(&["admin", "eject", &d.dev]);
         let left = mounted();
