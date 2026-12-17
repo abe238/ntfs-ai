@@ -107,12 +107,17 @@ struct OneDrive: View {
 struct DriveRow: View {
     var card: Card
     var press: (Act) -> Void
+    private var isOpen: Bool { card.art == .open || card.art == .changing }
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
-            DriveArt(art: card.art, height: 48).padding(.top, 4)
+            // Side by side, different pictures raise a question. The same one, and a green dot for open.
+            DriveArt(art: isOpen ? .resting : card.art, height: 48).padding(.top, 4)
             VStack(alignment: .leading, spacing: 2) {
                 Text(card.name).font(.system(size: 17, weight: .semibold, design: .serif)).lineLimit(1)
-                Text(card.line).font(.body).foregroundStyle(card.art == .attention ? .primary : .secondary).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    if isOpen { Circle().fill(Brand.teal).frame(width: 8, height: 8).accessibilityHidden(true) }
+                    Text(card.line).font(.body).foregroundStyle(card.art == .attention ? .primary : .secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if let t = card.text { Text(t).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 3) }
                 Buttons(card: card, press: press).padding(.top, 9)
                 Details(text: card.details, press: press)
