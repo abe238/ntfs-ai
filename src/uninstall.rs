@@ -41,12 +41,26 @@ fn state_paths(home: &Path) -> Vec<PathBuf> {
     found.into_iter().filter(|p| exists(p)).collect()
 }
 
+/// Remove the files ntfs-ai wrote under `home`, the crash `note` and the skill; returns how many.
+fn clear(home: &Path, note: Option<PathBuf>, dry_run: bool) -> BoxResult<usize> {
+    let mut targets = state_paths(home);
+    if let Some(note) = note.filter(|n| exists(n)) {
+        if !targets.iter().any(|t| note.starts_with(t)) {
+            targets.insert(0, note);
+        }
+    }
+    for t in &targets {
+        remove(t, dry_run)?;
+    }
+    Ok(targets.len() + crate::skill::remove_installed(home, dry_run)?)
+}
+
 pub fn run(args: &[String], dry_run: bool) -> BoxResult<()> {
     if !args.is_empty() {
         return Err("uninstall takes no arguments (it accepts --dry-run and --json); see --help".into());
     }
-    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
-    let mut found = 0;
+    let home = crate::invoker::env_home().ok_or("HOME is not set")?;
+    let mut found: usize = 0;
     if cfg!(target_os = "macos") {
         let agent = crate::drives::agent_path()?;
         if exists(&agent) {
@@ -58,17 +72,7 @@ pub fn run(args: &[String], dry_run: bool) -> BoxResult<()> {
             }
         }
     }
-    let mut targets = state_paths(&home);
-    if let Some(note) = crate::crash::note_path().filter(|n| exists(n)) {
-        if !targets.iter().any(|t| note.starts_with(t)) {
-            targets.insert(0, note);
-        }
-    }
-    for t in &targets {
-        found += 1;
-        remove(t, dry_run)?;
-    }
-    found += crate::skill::remove_installed(&home, dry_run)?;
+    found += crate::invoker::as_invoker(&home, || clear(&home, crate::crash::note_path(), dry_run))??;
     if found == 0 {
         out!("nothing to remove: ntfs-ai has not created anything on this account");
     }
@@ -82,4 +86,26 @@ pub fn run(args: &[String], dry_run: bool) -> BoxResult<()> {
         out!("It looks like Homebrew installed it: run `brew uninstall ntfs-ai`");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_clears_the_users_files_as_the_user() {
+        let root = crate::invoker::sys::PretendRoot::new("uninstall");
+        let state = root.0.join(if cfg!(target_os = "macos") { "Library/Application Support/ntfs-ai" } else { ".local/state/ntfs-ai" });
+        let outside = root.0.with_extension("kept");
+        std::fs::create_dir_all(outside.join("undo")).unwrap();
+        root.open(|| {
+            std::fs::create_dir_all(&state).unwrap();
+            std::os::unix::fs::symlink(&outside, state.join("link")).unwrap();
+        });
+        run(&[], true).unwrap();
+        assert!(root.open(|| state.exists()), "a dry run removed something");
+        run(&[], false).unwrap();
+        assert!(!root.open(|| state.exists()));
+        assert!(outside.join("undo").exists(), "followed a link out of the folder");
+    }
 }

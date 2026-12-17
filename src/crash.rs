@@ -6,7 +6,8 @@
 //!
 //! Deliberately simple: no stack traces, no logs, no upload.
 
-use std::path::PathBuf;
+use crate::invoker::{as_invoker, user_for, User};
+use std::path::{Path, PathBuf};
 
 const ISSUES: &str = "https://github.com/abe238/ntfs-ai/issues/new";
 pub(crate) const COMMANDS: &[&str] = &[
@@ -15,7 +16,7 @@ pub(crate) const COMMANDS: &[&str] = &[
 ];
 
 pub(crate) fn note_path() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let home = crate::invoker::env_home()?;
     Some(if cfg!(target_os = "macos") {
         home.join("Library/Logs/ntfs-ai/last-crash.txt")
     } else {
@@ -96,24 +97,37 @@ pub fn install(cmd: Option<&str>) {
             scrub(&msg)
         );
         if let Some(p) = note_path() {
-            if let Some(dir) = p.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if std::fs::write(&p, note).is_ok() {
-                // Under sudo, leave the note readable and removable by the user.
-                let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u32>().ok());
-                if let (Some(u), Some(g)) = (env("SUDO_UID"), env("SUDO_GID")) {
-                    for q in [p.parent().unwrap_or(&p), &p] {
-                        if let Ok(c) = std::ffi::CString::new(q.as_os_str().as_encoded_bytes()) {
-                            unsafe { libc::chown(c.as_ptr(), u, g) };
-                        }
-                    }
-                }
-            }
+            let _ = match user_for(&p) {
+                Some(user) => save_as(&user, &p, &note),
+                None => std::fs::create_dir_all(p.parent().unwrap_or(&p)).and_then(|()| std::fs::write(&p, &note)),
+            };
         }
         default(info);
         eprintln!("ntfs-ai: this is a bug. Next time you run ntfs-ai it will show a link to report it.");
     }));
+}
+
+/// Save the note as `user`, in a child process: a panic can come on any thread, and changing
+/// this process's own ids would change them under the mount server too.
+fn save_as(user: &User, p: &Path, note: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::process::CommandExt;
+    let null = std::process::Stdio::null;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "mkdir -p \"$1\" && cat > \"$2\"", "sh"])
+        .args([p.parent().unwrap_or(p), p])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir("/")
+        .uid(user.uid)
+        .gid(user.gid)
+        .stdin(std::process::Stdio::piped())
+        .stdout(null())
+        .stderr(null())
+        .spawn()?;
+    let sent = child.stdin.take().map_or(Ok(()), |mut i| i.write_all(note.as_bytes()));
+    child.wait()?;
+    sent
 }
 
 fn encode(s: &str) -> String {
@@ -125,11 +139,20 @@ fn encode(s: &str) -> String {
         .collect()
 }
 
+/// The last crash's note, forgotten once read.
+fn take_note() -> Option<String> {
+    let p = note_path()?;
+    as_invoker(&p, || {
+        let note = std::fs::read_to_string(&p).ok()?;
+        let _ = std::fs::remove_file(&p);
+        Some(note)
+    })
+    .ok()?
+}
+
 /// If the last run crashed, show the report link once and forget the note.
 pub fn offer_report() {
-    let Some(p) = note_path() else { return };
-    let Ok(note) = std::fs::read_to_string(&p) else { return };
-    let _ = std::fs::remove_file(&p);
+    let Some(note) = take_note() else { return };
     let title = format!("Crash in {}", note.lines().find_map(|l| l.strip_prefix("at: ")).unwrap_or("ntfs-ai"));
     let body = format!(
         "ntfs-ai crashed. This report holds no file names, drive names or paths.\n\n```\n{note}```\n\nWhat were you doing? (optional)\n"
@@ -147,7 +170,7 @@ pub fn offer_report() {
     let mut answer = String::new();
     let _ = std::io::stdin().read_line(&mut answer);
     if answer.trim().eq_ignore_ascii_case("y") || answer.trim().eq_ignore_ascii_case("yes") {
-        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let opener = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
         if std::process::Command::new(opener).arg(&url).status().map(|s| s.success()).unwrap_or(false) {
             eprintln!("Opened. Thank you.");
         } else {
@@ -155,5 +178,36 @@ pub fn offer_report() {
         }
     } else {
         eprintln!("Not sent. It won't ask again for this crash.");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_takes_the_note_as_the_user() {
+        let root = crate::invoker::sys::PretendRoot::new("note");
+        let p = note_path().unwrap();
+        assert!(user_for(&p).is_some(), "root would save the note itself");
+        assert_eq!(take_note(), None);
+        root.open(|| std::fs::create_dir_all(p.parent().unwrap()).and_then(|()| std::fs::write(&p, "at: x\n"))).unwrap();
+        assert_eq!((take_note().as_deref(), take_note()), (Some("at: x\n"), None));
+    }
+
+    /// The child that saves a note when root panics, here with the test's own ids, and from a
+    /// second thread, as the mount server's would be.
+    #[test]
+    fn a_note_is_saved_by_a_child_process() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::env::temp_dir().join(format!("ntfs-ai-note \"q\" $(x) é-{}", std::process::id()));
+        let p = dir.join("Logs/ntfs-ai/last-crash.txt");
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        let user = User { name: String::new(), uid, gid, home: String::new() };
+        let to = p.clone();
+        std::thread::spawn(move || save_as(&user, &to, "long first note\n").and_then(|()| save_as(&user, &to, "at: x\n"))).join().unwrap().unwrap();
+        let (text, meta) = (std::fs::read_to_string(&p), std::fs::metadata(&p));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((text.unwrap().as_str(), meta.unwrap().uid()), ("at: x\n", uid));
     }
 }

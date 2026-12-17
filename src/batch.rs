@@ -10,6 +10,7 @@
 //! the drive, under the volume's serial number.
 
 use crate::extras_write::{self, Op};
+use crate::invoker::as_invoker;
 use crate::rust_engine::{self, split};
 use crate::ux::{self, Coded};
 use crate::{emit_entry, json_str};
@@ -667,16 +668,6 @@ fn undo_dir() -> PathBuf {
     }
 }
 
-/// Under sudo, leave what ntfs-ai made readable and removable by the user.
-fn give_to_user(p: &Path) {
-    let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u32>().ok());
-    if let (Some(u), Some(g)) = (env("SUDO_UID"), env("SUDO_GID")) {
-        if let Ok(c) = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()) {
-            unsafe { libc::chown(c.as_ptr(), u, g) };
-        }
-    }
-}
-
 impl UndoLog {
     fn new(serial: &str, volume: &str) -> Self {
         UndoLog { serial: serial.to_ascii_uppercase(), volume: volume.to_string(), steps: Vec::new() }
@@ -689,14 +680,14 @@ impl UndoLog {
     /// Make the folder and prove a file can be written there, before the volume is touched.
     fn check_writable(&self) -> BoxResult<()> {
         let dir = undo_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| format!("the undo log folder {}: {e}; nothing written", dir.display()))?;
-        for d in [dir.parent().unwrap_or(&dir), &dir] {
-            give_to_user(d);
-        }
         let probe = dir.join(format!(".{}.probe", self.serial));
-        std::fs::write(&probe, b"").map_err(|e| format!("the undo log folder {}: {e}; nothing written", dir.display()))?;
-        let _ = std::fs::remove_file(&probe);
-        Ok(())
+        as_invoker(&dir, || {
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(&probe, b"")?;
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        })?
+        .map_err(|e: std::io::Error| format!("the undo log folder {}: {e}; nothing written", dir.display()).into())
     }
 
     fn save(&self) -> BoxResult<()> {
@@ -707,15 +698,13 @@ impl UndoLog {
             json_str(&self.serial), json_str(&self.volume), steps.join(",\n")
         );
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &path)?;
-        give_to_user(&path);
+        as_invoker(&path, || std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path)))??;
         Ok(())
     }
 
     fn load(serial: &str) -> BoxResult<UndoLog> {
         let path = Self::path(serial);
-        let text = match std::fs::read_to_string(&path) {
+        let text = match as_invoker(&path, || std::fs::read_to_string(&path))? {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(coded("not_found", format!("no batch to undo on this volume (serial {serial}): there is no undo log at {}", path.display())))
@@ -884,7 +873,7 @@ pub fn undo(dev: &str, rest: &[String], dry_run: bool, serial: &str) -> BoxResul
     result?;
     let path = UndoLog::path(serial);
     if left.is_empty() {
-        std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        as_invoker(&path, || std::fs::remove_file(&path))?.map_err(|e| format!("{}: {e}", path.display()))?;
         out!("undo done; the undo log is removed");
         return Ok(());
     }
@@ -898,6 +887,41 @@ pub fn undo(dev: &str, rest: &[String], dry_run: bool, serial: &str) -> BoxResul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A batch and its undo as root for a user: every touch of the undo folder is made as them.
+    #[test]
+    fn root_keeps_the_undo_log_as_the_user() {
+        let root = crate::invoker::sys::PretendRoot::new("undo");
+        let img = root.0.with_extension("img");
+        let vol = img.to_str().unwrap();
+        std::fs::File::create(&img).unwrap().set_len(16 << 20).unwrap();
+        let done = (|| -> BoxResult<()> {
+            extras_write::format(vol, &[], false, false, None)?;
+            let serial = crate::boot_serial(vol)?;
+            let log = UndoLog::path(&serial);
+            assert_eq!(ux::error_code(UndoLog::load(&serial).err().unwrap().as_ref()), "not_found");
+            let script = root.0.with_extension("txt");
+            std::fs::write(&script, "mkdir /A\nmkdir /A/B\n")?;
+            let ran = run(vol, &[script.to_string_lossy().into_owned()], false, &serial);
+            std::fs::remove_file(&script)?;
+            ran?;
+            assert_eq!(root.open(|| std::fs::read_dir(log.parent().unwrap()).unwrap().count()), 1, "the probe or a half-written log is left");
+            assert_eq!(UndoLog::load(&serial)?.steps.len(), 2);
+            undo(vol, &[], false, &serial)?;
+            assert!(!root.open(|| log.exists()), "the log outlived its undo");
+
+            // A folder the user can't write refuses before the volume is touched, root or not.
+            let dir = undo_dir();
+            let mode = |m| root.open(|| std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(m)).unwrap());
+            mode(0o500);
+            let e = UndoLog::new(&serial, vol).check_writable().unwrap_err().to_string();
+            mode(0o700);
+            assert!(e.contains("the undo log folder") && e.ends_with("; nothing written"), "{e}");
+            Ok(())
+        })();
+        std::fs::remove_file(&img).unwrap();
+        done.unwrap();
+    }
 
     #[test]
     fn words_quotes_and_escapes() {

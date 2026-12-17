@@ -33,6 +33,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use fs_ntfs::facade::{FileType, Filesystem};
+use crate::invoker::as_invoker;
 use nfsserve::nfs::{fattr3, fileid3, filename3, ftype3, nfspath3, nfsstat3, nfstime3, sattr3, set_size3, set_mtime, specdata3};
 use nfsserve::tcp::{NFSTcp, NFSTcpListener};
 use nfsserve::vfs::{DirEntry, NFSFileSystem, ReadDirResult, VFSCapabilities};
@@ -635,8 +636,31 @@ fn owner() -> (u32, u32) {
     }
 }
 
+/// The system's `mount`. By full path on a Mac, where sudo keeps the user's own PATH.
+const MOUNT: &str = if cfg!(target_os = "macos") { "/sbin/mount" } else { "mount" };
+
+/// Make the folder to mount on, if it is not there: whether this made it, and its real path
+/// (`mount` lists /tmp as /private/tmp on a Mac). In the user's home it is made as them.
+fn make_mount_point(mp: &Path) -> BoxResult<(bool, PathBuf)> {
+    Ok(as_invoker(mp, || -> std::io::Result<_> {
+        let made = !mp.exists();
+        std::fs::create_dir_all(mp)?;
+        Ok((made, mp.canonicalize()?))
+    })??)
+}
+
+/// Give a mount point this process just made to the user, unless a link has taken its place.
+fn give_mount_point(mp: &Path, (uid, gid): (u32, u32)) -> BoxResult<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    as_invoker(mp, || {
+        let dir = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(mp)?;
+        std::os::unix::fs::fchown(dir, Some(uid), Some(gid))
+    })??;
+    Ok(())
+}
+
 fn is_mounted(mountpoint: &Path) -> bool {
-    let Ok(out) = std::process::Command::new("mount").output() else { return false };
+    let Ok(out) = std::process::Command::new(MOUNT).output() else { return false };
     let mp = mountpoint.to_string_lossy();
     String::from_utf8_lossy(&out.stdout).lines().any(|l| l.contains(&format!(" on {mp} ")) || l.ends_with(&format!(" on {mp}")))
 }
@@ -661,13 +685,13 @@ pub fn mount(dev: &str, mountpoint: Option<&str>, writable: bool) -> BoxResult<(
     let label = Filesystem::mount(dev)?.volume_info()?.volume_name;
     let label = if label.trim().is_empty() { "NTFS".to_string() } else { label.replace('/', "") };
     let mp = mountpoint.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/mnt").join(&label));
-    std::fs::create_dir_all(&mp)?;
+    as_invoker(&mp, || std::fs::create_dir_all(&mp))??;
     let (uid, gid) = owner();
     let mut opts = format!("uid={uid},gid={gid},iocharset=utf8");
     if !writable {
         opts.push_str(",ro");
     }
-    let st = std::process::Command::new("mount").args(["-t", "ntfs3", "-o", &opts, dev]).arg(&mp).status()?;
+    let st = std::process::Command::new(MOUNT).args(["-t", "ntfs3", "-o", &opts, dev]).arg(&mp).status()?;
     if !st.success() {
         return Err(format!("the kernel's ntfs3 driver could not mount {dev} (run as root; check `modprobe ntfs3`)").into());
     }
@@ -692,17 +716,12 @@ pub fn mount(dev: &str, mountpoint: Option<&str>, writable: bool) -> BoxResult<(
         None if unsafe { libc::geteuid() } == 0 && cfg!(target_os = "macos") => PathBuf::from("/Volumes").join(&label),
         None => PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())).join("NTFS").join(&label),
     };
-    let made_dir = !mountpoint.exists();
-    std::fs::create_dir_all(&mountpoint)?;
-    // `mount` lists the resolved path (/tmp is /private/tmp on a Mac).
-    let mountpoint = mountpoint.canonicalize()?;
+    let (made_dir, mountpoint) = make_mount_point(&mountpoint)?;
     if is_mounted(&mountpoint) {
         return Err(format!("{} already has something mounted on it", mountpoint.display()).into());
     }
     if made_dir {
-        let (u, g) = owner();
-        let c = std::ffi::CString::new(mountpoint.as_os_str().as_encoded_bytes())?;
-        unsafe { libc::chown(c.as_ptr(), u, g) };
+        let _ = give_mount_point(&mountpoint, owner());
     }
 
     if writable {
@@ -737,7 +756,7 @@ pub fn mount(dev: &str, mountpoint: Option<&str>, writable: bool) -> BoxResult<(
     let result = serve(server, state.clone(), &mountpoint, writable, &label, dev);
     state.lock().unwrap().trim();
     if made_dir {
-        let _ = std::fs::remove_dir(&mountpoint);
+        let _ = as_invoker(&mountpoint, || std::fs::remove_dir(&mountpoint));
     }
     if writable {
         let path = Path::new(dev);
@@ -765,15 +784,18 @@ fn serve(server: NtfsNfs, state: Arc<Mutex<State>>, mountpoint: &Path, writable:
         let port = listener.get_listen_port();
         let task = tokio::spawn(async move { listener.handle_forever().await });
 
-        let mut opts = format!("vers=3,tcp,port={port},mountport={port},rsize=1048576,wsize=1048576,soft,intr,timeo=600,retrans=2");
-        opts.push_str(if cfg!(target_os = "macos") { ",nolocks,locallocks" } else { ",nolock" });
+        // Nothing on the drive runs with someone else's rights or acts as a device, even when
+        // root does the mounting. nofollow: nor does a link that took the mount point's place
+        // since lead root to mount elsewhere.
+        let mut opts = format!("nosuid,nodev,vers=3,tcp,port={port},mountport={port},rsize=1048576,wsize=1048576,soft,intr,timeo=600,retrans=2");
+        opts.push_str(if cfg!(target_os = "macos") { ",nolocks,locallocks,nofollow" } else { ",nolock" });
         if !writable {
             opts.push_str(",ro");
         }
         let status = tokio::task::spawn_blocking({
             let mp = mountpoint.to_path_buf();
             move || {
-                let (prog, extra): (&str, &[&str]) = if cfg!(target_os = "macos") { ("/sbin/mount_nfs", &[]) } else { ("mount", &["-t", "nfs"]) };
+                let (prog, extra): (&str, &[&str]) = if cfg!(target_os = "macos") { ("/sbin/mount_nfs", &[]) } else { (MOUNT, &["-t", "nfs"]) };
                 std::process::Command::new(prog).args(extra).args(["-o", &opts, "localhost:/"]).arg(&mp).status()
             }
         })
@@ -834,4 +856,28 @@ fn serve(server: NtfsNfs, state: Arc<Mutex<State>>, mountpoint: &Path, writable:
         task.abort();
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_makes_a_mount_point_in_the_home_folder_as_the_user() {
+        let root = crate::invoker::sys::PretendRoot::new("mp");
+        let mp = root.0.join("NTFS/OLD PC");
+        assert_eq!(make_mount_point(&mp).unwrap(), (true, mp.clone()));
+        give_mount_point(&mp, owner()).unwrap();
+        assert_eq!(make_mount_point(&mp).unwrap(), (false, mp.clone()));
+        // A link in its place is never given away.
+        let link = root.0.join("link");
+        root.open(|| std::os::unix::fs::symlink(&mp, &link)).unwrap();
+        assert!(give_mount_point(&link, owner()).is_err());
+        // Elsewhere (/Volumes) root works as itself.
+        root.calls();
+        let other = root.0.with_extension("mp");
+        assert!(make_mount_point(&other).unwrap().0);
+        std::fs::remove_dir(&other).unwrap();
+        assert!(root.calls().is_empty());
+    }
 }

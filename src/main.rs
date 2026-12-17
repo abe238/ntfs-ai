@@ -13,6 +13,7 @@ mod extras_read;
 mod extras_write;
 mod find;
 mod help;
+mod invoker;
 mod mcp;
 mod mount;
 mod names;
@@ -594,14 +595,15 @@ fn check_not_protected(dev: &str, id: &Identity) -> BoxResult<()> {
 }
 
 /// Every protected-volumes list under `home`, joined, and the path to name
-/// in a refusal. The list from before the rename (~/.config/ntfsw) still
+/// in a refusal. A list that is there but cannot be read is an error, never
+/// an empty list. The list from before the rename (~/.config/ntfsw) still
 /// counts: a rename must never drop a drive's protection.
 fn read_protected_lists(home: &std::path::Path) -> BoxResult<(std::path::PathBuf, String)> {
     let paths = [home.join(".config/ntfs-ai/protected-volumes"), home.join(".config/ntfsw/protected-volumes")];
     let mut text = String::new();
     let mut named = paths[0].clone();
     for path in paths {
-        match std::fs::read_to_string(&path) {
+        match invoker::as_invoker(&path, || std::fs::read_to_string(&path))? {
             Ok(t) => {
                 if text.is_empty() {
                     named = path;
@@ -633,6 +635,29 @@ mod protected_tests {
         assert!(text.contains("label:Keep") && text.contains("serial:AB"), "{text}");
         std::fs::remove_dir_all(&home).unwrap();
     }
+
+    #[test]
+    fn root_reads_the_list_as_the_user_and_refuses_what_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = crate::invoker::sys::PretendRoot::new("prot");
+        let list = root.0.join(".config/ntfs-ai/protected-volumes");
+        assert_eq!(super::read_protected_lists(&root.0).unwrap().1, "", "no list yet");
+        root.open(|| {
+            std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+            std::fs::write(&list, "label:Keep\n").unwrap();
+        });
+        let id = super::Identity { label: "keep".into(), serial: String::new() };
+        assert!(super::check_not_protected("x.img", &id).unwrap_err().to_string().contains("is on the protected list"));
+        let set = |p: &std::path::Path, mode| root.open(|| std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap());
+        for (p, was) in [(list.as_path(), 0o600), (list.parent().unwrap(), 0o700)] {
+            set(p, 0);
+            let e = super::check_not_protected("x.img", &id).unwrap_err().to_string();
+            set(p, was);
+            assert!(e.contains("ermission denied"), "{e}");
+        }
+        root.refuse("euid");
+        assert!(super::check_not_protected("x.img", &id).unwrap_err().to_string().contains("could not act as"));
+    }
 }
 
 fn protected_list_path() -> std::path::PathBuf {
@@ -642,6 +667,10 @@ fn protected_list_path() -> std::path::PathBuf {
 /// The home folder of the person running ntfs-ai: under sudo, the invoking
 /// user's, not root's.
 pub(crate) fn user_home() -> std::path::PathBuf {
+    #[cfg(test)]
+    if let Some(home) = invoker::sys::home() {
+        return home;
+    }
     let home = std::env::var("SUDO_USER")
         .ok()
         .and_then(|u| {

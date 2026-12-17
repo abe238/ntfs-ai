@@ -1,6 +1,7 @@
 //! `ntfs-ai demo [path]`: make a small sample NTFS image to try the commands on.
 
 use crate::BoxResult;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -40,12 +41,13 @@ fn fill(img: &str) -> BoxResult<()> {
         ntfs_ai(&["mkdir", img, d])?;
     }
     let src = std::env::temp_dir().join(format!("ntfs-ai-demo-{}.txt", std::process::id()));
-    let result = FILES.iter().try_for_each(|(path, text)| {
-        std::fs::write(&src, text)?;
-        ntfs_ai(&["put", img, &src.to_string_lossy(), path])
-    });
-    let _ = std::fs::remove_file(&src);
-    result
+    FILES.iter().try_for_each(|(path, text)| {
+        // A new file each time: under sudo, a link planted at this name must not be followed.
+        std::fs::File::create_new(&src)?.write_all(text.as_bytes())?;
+        let put = ntfs_ai(&["put", img, &src.to_string_lossy(), path]);
+        let _ = std::fs::remove_file(&src);
+        put
+    })
 }
 
 pub fn run(args: &[String], dry_run: bool) -> BoxResult<()> {

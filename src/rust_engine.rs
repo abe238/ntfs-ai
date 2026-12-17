@@ -578,7 +578,8 @@ const UNDO_MAGIC: &[u8] = b"NTFSW-UNDO-1\n";
 /// LE), then each planned write in order: offset (u64 LE), length (u32 LE),
 /// the bytes it replaces, the bytes it leaves.
 fn save_undo(file: &str, serial: &str, writes: &[&fs_ntfs::repair_plan::PlannedWrite]) -> BoxResult<()> {
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(file)
+    let path = std::path::Path::new(file);
+    let mut f = crate::invoker::as_invoker(path, || std::fs::OpenOptions::new().write(true).create_new(true).open(path))?
         .map_err(|e| format!("undo file {file}: {e} (it must not exist yet); nothing written"))?;
     let mut buf = Vec::new();
     buf.extend_from_slice(UNDO_MAGIC);
@@ -599,7 +600,7 @@ fn save_undo(file: &str, serial: &str, writes: &[&fs_ntfs::repair_plan::PlannedW
 /// range still holds what the replay left there (so nothing written since is
 /// clobbered) and the serial matches.
 pub fn undo_replay(dev: &str, serial: &str, file: &str) -> BoxResult<()> {
-    let data = std::fs::read(file)?;
+    let data = crate::invoker::as_invoker(std::path::Path::new(file), || std::fs::read(file))??;
     let bad = || -> Box<dyn std::error::Error> { format!("{file} is not an ntfs-ai undo file").into() };
     let mut p = data.strip_prefix(UNDO_MAGIC).ok_or_else(bad)?;
     let mut take = |n: usize| -> BoxResult<&[u8]> {
@@ -656,4 +657,24 @@ pub(crate) fn utc_minute(secs: i64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", rem / 3600, rem % 3600 / 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_saves_and_reads_a_replay_undo_file_as_the_user() {
+        let root = crate::invoker::sys::PretendRoot::new("replay");
+        let file = root.0.join("x.undo");
+        let f = file.to_str().unwrap();
+        save_undo(f, "00000000000000ab", &[]).unwrap();
+        assert!(root.open(|| std::fs::read(&file)).unwrap().starts_with(UNDO_MAGIC));
+        assert!(save_undo(f, "00000000000000ab", &[]).unwrap_err().to_string().contains("it must not exist yet"));
+        // A link is not followed, even to a place that is free.
+        root.open(|| std::os::unix::fs::symlink("nothing-there", root.0.join("link"))).unwrap();
+        assert!(save_undo(root.0.join("link").to_str().unwrap(), "00000000000000ab", &[]).is_err());
+        // Read far enough to see whose it is.
+        assert!(undo_replay("no.img", "CD", f).unwrap_err().to_string().contains("was saved from volume 00000000000000AB"));
+    }
 }

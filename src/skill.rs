@@ -90,14 +90,19 @@ pub fn run(args: &[String], dry_run: bool) -> BoxResult<()> {
         Some(p) => p.clone(),
         None => PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?),
     };
+    crate::invoker::as_invoker(&base, || place(&base, project.is_some(), action == "install", dry_run))?
+}
+
+/// Copy the skill to every agent folder under `base`, or remove it from them.
+fn place(base: &Path, project: bool, install: bool, dry_run: bool) -> BoxResult<()> {
     let verb = if dry_run { "would " } else { "" };
-    for (path, who) in targets(&base, project.is_some()) {
+    for (path, who) in targets(base, project) {
         let existing = std::fs::read_to_string(&path).ok();
         if existing.as_deref().is_some_and(|t| !is_ours(t)) {
             out!("skipped {} ({who}): a different skill already uses that folder", path.display());
             continue;
         }
-        if action == "install" {
+        if install {
             if existing.as_deref() == Some(SKILL) {
                 out!("up to date: {} ({who})", path.display());
                 continue;
@@ -124,6 +129,17 @@ pub fn run(args: &[String], dry_run: bool) -> BoxResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_installs_and_removes_it_as_the_user() {
+        let root = crate::invoker::sys::PretendRoot::new("skill");
+        let file = root.0.join(".agents/skills/ntfs-ai/SKILL.md");
+        let project = ["--project".to_string(), root.0.to_string_lossy().into_owned()];
+        for (action, there) in [("install", true), ("uninstall", false)] {
+            run(&[&[action.to_string()], &project[..]].concat(), false).unwrap();
+            assert_eq!(root.open(|| file.exists()), there, "{action}");
+        }
+    }
 
     #[test]
     fn skill_names_itself_and_lists_every_command() {

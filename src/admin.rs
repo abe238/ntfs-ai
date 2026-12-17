@@ -11,7 +11,8 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use super::parse::*;
-use super::{capture, helper_user, target, user_from_uid, Target, User, DISKUTIL};
+use super::{capture, helper_user, target, Target, DISKUTIL};
+use crate::invoker::{as_user, user_from_uid, User};
 use crate::ux::{self, Coded};
 use crate::{json_str, BoxResult};
 use std::cell::Cell;
@@ -107,30 +108,9 @@ pub fn can_open(dev: &str, write: bool) -> bool {
     }
 }
 
-/// Run `f` as `user` when this process is root, so root never follows a link the user's own
-/// folders hold. One thread only, and it must stay so: the effective ids are the process's.
-pub fn as_user<T>(user: &User, f: impl FnOnce() -> T) -> BoxResult<T> {
-    struct Root(bool);
-    impl Drop for Root {
-        fn drop(&mut self) {
-            if self.0 {
-                unsafe {
-                    libc::seteuid(0);
-                    libc::setegid(0);
-                }
-            }
-        }
-    }
-    let back = Root(unsafe { libc::geteuid() } == 0);
-    if back.0 && unsafe { libc::setegid(user.gid) != 0 || libc::seteuid(user.uid) != 0 } {
-        return Err(format!("could not act as {}", user.name).into());
-    }
-    Ok(f())
-}
-
-/// What was added to the text file at `path` after its first `from` bytes.
-pub fn read_from(path: &Path, from: u64) -> String {
-    std::fs::read(path).ok().and_then(|b| b.get(from as usize..).map(|t| String::from_utf8_lossy(t).into_owned())).unwrap_or_default()
+/// What was added to `user`'s text file at `path` after its first `from` bytes.
+pub fn read_from(user: &User, path: &Path, from: u64) -> String {
+    as_user(user, || std::fs::read(path)).ok().and_then(Result::ok).and_then(|b| b.get(from as usize..).map(|t| String::from_utf8_lossy(t).into_owned())).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -623,8 +603,7 @@ fn repair(dev: &str, user: &User, serial: &str, (state, why): (&'static str, Opt
     as_user(user, || std::fs::create_dir_all(&dir))?.map_err(|e| format!("{}: {e}; nothing written", dir.display()))?;
     let path = file.to_string_lossy().into_owned();
     let v = ntfs_ai(&["--allow-device", "--expect-serial", serial, "replay-log", dev, "--undo", &path]);
-    let owned = give_to(user, &file);
-    let saved = if file.exists() { format!(" (what the repair overwrote is saved in {path})") } else { String::new() };
+    let saved = if as_user(user, || file.exists())? { format!(" (what the repair overwrote is saved in {path})") } else { String::new() };
     let v = v.map_err(|e| format!("{e}{saved}"))?;
     if v["ok"] != true {
         let e = failure(&v);
@@ -636,30 +615,8 @@ fn repair(dev: &str, user: &User, serial: &str, (state, why): (&'static str, Opt
         Ok((s, _)) => s,
         Err(_) => "problems",
     };
-    let mut messages = messages(&v);
-    if let Err(e) = owned {
-        messages.push(format!("{path} still belongs to root: {e}"));
-    }
     let entry = format!("{{\"action\":\"repair\",\"device\":{},\"undo_file\":{},\"state\":{}}}", json_str(dev), json_str(&path), json_str(after));
-    Ok(Answer { entry, messages })
-}
-
-/// Hand a file root just made to `user`, unless a link has taken its place.
-fn give_to(user: &User, file: &Path) -> BoxResult<()> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    use std::os::unix::io::AsRawFd;
-    if unsafe { libc::geteuid() } != 0 || !file.exists() {
-        return Ok(());
-    }
-    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(file)?;
-    let m = f.metadata()?;
-    if !m.is_file() || m.nlink() != 1 {
-        return Err("it is not the file the repair made".into());
-    }
-    if unsafe { libc::fchown(f.as_raw_fd(), user.uid, user.gid) } != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    Ok(())
+    Ok(Answer { entry, messages: messages(&v) })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -728,7 +685,7 @@ fn eject_step(dev: &str, user: &User) -> BoxResult<Answer> {
     let mut messages = Vec::new();
     for (p, m) in open {
         let log = p.serial.as_ref().map(|s| Path::new(&user.home).join("Library/Logs").join(format!("ntfs-ai-{}.log", s.to_ascii_uppercase())));
-        let log_start = log.as_ref().and_then(|l| std::fs::metadata(l).ok()).map_or(0, |m| m.len());
+        let log_start = log.as_ref().and_then(|l| as_user(user, || std::fs::metadata(l)).ok()?.ok()).map_or(0, |m| m.len());
         diskutil(&["unmount", &m.on], &m.on, m.owner != unsafe { libc::geteuid() })?;
         let deadline = Instant::now() + CLOSE_WAIT;
         while running().iter().any(|q| q.pid == p.pid) {
@@ -740,7 +697,7 @@ fn eject_step(dev: &str, user: &User) -> BoxResult<Answer> {
         if m.writable {
             // The process ending proves nothing by itself: it may have crashed. Its own last
             // words, or the volume itself when it can be read, must say it closed clean.
-            let said = log.as_ref().map(|l| read_from(l, log_start)).unwrap_or_default();
+            let said = log.as_ref().map(|l| read_from(user, l, log_start)).unwrap_or_default();
             let clean = match write_state(&p.dev) {
                 Ok((state, _)) => state == "ok",
                 Err(_) => closed_clean(&said),
@@ -767,6 +724,16 @@ fn eject_step(dev: &str, user: &User) -> BoxResult<Answer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_reads_the_mounts_log_as_the_user() {
+        let root = crate::invoker::sys::PretendRoot::new("log");
+        let log = root.0.join("x.log");
+        root.open(|| std::fs::write(&log, "old\nnew\n")).unwrap();
+        let user = user_from_uid(unsafe { libc::getuid() }).unwrap();
+        assert_eq!(read_from(&user, &log, 4), "new\n");
+        assert_eq!(read_from(&user, &root.0.join("none"), 0), "");
+    }
 
     #[test]
     fn a_lost_mount_never_hides_what_a_check_found() {

@@ -11,6 +11,7 @@ mod admin;
 #[path = "drives_parse.rs"]
 mod parse;
 
+use crate::invoker::{as_invoker, as_user, user_from_uid, User};
 use crate::{human, json_str, BoxResult};
 use parse::*;
 use std::path::PathBuf;
@@ -219,28 +220,6 @@ pub fn named() -> BoxResult<Vec<Named>> {
 // ---------------------------------------------------------------------------------------------
 // open
 
-struct User {
-    name: String,
-    uid: u32,
-    gid: u32,
-    home: String,
-}
-
-fn user_from_uid(uid: u32) -> BoxResult<User> {
-    let pw = unsafe { libc::getpwuid(uid) };
-    if pw.is_null() {
-        return Err(format!("no user with uid {uid}").into());
-    }
-    unsafe {
-        Ok(User {
-            name: std::ffi::CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned(),
-            uid,
-            gid: (*pw).pw_gid,
-            home: std::ffi::CStr::from_ptr((*pw).pw_dir).to_string_lossy().into_owned(),
-        })
-    }
-}
-
 /// The partition a user named for `open` or `admin`, checked as far as a normal user can.
 struct Target {
     dev: String,
@@ -363,7 +342,7 @@ fn mount_step(dev: &str, user: &User, write: bool) -> BoxResult<String> {
 
     let log_path = PathBuf::from(&user.home).join("Library/Logs").join(format!("ntfs-ai-{}.log", id.serial));
     // Made as the user, never as root: root following a link planted there could be led anywhere.
-    let log = admin::as_user(user, || {
+    let log = as_user(user, || {
         std::fs::create_dir_all(log_path.parent().unwrap())?;
         std::fs::OpenOptions::new().create(true).append(true).open(&log_path)
     })?
@@ -416,7 +395,7 @@ fn mount_step(dev: &str, user: &User, write: bool) -> BoxResult<String> {
             return Ok(at);
         }
         if let Ok(Some(st)) = child.try_wait() {
-            let said = admin::read_from(&log_path, log_start);
+            let said = admin::read_from(user, &log_path, log_start);
             let why = said.lines().rev().find_map(|l| l.strip_prefix("ntfs-ai: ")).map(|l| format!(": {l}")).unwrap_or_default();
             return Err(restore(format!("the mount exited ({st}){why}; see {}", log_path.display())));
         }
@@ -433,7 +412,7 @@ fn mount_step(dev: &str, user: &User, write: bool) -> BoxResult<String> {
 // autostart
 
 fn home() -> BoxResult<PathBuf> {
-    Ok(PathBuf::from(std::env::var("HOME").map_err(|_| "HOME is not set")?))
+    Ok(crate::invoker::env_home().ok_or("HOME is not set")?)
 }
 
 /// Tests point this at a temp dir; it also makes install/uninstall skip launchctl.
@@ -441,6 +420,10 @@ const AGENTS_ENV: &str = "NTFSW_LAUNCHAGENTS_DIR";
 const STATE_ENV: &str = "NTFSW_STATE_DIR";
 
 fn agents_override() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(home) = crate::invoker::sys::home() {
+        return Some(home.join("LaunchAgents"));
+    }
     std::env::var_os(AGENTS_ENV).map(PathBuf::from)
 }
 
@@ -450,6 +433,11 @@ pub(crate) fn agent_path() -> BoxResult<PathBuf> {
         None => home()?.join("Library/LaunchAgents"),
     };
     Ok(dir.join(format!("{AUTOSTART_LABEL}.plist")))
+}
+
+/// Run `f`, file calls on autostart's own files, as the person root works for (under sudo).
+fn at_home<T>(f: impl FnOnce() -> T) -> BoxResult<T> {
+    as_invoker(&home().unwrap_or_else(|_| crate::user_home()), f)
 }
 
 fn launchctl(args: &[&str]) -> bool {
@@ -477,8 +465,7 @@ fn autostart_install() -> BoxResult<()> {
     let path = agent_path()?;
     let exe = std::env::current_exe()?.canonicalize()?.to_string_lossy().into_owned();
     let log = home()?.join("Library/Logs/ntfs-ai-autostart.log");
-    std::fs::create_dir_all(path.parent().unwrap())?;
-    std::fs::write(&path, launch_agent_plist(&exe, &log.to_string_lossy()))?;
+    at_home(|| std::fs::create_dir_all(path.parent().unwrap()).and_then(|()| std::fs::write(&path, launch_agent_plist(&exe, &log.to_string_lossy()))))??;
     if agents_override().is_some() {
         out!("wrote {} (launchctl skipped: {AGENTS_ENV} is set)", path.display());
         return Ok(());
@@ -499,7 +486,7 @@ pub(crate) fn autostart_uninstall() -> BoxResult<()> {
     if agents_override().is_none() {
         launchctl(&["bootout", &format!("{}/{AUTOSTART_LABEL}", gui_domain())]);
     }
-    match std::fs::remove_file(&path) {
+    match at_home(|| std::fs::remove_file(&path))? {
         Ok(()) => out!("removed {}", path.display()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => out!("not installed ({} does not exist)", path.display()),
         Err(e) => return Err(format!("{}: {e}", path.display()).into()),
@@ -509,7 +496,7 @@ pub(crate) fn autostart_uninstall() -> BoxResult<()> {
 
 fn autostart_status() -> BoxResult<()> {
     let path = agent_path()?;
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(text) = at_home(|| std::fs::read_to_string(&path))? else {
         out!("autostart: not installed ({} does not exist)", path.display());
         return Ok(());
     };
@@ -552,7 +539,7 @@ fn boot_time() -> u64 {
 fn autostart_run() -> BoxResult<()> {
     let boot = boot_time();
     let path = state_file()?;
-    let mut seen = parse_notified(&std::fs::read_to_string(&path).unwrap_or_default(), boot);
+    let mut seen = parse_notified(&at_home(|| std::fs::read_to_string(&path))?.unwrap_or_default(), boot);
     let mut changed = false;
     for e in list_mac()? {
         if e.fs != "ntfs" || e.mounted_at.is_none() || e.read_only != Some(true) || e.protected {
@@ -570,10 +557,30 @@ fn autostart_run() -> BoxResult<()> {
         changed = true;
     }
     if changed {
-        std::fs::create_dir_all(path.parent().unwrap())?;
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, format_notified(boot, &seen))?;
-        std::fs::rename(&tmp, &path)?;
+        at_home(|| {
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            let tmp = path.with_extension("tmp");
+            std::fs::write(&tmp, format_notified(boot, &seen))?;
+            std::fs::rename(&tmp, &path)
+        })??;
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_installs_and_removes_autostart_as_the_user() {
+        let root = crate::invoker::sys::PretendRoot::new("autostart");
+        let path = agent_path().unwrap();
+        autostart_install().unwrap();
+        assert!(root.open(|| path.exists()));
+        root.calls();
+        autostart_status().unwrap();
+        assert_eq!(root.calls().len(), 6, "the plist was not read as the user");
+        autostart_uninstall().unwrap();
+        assert!(!root.open(|| path.exists()));
+    }
 }

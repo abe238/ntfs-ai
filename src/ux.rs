@@ -166,7 +166,7 @@ pub fn preflight(dev: &str) -> Result<(), String> {
             if fda_denied(dev, e.raw_os_error(), unsafe { libc::geteuid() }, cfg!(target_os = "macos")) {
                 use std::io::IsTerminal;
                 if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
-                    let _ = std::process::Command::new("open")
+                    let _ = std::process::Command::new("/usr/bin/open")
                         .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
                         .status();
                 }
