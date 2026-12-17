@@ -6,4 +6,5 @@
 SIGN_NAME="ntfs-ai signing"
 SIGN="-"
 if security find-identity -p codesigning | grep -qF "\"$SIGN_NAME\""; then SIGN="$SIGN_NAME"; fi
-sign() { codesign --force --timestamp=none --sign "$SIGN" "$@"; }
+# The hardened runtime keeps other programs from loading code into these two.
+sign() { codesign --force -o runtime --timestamp=none --sign "$SIGN" "$@"; }

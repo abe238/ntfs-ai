@@ -6,7 +6,9 @@ import Foundation
 /// wait for a person.
 public final class CLIClient: @unchecked Sendable {
     public let path: String
-    public init(path: String) { self.path = path }
+    /// The way to root that asks for the password once. Without it, the CLI asks for each step.
+    public let root: RootHelper?
+    public init(path: String, root: RootHelper? = nil) { self.path = path; self.root = root }
 
     /// NTFS_AI_CLI wins (tests use a stub); otherwise the binary next to the app's own executable.
     public static func locate(environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -18,10 +20,11 @@ public final class CLIClient: @unchecked Sendable {
     public struct Raw { public var status: Int32; public var out: Data; public var err: Data; public var timedOut: Bool }
 
     /// Blocking; call from a background context only.
-    public func runBlocking(_ args: [String], timeout: TimeInterval? = nil) -> Raw {
+    public func runBlocking(_ args: [String], timeout: TimeInterval? = nil, mayAsk: Bool = true) -> Raw {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
+        if !mayAsk { p.environment = ProcessInfo.processInfo.environment.merging(["NTFS_AI_NO_PROMPT": "1"]) { $1 } }
         let outPipe = Pipe(), errPipe = Pipe()
         p.standardOutput = outPipe
         p.standardError = errPipe
@@ -53,9 +56,10 @@ public final class CLIClient: @unchecked Sendable {
     }
 
     /// Runs `ntfs-ai --json <args>` and decodes the entries, or throws a CLIFailure.
-    public func call<T: Decodable>(_ args: [String], as type: T.Type, timeout: TimeInterval? = nil) async throws -> [T] {
+    /// `mayAsk`: false makes it answer `needs_password` instead of showing a password box.
+    public func call<T: Decodable>(_ args: [String], as type: T.Type, timeout: TimeInterval? = nil, mayAsk: Bool = true) async throws -> [T] {
         let raw = await withCheckedContinuation { (k: CheckedContinuation<Raw, Never>) in
-            DispatchQueue.global().async { k.resume(returning: self.runBlocking(["--json"] + args, timeout: timeout)) }
+            DispatchQueue.global().async { k.resume(returning: self.runBlocking(["--json"] + args, timeout: timeout, mayAsk: mayAsk)) }
         }
         if raw.timedOut { throw CLIFailure(code: "timed_out", message: "That took longer than expected, so ntfs-ai stopped waiting.") }
         // Failures are JSON on stdout; fall back to stderr if stdout is empty.
@@ -70,6 +74,18 @@ public final class CLIClient: @unchecked Sendable {
         }
     }
 
+    /// A step that may need root. The CLI makes every check it can as the person, and does the step
+    /// itself when it can. `asRoot` is the same step for the root side, made here from what the person
+    /// chose and never from the CLI's answer.
+    private func step<T: Decodable>(_ args: [String], as type: T.Type, asRoot: (RootHelper) async throws -> [T]) async throws -> [T] {
+        guard let root, root.usable else { return try await call(args, as: type) }
+        do { return try await call(args, as: type, mayAsk: false) }
+        catch let f as CLIFailure where f.code == "needs_password" {
+            do { return try await asRoot(root) }
+            catch is RootHelper.Unavailable { return try await call(args, as: type) }
+        }
+    }
+
     // MARK: Commands
 
     public func drives() async throws -> [DriveEntry] {
@@ -77,21 +93,33 @@ public final class CLIClient: @unchecked Sendable {
     }
     /// `serial`: the drive the person was shown. Another one in its place is refused.
     public func open(_ device: String, writable: Bool, serial: String? = nil) async throws {
-        _ = try await call(["open", device] + (writable ? ["--write"] : []) + (serial.map { ["--expect-serial", $0] } ?? []), as: EmptyEntry.self)
+        let chosen = Attachment(device)
+        _ = try await step(["open", device] + (writable ? ["--write"] : []) + (serial.map { ["--expect-serial", $0] } ?? []), as: EmptyEntry.self) { root in
+            var serial = serial
+            if writable && serial == nil {
+                // Nothing is changed on a drive that is not known by its ID, and only root can read that.
+                serial = try await root.send(.init("identity", device), as: IdentityEntry.self).first?.serial
+                guard chosen != nil, chosen == Attachment(device) else {
+                    throw CLIFailure(code: "serial_mismatch", message: "\(device) was unplugged in the meantime. Nothing was opened.")
+                }
+            }
+            return try await root.send(.init("open", device, serial: serial, write: writable), as: EmptyEntry.self)
+        }
     }
     public func health(_ device: String) async throws -> HealthEntry {
-        guard let h = try await call(["admin", "health", device], as: HealthEntry.self).first
+        guard let h = try await step(["admin", "health", device], as: HealthEntry.self, asRoot: { try await $0.send(.init("health", device), as: HealthEntry.self) }).first
         else { throw CLIFailure(code: "bad_output", message: "ntfs-ai gave an answer the app could not read.") }
         return h
     }
     public func repair(_ device: String, serial: String) async throws -> RepairEntry? {
-        try await call(["admin", "repair", device, "--expect-serial", serial], as: RepairEntry.self).first
+        try await step(["admin", "repair", device, "--expect-serial", serial], as: RepairEntry.self, asRoot: { try await $0.send(.init("repair", device, serial: serial), as: RepairEntry.self) }).first
     }
     public func undo(_ device: String, serial: String) async throws -> UndoEntry? {
-        try await call(["admin", "undo", device, "--expect-serial", serial], as: UndoEntry.self).first
+        try await step(["admin", "undo", device, "--expect-serial", serial], as: UndoEntry.self, asRoot: { try await $0.send(.init("undo", device, serial: serial), as: UndoEntry.self) }).first
     }
-    public func eject(_ device: String) async throws -> EjectEntry {
-        guard let e = try await call(["admin", "eject", device], as: EjectEntry.self).first
+    /// The CLI ejects as the person first. Root then does what is left, and only to the drive with `serial`, if known.
+    public func eject(_ device: String, serial: String? = nil) async throws -> EjectEntry {
+        guard let e = try await step(["admin", "eject", device] + (serial.map { ["--expect-serial", $0] } ?? []), as: EjectEntry.self, asRoot: { try await $0.send(.init("eject", device, serial: serial), as: EjectEntry.self) }).first
         else { throw CLIFailure(code: "bad_output", message: "ntfs-ai gave an answer the app could not read.") }
         return e
     }

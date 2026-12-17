@@ -30,6 +30,23 @@ fn root_command_lines_are_validated_and_quoted() {
     assert!(admin_helper_command(&HelperArgs { dev: "/dev/disk4s1;id", ..a }, "undo", None).is_err());
 }
 
+/// The root server's words are the ones a shell makes of the password box's command line.
+#[cfg(unix)]
+#[test]
+fn both_ways_to_root_run_the_same_step() {
+    const S: &str = "1A2B3C4D5E6F7081";
+    let args = |dev, write| HelperArgs { exe: "x", dev, user: "o.brien", uid: 501, gid: 20, home: "/Users/o'brien \"$(id)\" é", write };
+    let a = args("/dev/disk4s1", false);
+    for (action, write, serial) in [("health", false, None), ("identity", false, None), ("eject", false, Some(S)), ("repair", false, Some(S)), ("open", false, None), ("open", true, Some(S))] {
+        let a = args("/dev/disk4s1", write);
+        let shell = if action == "open" { helper_command(&a, serial) } else { admin_helper_command(&a, action, serial) }.unwrap();
+        let o = std::process::Command::new("/bin/sh").args(["-c", &format!("set -- {shell}; shift; printf '%s\\n' \"$@\"")]).output().unwrap();
+        assert_eq!(helper_argv(&a, action, serial).unwrap(), String::from_utf8(o.stdout).unwrap().lines().collect::<Vec<_>>(), "{action}");
+    }
+    assert!(helper_argv(&a, "format", None).is_err() && helper_argv(&a, "serve", None).is_err());
+    assert!(helper_argv(&a, "undo", Some("1A2B")).is_err() && helper_argv(&args("/dev/disk4", false), "open", None).is_err());
+}
+
 #[test]
 fn answers_survive_osascript() {
     let json = "{\"label\":\"A \\\"q\\\" \\\\ é 日本 🎒\\n\"}";
@@ -60,6 +77,9 @@ fn ps_lines_name_the_volume_ntfs_ai_serves() {
     // an eject waits for the others, so it must not count itself or its parent
     assert_eq!(p("/opt/bin/ntfs-ai --json admin eject /dev/disk4s1"), None);
     assert_eq!(p("/opt/bin/ntfs-ai admin --root-helper eject /dev/disk4s1 --user u"), None);
+    // the copy the root server runs from, and the server itself
+    assert_eq!(p("/var/run/ntfs-ai-helper.Ab12Cd34/ntfs-ai-cli mount /dev/disk4s1 /Volumes/OLD PC").unwrap().mount.as_deref(), Some("/Volumes/OLD PC"));
+    assert_eq!(p("/var/run/ntfs-ai-helper.Ab12Cd34/ntfs-ai-cli admin --root-helper serve"), None);
     for other in ["/opt/bin/ntfs-ai drives", "/opt/bin/ntfs-air mount /dev/disk4s1", "vi mount /dev/disk4s1", "ntfs-ai info /tmp/x.img", "ntfs-ai"] {
         assert_eq!(p(other), None, "{other}");
     }
@@ -281,7 +301,11 @@ mod attached {
         assert_eq!((h["action"].as_str(), h["device"].as_str(), h["label"].as_str(), h["serial"].as_str()), (Some("health"), Some(d.dev.as_str()), Some("CLEAN"), Some(s.as_str())));
         assert_eq!((h["state"].as_str(), &h["problems"], &h["windows_ready"], &h["undo_lines"]), (Some("ok"), &serde_json::json!([]), &Value::Bool(true), &serde_json::json!(0)));
         assert!(h["size_bytes"].as_u64().unwrap() > h["free_bytes"].as_u64().unwrap());
+        assert_eq!(d.admin(&["identity", &d.dev]), serde_json::json!({"action": "identity", "device": d.dev, "label": "CLEAN", "serial": s}));
         assert!(d.bytes() == before, "health wrote to the volume");
+        // Another drive under the same number is not ejected, and the right one is.
+        d.refused(&["admin", "eject", &d.dev, "--expect-serial", "0000000000000001"], "serial_mismatch");
+        assert!(d.whole().is_some());
 
         d.refused(&["admin", "undo", &d.dev, "--expect-serial", &s], "not_found"); // no batch yet
         let plan = d.dir.join("plan.txt");
@@ -303,6 +327,7 @@ mod attached {
         assert_eq!(u, serde_json::json!({"action": "undo", "device": d.dev, "lines": 3}));
         let h = d.admin(&["health", &d.dev]);
         assert_eq!((h["undo_lines"].as_u64(), h["label"].as_str(), h["state"].as_str()), (Some(0), Some("CLEAN"), Some("ok")));
+        assert_eq!(d.admin(&["eject", &d.dev, "--expect-serial", &s])["safe_to_unplug"], true);
     }
 
     #[test]
@@ -393,6 +418,7 @@ mod attached {
             fs::write(&list, entry).unwrap();
             assert_eq!(d.listed()["protected"], true);
             d.refused(&["admin", "health", &d.dev], "protected");
+            d.refused(&["admin", "identity", &d.dev], "protected");
             d.refused(&["admin", "undo", &d.dev, "--expect-serial", &s], "protected");
             d.refused(&["admin", "repair", &d.dev, "--expect-serial", &s], "protected");
             d.refused(&["open", &d.dev], "protected");
@@ -440,7 +466,9 @@ mod attached {
             assert_eq!(d.listed()["opened_at"].as_str(), mp.to_str());
             drop(inside);
 
-            let x = d.admin(&["eject", &d.dev]);
+            // As the app does it: the serial number is read and compared while the drive is open.
+            let s = d.serial();
+            let x = d.admin(&["eject", &d.dev, "--expect-serial", &s]);
             assert_eq!(x, serde_json::json!({"action": "eject", "device": d.dev, "safe_to_unplug": true}));
             assert_eq!(d.whole(), None, "the disk is still attached");
             let mut d = d;

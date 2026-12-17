@@ -22,6 +22,20 @@ and Open shows the files in Finder. It also checks a drive's health, finishes wo
 (keeping an undo file), reverses the last batch, and ejects safely. Every change asks first, and it can open
 at login. Protected drives are never opened. In Finder, right-click a drive and look under Services.
 
+The app asks for your password once, the first time a step needs it, and not again until you quit the app or
+the Mac is switched to another user. What that means:
+
+- From the password until you quit, whoever can press the app's buttons can check, open, repair or undo on any
+  attached drive that is not protected, without another password. That is anyone at your Mac, and any program
+  you gave the Accessibility permission. Quit the app to end it.
+- The two entries under Services in Finder can only open a drive for looking and eject it. They use the same
+  password.
+- The app checks that its own parts are the ones it was built with before it starts anything with your password.
+  It can't help if a program replaced the whole app before you typed it. That is true of every app in
+  Applications that asks for a password.
+- Nothing is installed, and nothing keeps running after you quit the app. If the check can't be done, as in a
+  copy you built yourself, the app asks for your password for each step instead.
+
 The same from the command line: `ntfs-ai drives` lists attached NTFS partitions, and `ntfs-ai open "OLD PC"`
 asks for your password in the standard macOS dialog, takes macOS's read-only mount away, mounts the
 volume with `ntfs-ai` (read-only unless `--write`) and shows it in Finder. `ntfs-ai autostart install` adds a
@@ -40,7 +54,8 @@ What to expect:
   is ejected.
 - If `ntfs-ai` is killed while a copy is running, Finder reports an error for that copy within seconds,
   and the drive stays marked "needs checking" until Windows checks it.
-- A USB drive needs your password once each time you open it, as any tool reading a raw disk does.
+- A USB drive needs your password each time you open it from the command line, as any tool reading a raw disk
+  does. The app asks once, until you quit it.
   Disk images need nothing.
 
 ## When `ntfs-ai` refuses a drive

@@ -3,7 +3,8 @@
 //!
 //! The user side checks what a normal user can, then either runs the step itself (when the
 //! user can open the device, as with an attached disk image) or shows one password dialog that
-//! runs this same binary as root (`admin --root-helper`). The step re-reads the serial number
+//! runs this same binary as root (`admin --root-helper`), or leaves that to the app's root
+//! server (helper.rs), which runs the same root-side steps. The step re-reads the serial number
 //! and the protected list itself either way. Writes go through the ordinary `replay-log` and
 //! `undo` commands in a child process, so they pass main.rs's gate (mounted, protected,
 //! serial, one writer) like any other.
@@ -70,7 +71,7 @@ fn known_code(code: &str) -> &'static str {
     CODES.iter().find(|c| **c == code).copied().unwrap_or("other")
 }
 
-fn read_answer(json: &str) -> BoxResult<Answer> {
+pub fn read_answer(json: &str) -> BoxResult<Answer> {
     let v: serde_json::Value = serde_json::from_str(json)?;
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
     if v["ok"] == true {
@@ -160,7 +161,7 @@ pub fn same_path(a: &str, b: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn exe_of(pid: i32) -> Option<String> {
+pub fn exe_of(pid: i32) -> Option<String> {
     let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
     (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
@@ -319,7 +320,7 @@ pub fn run(args: &[String]) -> BoxResult<()> {
     let t = target(dev_arg, "admin")?;
     let a = if action == "eject" {
         // Protected drives too: an eject writes nothing to them.
-        eject(&t)?
+        eject(&t, serial.as_deref())?
     } else {
         t.refuse_protected(writes)?;
         refuse_open_in_ntfs_ai(&t.dev)?;
@@ -329,7 +330,7 @@ pub fn run(args: &[String]) -> BoxResult<()> {
             step(action, &t.dev, &user, serial.as_deref())?
         } else {
             let verb = match action.as_str() {
-                "health" => "check",
+                "health" | "identity" => "check",
                 "repair" => "repair",
                 _ => "undo the last changes on",
             };
@@ -364,6 +365,7 @@ fn root_side(args: &[String]) -> BoxResult<Answer> {
     let user = helper_user(rest)?;
     let serial = super::helper_serial(rest)?;
     if action == "eject" {
+        may_eject(dev, serial.as_deref())?;
         return eject_step(dev, &user);
     }
     step(action, dev, &user, serial.as_deref())
@@ -389,8 +391,9 @@ fn unmounted_step(action: &str, dev: &str, user: &User, id: &crate::Identity) ->
     }
 }
 
-/// `health`, `repair` or `undo`, as root or as a user who can open the device.
+/// `health`, `repair`, `undo` or `identity`, as root or as a user who can open the device.
 fn step(action: &str, dev: &str, user: &User, expect: Option<&str>) -> BoxResult<Answer> {
+    let reads = matches!(action, "health" | "identity");
     if let Err(e) = ux::preflight(dev) {
         if action == "health" && ux::error_code(Failure::from(e.clone()).as_ref()) == "bitlocker" {
             return bitlocker_health(dev, e);
@@ -398,13 +401,17 @@ fn step(action: &str, dev: &str, user: &User, expect: Option<&str>) -> BoxResult
         return Err(e.into());
     }
     let mut id = crate::identity(dev)?;
-    id.uuid = crate::check_protected(dev, &id, action != "health")?;
+    id.uuid = crate::check_protected(dev, &id, !reads)?;
     match expect {
         Some(s) if !s.eq_ignore_ascii_case(&id.serial) => {
             return Err(format!("{dev} has serial {} (label \"{}\"), not {s}; refusing to write", id.serial, id.label).into())
         }
-        None if action != "health" => return Err(coded("invalid_args", format!("admin {action} needs --expect-serial"))),
+        None if !reads => return Err(coded("invalid_args", format!("admin {action} needs --expect-serial"))),
         _ => {}
+    }
+    if action == "identity" {
+        let entry = format!("{{\"action\":\"identity\",\"device\":{},\"label\":{},\"serial\":{}}}", json_str(dev), json_str(&id.label), json_str(&id.serial));
+        return Ok(Answer { entry, messages: Vec::new() });
     }
     let taken = PutBack::unmount(dev)?;
     let done = unmounted_step(action, dev, user, &id);
@@ -617,13 +624,41 @@ fn repair(dev: &str, user: &User, id: &crate::Identity, (state, why): (&'static 
 /// reads every file record, which takes minutes on a big, slow drive.
 const CLOSE_WAIT: Duration = Duration::from_secs(20 * 60);
 
-fn eject(t: &Target) -> BoxResult<Answer> {
+fn eject(t: &Target, serial: Option<&str>) -> BoxResult<Answer> {
+    // Usually only root can read the number; then the root side compares it.
+    if let Some(s) = serial.filter(|_| crate::boot_serial(&t.dev).is_ok()) {
+        eject_the_same(&t.dev, s)?;
+    }
     let mut user = user_from_uid(unsafe { libc::getuid() })?;
     user.home = crate::user_home().to_string_lossy().into_owned();
     match eject_step(&t.dev, &user) {
-        Err(e) if e.downcast_ref::<NotAllowed>().is_some() => with_password(t, "eject", None, "eject", &format!("the drive was not ejected ({e})")),
+        Err(e) if e.downcast_ref::<NotAllowed>().is_some() => with_password(t, "eject", serial, "eject", &format!("the drive was not ejected ({e})")),
         done => done,
     }
+}
+
+/// Disk numbers are used again: is `dev` still the drive the person meant?
+fn eject_the_same(dev: &str, serial: &str) -> BoxResult<()> {
+    let now = crate::boot_serial(dev).map_err(|e| format!("{dev}: could not read which drive this is ({e}); it was not ejected"))?;
+    if !now.eq_ignore_ascii_case(serial) {
+        return Err(coded("serial_mismatch", format!("{dev} is now another drive (serial {now}, not {serial}); it was not ejected")));
+    }
+    Ok(())
+}
+
+/// As root, eject only what the app may offer: a Windows drive, or one open in ntfs-ai. The drive's
+/// first sector decides where macOS cannot: exFAT has the same partition type, and after the user's
+/// own try nothing may have the drive open any more.
+fn may_eject(dev: &str, serial: Option<&str>) -> BoxResult<()> {
+    if let Some(s) = serial {
+        return eject_the_same(dev, s);
+    }
+    let locked = || ux::preflight(dev).is_err_and(|e| ux::error_code(Failure::from(e).as_ref()) == "bitlocker");
+    let macos_says_so = || super::diskutil_plist(&["info", "-plist", dev]).is_ok_and(|r| parse_disk_info(&r).fs_type.as_deref() == Some("ntfs"));
+    if crate::boot_serial(dev).is_ok() || locked() || running().iter().any(|p| p.dev == dev) || macos_says_so() {
+        return Ok(());
+    }
+    Err(coded("invalid_args", format!("{dev} is not a Windows (NTFS) drive; it was not ejected")))
 }
 
 /// macOS wants an administrator for this unmount or eject.
@@ -724,6 +759,28 @@ mod tests {
         let user = user_from_uid(unsafe { libc::getuid() }).unwrap();
         assert_eq!(read_from(&user, &log, 4), "new\n");
         assert_eq!(read_from(&user, &root.0.join("none"), 0), "");
+    }
+
+    #[test]
+    fn root_ejects_only_windows_drives_and_only_the_one_meant() {
+        let dir = std::env::temp_dir().join(format!("ntfs-ai-eject-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let disk = |name: &str, oem: &[u8; 8]| {
+            let mut boot = vec![0u8; 8192];
+            boot[3..11].copy_from_slice(oem);
+            boot[0x48..0x50].copy_from_slice(&0x1A2B_3C4D_5E6F_7081u64.to_le_bytes());
+            let p = dir.join(name);
+            std::fs::write(&p, boot).unwrap();
+            p.to_str().unwrap().to_string()
+        };
+        let (ntfs, locked, exfat) = (disk("n", b"NTFS    "), disk("b", b"-FVE-FS-"), disk("e", b"EXFAT   "));
+        let code = |dev: &str, serial| may_eject(dev, serial).map_err(|e| ux::error_code(e.as_ref()));
+        let got = [
+            code(&ntfs, None), code(&locked, None), code(&exfat, None), code("/dev/none", None),
+            code(&ntfs, Some("1a2b3c4d5e6f7081")), code(&ntfs, Some("0000000000000001")), code(&locked, Some("1A2B3C4D5E6F7081")),
+        ];
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got, [Ok(()), Ok(()), Err("invalid_args"), Err("invalid_args"), Ok(()), Err("serial_mismatch"), Err("other")]);
     }
 
     #[test]

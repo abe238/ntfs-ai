@@ -8,6 +8,9 @@
 
 #[path = "admin.rs"]
 mod admin;
+#[cfg(target_os = "macos")]
+#[path = "helper.rs"]
+pub mod helper;
 #[path = "drives_parse.rs"]
 mod parse;
 

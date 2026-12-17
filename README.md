@@ -126,8 +126,8 @@ curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-ap
 ```
 
 It lives in your menu bar: open a drive, check it, undo the last changes, and eject safely. Opening
-is read-only unless you choose Change files, and macOS asks for your password each time, as it does for any
-tool that reads a raw disk. The first time, macOS also wants ntfs-ai turned on in System Settings > Privacy &
+is read-only unless you choose Change files. The app asks for your password once, until you quit it, because
+reading a raw disk needs it. The first time, macOS also wants ntfs-ai turned on in System Settings > Privacy &
 Security > Full Disk Access; the app takes you there. Updating from 0.2.0 or older, remove it from that list
 and add it again, one last time.
 

@@ -164,6 +164,11 @@ as one cannot be compared, every write to a device is refused. Reading stays all
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // First of all: this one runs as root, and nothing below is meant for it.
+    #[cfg(target_os = "macos")]
+    if args == drives::helper::WORDS {
+        return drives::helper::main();
+    }
     if matches!(args.first().map(String::as_str), Some("--version" | "-V")) {
         println!("ntfs-ai {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;

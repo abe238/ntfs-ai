@@ -20,6 +20,9 @@ VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
 [ -n "$VERSION" ] || { echo "cannot read version from Cargo.toml" >&2; exit 1; }
 APP="$OUT/ntfs-ai.app"
 
+# May the app start this CLI as root itself? Only a real program, under a lasting signature.
+one_password() { case "$1" in *Signature=adhoc*) return 1;; *) lipo -archs "$2" >/dev/null 2>&1;; esac; }
+
 check() {
   local bad=0
   fail() { echo "FAIL: $*" >&2; bad=1; }
@@ -42,6 +45,19 @@ check() {
     else
       fail "$f is not a universal Mach-O binary"
     fi
+  done
+  # The app starts this exact ntfs-ai-cli as root, so it must hold the hash of the file that ships.
+  # Without a lasting signature nothing protects that hash: then it must not be there at all.
+  local cli="$APP/Contents/MacOS/ntfs-ai-cli" hash want=""
+  hash=$(/usr/libexec/PlistBuddy -c 'Print :NtfsAICLISHA256' "$plist" 2>/dev/null) || hash=""
+  if one_password "$(codesign -dv "$APP" 2>&1)" "$cli"; then want=$(shasum -a 256 "$cli"); want=${want%% *}; [ ${#want} -eq 64 ] || fail "cannot hash ntfs-ai-cli"; fi
+  [ "$hash" = "$want" ] || fail "NtfsAICLISHA256 is \"$hash\", ntfs-ai-cli is \"$want\""
+  for f in ntfs-ai-app ntfs-ai-cli; do
+    lipo -archs "$APP/Contents/MacOS/$f" >/dev/null 2>&1 || continue
+    for a in arm64 x86_64; do
+      case "$(codesign -dv -a "$a" "$APP/Contents/MacOS/$f" 2>&1)" in *flags=*runtime*) :;; *) fail "$f ($a) lacks the hardened runtime";; esac
+    done
+    [ -z "$(codesign -d --entitlements - "$APP/Contents/MacOS/$f" 2>/dev/null)" ] || fail "$f has entitlements"
   done
   if [ "$bad" = 0 ]; then echo "ok: $APP $VERSION (signature, architectures, version)"; else exit 1; fi
 }
@@ -81,6 +97,11 @@ rm -rf "$(dirname "$ICONSET")"
 
 # 5. signature, inside out
 sign --identifier com.ntfs-ai.cli "$APP/Contents/MacOS/ntfs-ai-cli"
+if one_password "$(codesign -dv "$APP/Contents/MacOS/ntfs-ai-cli" 2>&1)" "$APP/Contents/MacOS/ntfs-ai-cli"; then
+  # Nothing may touch ntfs-ai-cli after this line; the signature of the app covers the hash.
+  HASH=$(shasum -a 256 "$APP/Contents/MacOS/ntfs-ai-cli")
+  /usr/libexec/PlistBuddy -c "Add :NtfsAICLISHA256 string ${HASH%% *}" "$APP/Contents/Info.plist"
+fi
 sign "$APP/Contents/MacOS/ntfs-ai-app"
 sign "$APP"
 echo "built $APP"
