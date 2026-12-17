@@ -161,12 +161,12 @@ fn not_found(e: fs_ntfs::facade::Error) -> Box<dyn std::error::Error> {
 }
 
 /// A directory listing as the Finder mount and `find` show it: no "." and
-/// "..", no NTFS system files in the root, and one entry per file record (a
-/// long name and its DOS 8.3 partner), sorted by record number.
+/// "..", and no NTFS system files in the root, sorted by record number. The
+/// engine leaves DOS 8.3 names out, so two entries with one record are two
+/// names of a file (hard links), and both count.
 pub(crate) fn visible_entries(mut list: Vec<fs_ntfs::facade::DirEntry>, dir: &str) -> Vec<fs_ntfs::facade::DirEntry> {
     list.retain(|e| e.name != "." && e.name != ".." && !(dir == "/" && e.file_record_number < 24));
     list.sort_by_key(|e| e.file_record_number);
-    list.dedup_by_key(|e| e.file_record_number); // a long name and its DOS 8.3 partner
     list
 }
 

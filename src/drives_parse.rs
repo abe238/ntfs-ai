@@ -760,12 +760,6 @@ pub fn is_our_mount(from: &str) -> bool {
     name.strip_prefix(DOOR).is_some_and(hex) && (base == "/private/var/run" || user(base))
 }
 
-/// Is `mountpoint` an entry in `mount` output?
-pub fn mount_table_has(table: &str, mountpoint: &str) -> bool {
-    let needle = format!(" on {mountpoint} (");
-    table.lines().any(|l| l.contains(&needle))
-}
-
 /// The mount point the helper printed, from its `MOUNTED <path>` line.
 pub fn parse_helper_output(out: &str) -> Option<String> {
     out.lines().rev().find_map(|l| l.strip_prefix("MOUNTED ").map(|p| p.trim().to_string())).filter(|p| !p.is_empty())

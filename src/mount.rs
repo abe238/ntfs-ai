@@ -1492,6 +1492,11 @@ mod tests {
         }
         assert_eq!(v.ls("/"), ["a.txt", "b.txt", "d", "longer.txt"]);
         assert_eq!(v.ls("/d"), ["c.txt"]);
+        // find, batch and windows-ready see every name too.
+        let list = v.nfs.st.lock().unwrap().fs.read_dir("/").unwrap();
+        let mut seen: Vec<_> = crate::rust_engine::visible_entries(list, "/").into_iter().map(|e| e.name).collect();
+        seen.sort();
+        assert_eq!(seen, ["a.txt", "b.txt", "d", "longer.txt"]);
         assert_eq!(v.read(a).unwrap(), b"shared");
         v.clean();
     }
