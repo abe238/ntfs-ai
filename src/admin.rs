@@ -438,19 +438,22 @@ fn step(action: &str, dev: &str, user: &User, expect: Option<&str>) -> BoxResult
     }
     let taken = PutBack::unmount(dev)?;
     let done = unmounted_step(action, dev, user, &id);
-    let lost = taken.put_back() == Some(false);
+    with_put_back(done, taken.put_back() != Some(false), dev)
+}
+
+/// Adds the news that macOS could not show the drive again, never in place of the answer: what a
+/// check found matters more than the missing Finder icon.
+fn with_put_back(done: BoxResult<Answer>, back: bool, dev: &str) -> BoxResult<Answer> {
+    if back {
+        return done;
+    }
     let note = format!("macOS's own mount of {dev} could not be put back; to see the drive in Finder again, run `diskutil mount {dev}` or plug it in again");
     match done {
-        // Nothing was written, so nothing is lost by saying this loudly.
-        Ok(a) if lost && action == "health" => Err(format!("the drive was checked ({}), but {note}", a.messages.join("; ")).into()),
         Ok(mut a) => {
-            if lost {
-                a.messages.push(note);
-            }
+            a.messages.push(note);
             Ok(a)
         }
-        Err(e) if lost => Err(coded(ux::error_code(e.as_ref()), format!("{note}. Before that: {e}"))),
-        Err(e) => Err(e),
+        Err(e) => Err(coded(ux::error_code(e.as_ref()), format!("{note}. Before that: {e}"))),
     }
 }
 
@@ -764,6 +767,15 @@ fn eject_step(dev: &str, user: &User) -> BoxResult<Answer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_mount_never_hides_what_a_check_found() {
+        let found = || Ok(Answer { entry: "{\"state\":\"problems\"}".into(), messages: vec!["state problems".into()] });
+        let a = with_put_back(found(), false, "/dev/disk4s1").ok().expect("still an answer");
+        assert!(a.entry.contains("problems") && a.messages.len() == 2 && a.messages[1].contains("could not be put back"));
+        assert_eq!(with_put_back(found(), true, "/dev/disk4s1").ok().unwrap().messages.len(), 1);
+        assert!(with_put_back(Err("no".into()), false, "/dev/disk4s1").is_err());
+    }
 
     #[test]
     fn health_entry_matches_the_contract() {
