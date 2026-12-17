@@ -12,6 +12,20 @@
 - Fixed: macOS kept asking whether ntfs-ai may use removable volumes.
 - Fixed: a damaged drive showed raw program text, a repair that was not enough was titled "Done", and the
   advice for unfinished Windows changes contradicted itself.
+- `open` takes `--expect-serial`, and the app passes the serial number of the drive you were shown: if another
+  drive takes its place while the password box is up, it is refused. `open --dry-run` is refused instead of
+  opening the drive for real.
+- Fixed: a volume UUID on the protected list was skipped without a word when it could not be compared, which is
+  every time macOS has no mount of the drive. Writes to a real drive are now refused until the entry is replaced
+  with `serial:` and the drive's serial number. Reading still works.
+- Fixed: the serial number and the protected list were checked before ntfs-ai had the volume to itself, so a
+  drive swapped in that moment could be written to. They are checked again after.
+- Fixed: with sudo, files that `stream get`, `windows-ready --plan`, `rescue` and `demo` make in your home
+  folder, and the file `stream put` reads, were handled as root. They are handled as you.
+- Fixed: the MCP server called `get` and `windows_ready` read-only, though they can make a file on the Mac, and
+  passed any word in the attrib flags on to the command line.
+- Fixed: the app said "The save is finished" when a repair gave no clear answer, took an unclear test of Full
+  Disk Access for a yes, and kept quiet about a pulled drive while any other drive was being ejected.
 
 ## 0.2.0
 

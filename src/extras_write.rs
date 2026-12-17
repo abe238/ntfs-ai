@@ -7,6 +7,7 @@
 //! session, as `rust_engine::run` does. `format` is the exception: there is
 //! no volume yet, so it makes its own checks (see [`format`]).
 
+use crate::invoker::as_invoker;
 use crate::rust_engine::{end_write_session, probe_device_flush, split};
 use fs_ntfs::block_io::{BlockIo, PathIo};
 use fs_ntfs::facade::Filesystem;
@@ -266,7 +267,7 @@ fn dry(dev: &str, op: &Op) -> BoxResult<()> {
         }
         Op::StreamPut { path, name, local } => {
             fs.stat(path)?;
-            let len = std::fs::metadata(local).map_err(|e| format!("{local}: {e}"))?.len();
+            let len = as_invoker(Path::new(local), || std::fs::metadata(local))?.map_err(|e| format!("{local}: {e}"))?.len();
             out!("would write {local} ({len} bytes) to stream {path}:{name}");
         }
         Op::StreamRm { path, name } => {
@@ -327,7 +328,7 @@ pub(crate) fn apply(fs: &Filesystem, dev: &str, op: &Op) -> BoxResult<()> {
             // The engine takes a stream's whole contents at once, so the
             // file is read into memory: fine for the small streams Windows
             // keeps (Zone.Identifier, thumbnails), a ceiling for huge ones.
-            let data = std::fs::read(local).map_err(|e| format!("{local}: {e}"))?;
+            let data = as_invoker(Path::new(local), || std::fs::read(local))?.map_err(|e| format!("{local}: {e}"))?;
             fs.write_named_stream(path, name, &data)?;
             let stored = stored_stream_name(dev, path, name)?.ok_or_else(|| format!("{path}:{name}: not found after the write"))?;
             let mut io = PathIo::open_ro(vol)?;
@@ -412,25 +413,36 @@ pub fn format(dev: &str, rest: &[String], dry_run: bool, allow_device: bool, exp
     if !is_device && !meta.is_file() {
         return Err(format!("{dev}: not a regular file or a device").into());
     }
-    let holds_ntfs = crate::boot_serial(dev).ok();
-    if is_device {
-        // A device holding NTFS is matched on its label and serial, and one
-        // whose label cannot be read is refused rather than let through. A
-        // device without NTFS can match only a volume UUID entry (macOS).
-        let id = match &holds_ntfs {
-            Some(serial) => {
-                let label = crate::rust_engine::label(dev)
-                    .map_err(|e| format!("{dev}: holds NTFS (serial {serial}) but its label cannot be read ({e}); refusing to format it"))?;
-                crate::Identity { label, serial: serial.clone() }
-            }
-            None => crate::Identity { label: String::new(), serial: String::new() },
-        };
-        crate::check_not_protected(dev, &id)?;
-    } else if let (Some(serial), false) = (&holds_ntfs, force) {
-        let l = crate::rust_engine::label(dev).unwrap_or_default();
-        return Err(format!("{dev} already holds an NTFS volume (label \"{l}\", serial {serial}); pass --force to erase it").into());
-    }
-    let size = PathIo::open_ro(Path::new(dev))?.size();
+    let changed = || -> Box<dyn std::error::Error> { Box::new(crate::ux::Coded { code: "serial_mismatch", message: format!("{dev} changed to another drive; nothing done") }) };
+    // What is on the target now, or why it must not be erased.
+    let look = || -> BoxResult<(Option<String>, u64)> {
+        let holds_ntfs = crate::boot_serial(dev).ok();
+        if is_device {
+            // A device holding NTFS is matched on its label and serial, and one
+            // whose label cannot be read is refused rather than let through. A
+            // device without NTFS can match only a volume UUID entry (macOS).
+            let id = match &holds_ntfs {
+                Some(serial) => {
+                    let label = crate::rust_engine::label(dev)
+                        .map_err(|e| format!("{dev}: holds NTFS (serial {serial}) but its label cannot be read ({e}); refusing to format it"))?;
+                    crate::Identity { label, serial: serial.clone(), uuid: None }
+                }
+                None => crate::Identity::default(),
+            };
+            crate::check_protected(dev, &id, true)?;
+        } else if let (Some(serial), false) = (&holds_ntfs, force) {
+            let l = crate::rust_engine::label(dev).unwrap_or_default();
+            return Err(format!("{dev} already holds an NTFS volume (label \"{l}\", serial {serial}); pass --force to erase it").into());
+        }
+        let size = PathIo::open_ro(Path::new(dev))?.size();
+        // Last: going through the list takes time.
+        if crate::boot_serial(dev).ok() != holds_ntfs {
+            return Err(changed());
+        }
+        Ok((holds_ntfs, size))
+    };
+    let target = look()?;
+    let size = target.1;
     let plan = fs_ntfs::mkfs::plan_format(size, cluster.unwrap_or(DEFAULT_CLUSTER), MFT_RECORD, label.as_deref(), None)
         .map_err(|e| format!("cannot format {dev}: {e}"))?;
     let what = format!(
@@ -442,8 +454,18 @@ pub fn format(dev: &str, rest: &[String], dry_run: bool, allow_device: bool, exp
         return Ok(());
     }
     let _owner = crate::own_volume(dev, "format")?;
+    // Again, now that no other ntfs-ai can be at it: the name can have passed to another drive.
+    if look()? != target {
+        return Err(changed());
+    }
     probe_device_flush(dev)?;
     let mut io = PathIo::open_rw(Path::new(dev))?;
+    // Once more through what is written to: from here on the name does not matter.
+    let mut boot = [0u8; 4096];
+    let serial = io.read_exact_at(0, &mut boot).ok().and_then(|()| crate::serial_in(&boot));
+    if (serial, io.size()) != target {
+        return Err(changed());
+    }
     fs_ntfs::mkfs::format_with_plan(&mut io, &plan)?;
     io.sync()?;
     drop(io);

@@ -5,6 +5,7 @@
 //! to the volume; `rescue` writes only the new image, archive and map files
 //! it is asked for.
 
+use crate::invoker::as_invoker;
 use fs_ntfs::attr_io::AttrType;
 use fs_ntfs::block_io::PathIo;
 use fs_ntfs::rescue::{self, ExportOptions, FileSource, ScanOptions, ScanReport};
@@ -143,7 +144,7 @@ fn stream_get(dev: &str, path: &str, name: &str, local: &str) -> BoxResult<()> {
     let size = read::attribute_allocation_io(&mut io, rec, AttrType::Data, Some(name))?
         .ok_or_else(|| format!("{path}: no stream named {name}; `streams` lists them"))?
         .data_size;
-    let mut file = File::options().write(true).create_new(true).open(local).map_err(|e| format!("{local}: {e}"))?;
+    let mut file = as_invoker(Path::new(local), || File::options().write(true).create_new(true).open(local))?.map_err(|e| format!("{local}: {e}"))?;
     let copied = (|| -> BoxResult<()> {
         let mut off = 0u64;
         while off < size {
@@ -159,7 +160,7 @@ fn stream_get(dev: &str, path: &str, name: &str, local: &str) -> BoxResult<()> {
     })();
     if let Err(e) = copied {
         drop(file);
-        let _ = std::fs::remove_file(local); // a file this command created, cut short
+        let _ = as_invoker(Path::new(local), || std::fs::remove_file(local)); // a file this command created, cut short
         return Err(e);
     }
     out!("copied {path}:{name} ({size} bytes) to {local}");
@@ -514,6 +515,11 @@ fn describe(r: &ScanReport) -> String {
     )
 }
 
+/// Is there anything at `p`, a link included?
+fn taken(p: &Path) -> BoxResult<bool> {
+    as_invoker(p, || p.symlink_metadata().is_ok())
+}
+
 /// Copy everything readable from `source` into `output`, a raw image the
 /// size of the source, with unreadable ranges as zeros and listed in a map.
 ///
@@ -526,12 +532,12 @@ fn rescue_drive(source: &str, output: &str, map: Option<&str>, resume: bool) -> 
     let archive = format!("{output}.rescue");
     let arch_path = Path::new(&archive);
     let size = file_size(source)?;
-    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(src_path), std::fs::canonicalize(out_path)) {
+    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(src_path), as_invoker(out_path, || std::fs::canonicalize(out_path))?) {
         if a == b {
             return Err("the output is the source".into());
         }
     }
-    if out_path.symlink_metadata().is_ok() {
+    if taken(out_path)? {
         return Err(if resume {
             format!("{output} exists; --resume rebuilds the image from {archive}, so remove the earlier incomplete image (and {output}.missing.txt) first")
         } else {
@@ -540,11 +546,11 @@ fn rescue_drive(source: &str, output: &str, map: Option<&str>, resume: bool) -> 
         .into());
     }
     if let Some(m) = map {
-        if Path::new(m).symlink_metadata().is_ok() {
+        if taken(Path::new(m))? {
             return Err(format!("{m} already exists; rescue never overwrites a file").into());
         }
     }
-    let exists = arch_path.symlink_metadata().is_ok();
+    let exists = taken(arch_path)?;
     if resume && !exists {
         return Err(format!("--resume needs the archive {archive} an earlier rescue left; none found").into());
     }
@@ -566,15 +572,16 @@ fn rescue_drive(source: &str, output: &str, map: Option<&str>, resume: bool) -> 
     }
     out!("rescuing {source} ({}) to {output}; reading only, this can take a long time", crate::human(size));
     let opts = ScanOptions::default();
+    // Opened before root lets go of its rights: only root may open a device.
+    let mut input = FileSource::open(src_path)?;
     let report = if resume {
-        let mut input = FileSource::open(src_path)?;
-        let mut arch = File::options().read(true).write(true).open(arch_path).map_err(|e| format!("{archive}: {e}"))?;
+        let mut arch = as_invoker(arch_path, || File::options().read(true).write(true).open(arch_path))?.map_err(|e| format!("{archive}: {e}"))?;
         rescue::resume(&mut input, &mut arch, opts)?
     } else {
-        rescue::scan_to_path(src_path, arch_path, opts)?
+        as_invoker(arch_path, || rescue::scan_to_new_archive(&mut input, arch_path, opts))??
     };
     out!("scan: {}", describe(&report));
-    let exported = rescue::export_with(arch_path, out_path, ExportOptions { allow_incomplete: true })?;
+    let exported = as_invoker(out_path, || rescue::export_with(arch_path, out_path, ExportOptions { allow_incomplete: true }))??;
     out!("image {output}: {} bytes, sha256 {}", exported.bytes, hex(&exported.sha256));
     let spans = &exported.missing;
     if let Some(m) = map {
@@ -582,7 +589,7 @@ fn rescue_drive(source: &str, output: &str, map: Option<&str>, resume: bool) -> 
         for (o, l) in spans {
             text.push_str(&format!("{o} {l}\n"));
         }
-        let mut f = File::options().write(true).create_new(true).open(m).map_err(|e| format!("{m}: {e}"))?;
+        let mut f = as_invoker(Path::new(m), || File::options().write(true).create_new(true).open(m))?.map_err(|e| format!("{m}: {e}"))?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
         out!("map: {m}");
@@ -592,7 +599,7 @@ fn rescue_drive(source: &str, output: &str, map: Option<&str>, resume: bool) -> 
     }
     if spans.is_empty() {
         // The image was read back against every record; the archive has done its job.
-        let _ = std::fs::remove_file(arch_path);
+        let _ = as_invoker(arch_path, || std::fs::remove_file(arch_path));
         out!("complete: every byte of the source was read; {archive} removed");
         return Ok(());
     }
@@ -600,4 +607,51 @@ fn rescue_drive(source: &str, output: &str, map: Option<&str>, resume: bool) -> 
     out!("INCOMPLETE: {} range(s), {} written as zeros; listed in {}", spans.len(), crate::human(lost), rescue::export_manifest_path(out_path).display());
     out!("kept {archive}: after a retry of the drive, `rescue --resume` reads the missing ranges again");
     Err(format!("rescue finished with {} unreadable range(s) ({lost} bytes); the image is incomplete", spans.len()).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Root's own calls fail in the pretend home folder, so each step here passes only if its
+    /// local files are touched as the user.
+    #[test]
+    fn root_reads_and_makes_local_files_as_the_user() {
+        let root = crate::invoker::sys::PretendRoot::new("local");
+        let img = root.0.with_extension("img");
+        let vol = img.to_str().unwrap();
+        let home = |n: &str| root.0.join(n).to_string_lossy().into_owned();
+        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        std::fs::File::create(&img).unwrap().set_len(16 << 20).unwrap();
+        root.open(|| std::fs::write(home("zone"), "ZoneId=3")).unwrap();
+        crate::extras_write::format(vol, &[], false, false, None).unwrap();
+        // No write session here: the engine knows one per process, and the batch test has it.
+        let fs = fs_ntfs::facade::Filesystem::mount_rw(vol).unwrap();
+        fs.create_file("/", "f").unwrap();
+        fs.create_file("/", ".DS_Store").unwrap();
+
+        let put = words(&["put", "/f", "Zone", &home("zone")]);
+        crate::extras_write::run("stream", vol, &put, true).unwrap();
+        crate::extras_write::apply(&fs, vol, &crate::extras_write::parse("stream", &put).unwrap()).unwrap();
+        drop(fs);
+        let get = || run("stream", "get", &words(&[vol, "/f", "Zone", &home("out")]));
+        get().unwrap();
+        assert_eq!(root.open(|| std::fs::read(home("out"))).unwrap(), b"ZoneId=3");
+        assert!(get().unwrap_err().to_string().ends_with("File exists (os error 17)"));
+
+        crate::winready::run(vol, &words(&["--plan", &home("plan")])).unwrap();
+        assert!(root.open(|| std::fs::read_to_string(home("plan"))).unwrap().contains("rm '/.DS_Store'"));
+
+        run("rescue", vol, &words(&[&home("a.img"), "--map", &home("a.map")])).unwrap();
+        assert!(run("rescue", vol, &words(&[&home("a.img")])).unwrap_err().to_string().contains("already exists"));
+        assert!(run("rescue", vol, &words(&[&home("c.img"), "--map", &home("a.map")])).unwrap_err().to_string().contains("already exists"));
+        root.open(|| rescue::scan_to_path(&img, Path::new(&home("b.img.rescue")), ScanOptions::default())).unwrap();
+        assert!(run("rescue", vol, &words(&[&home("b.img")])).unwrap_err().to_string().contains("continue it with --resume"));
+        run("rescue", vol, &words(&[&home("b.img"), "--resume"])).unwrap();
+        root.open(|| {
+            let source = std::fs::read(&img).unwrap();
+            assert!(std::fs::read(home("a.img")).unwrap() == source && std::fs::read(home("b.img")).unwrap() == source);
+            assert!(Path::new(&home("a.map")).exists() && !Path::new(&home("a.img.rescue")).exists() && !Path::new(&home("b.img.rescue")).exists());
+        });
+    }
 }

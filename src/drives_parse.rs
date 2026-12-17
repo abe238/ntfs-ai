@@ -544,13 +544,25 @@ pub struct HelperArgs<'a> {
     pub write: bool,
 }
 
-/// The shell command the password dialog runs: ntfs-ai's own hidden root-side step.
-pub fn helper_command(a: &HelperArgs) -> Result<String, String> {
+/// The shell command the password dialog runs: ntfs-ai's own hidden root-side step, with the
+/// serial number of the drive the person was shown, when it is known.
+pub fn helper_command(a: &HelperArgs, serial: Option<&str>) -> Result<String, String> {
     let mut c = helper_words(a, "open --root-helper")?;
     if a.write {
         c.push_str(" --write");
     }
+    add_serial(&mut c, serial)?;
     Ok(c)
+}
+
+fn add_serial(c: &mut String, serial: Option<&str>) -> Result<(), String> {
+    if let Some(s) = serial {
+        if !valid_serial(s) {
+            return Err(format!("{s:?} is not an NTFS serial number (16 hex digits)"));
+        }
+        c.push_str(&format!(" --serial {s}"));
+    }
+    Ok(())
 }
 
 /// The root-side step of `ntfs-ai admin <action>`, with the serial the user side was given.
@@ -559,12 +571,7 @@ pub fn admin_helper_command(a: &HelperArgs, action: &str, serial: Option<&str>) 
         return Err(format!("unknown admin step {action:?}"));
     }
     let mut c = helper_words(a, &format!("admin --root-helper {action}"))?;
-    if let Some(s) = serial {
-        if !valid_serial(s) {
-            return Err(format!("{s:?} is not an NTFS serial number (16 hex digits)"));
-        }
-        c.push_str(&format!(" --serial {s}"));
-    }
+    add_serial(&mut c, serial)?;
     Ok(c)
 }
 

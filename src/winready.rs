@@ -191,7 +191,7 @@ pub fn run(dev: &str, rest: &[String]) -> BoxResult<()> {
     if let Some(p) = &plan_file {
         if fixable > 0 {
             use std::io::Write;
-            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(p).map_err(|e| format!("{p}: {e} (the plan never overwrites a file)"))?;
+            let mut f = crate::invoker::as_invoker(std::path::Path::new(p), || std::fs::OpenOptions::new().write(true).create_new(true).open(p))?.map_err(|e| format!("{p}: {e} (the plan never overwrites a file)"))?;
             f.write_all(plan(&r).as_bytes())?;
         }
     }

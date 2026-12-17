@@ -164,8 +164,8 @@ sudo ntfs-ai --allow-device --expect-serial <serial> put "OLD PC" song.flac /Mus
 
 `<volume>` in every command is the drive's name, its unmounted partition (`/dev/diskNsM`) or an NTFS
 image file. If two drives share a name, `ntfs-ai` lists them and stops; it never picks one for you. Reading
-a real disk needs `sudo`. To keep a drive safe from all writes, add a `label:<name>` line to
-`~/.config/ntfs-ai/protected-volumes`.
+a real disk needs `sudo`. To keep a drive safe from all writes, add a `label:<name>` or
+`serial:<serial>` line to `~/.config/ntfs-ai/protected-volumes`.
 
 ## For AI agents
 

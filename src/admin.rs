@@ -23,7 +23,7 @@ use unicode_normalization::UnicodeNormalization;
 
 type Failure = Box<dyn std::error::Error>;
 
-fn coded(code: &'static str, message: String) -> Failure {
+pub fn coded(code: &'static str, message: String) -> Failure {
     Box::new(Coded { code, message })
 }
 
@@ -321,7 +321,7 @@ pub fn run(args: &[String]) -> BoxResult<()> {
         // Protected drives too: an eject writes nothing to them.
         eject(&t)?
     } else {
-        t.refuse_protected()?;
+        t.refuse_protected(writes)?;
         refuse_open_in_ntfs_ai(&t.dev)?;
         if can_open(&t.dev, writes) {
             let mut user = user_from_uid(unsafe { libc::getuid() })?;
@@ -362,38 +362,28 @@ fn root_side(args: &[String]) -> BoxResult<Answer> {
         return Err(format!("{dev} is not a /dev/diskNsM partition").into());
     }
     let user = helper_user(rest)?;
-    let serial = rest.iter().any(|a| a == "--serial").then(|| super::flag_value(rest, "--serial")).transpose()?;
+    let serial = super::helper_serial(rest)?;
     if action == "eject" {
         return eject_step(dev, &user);
     }
     step(action, dev, &user, serial.as_deref())
 }
 
-/// Looked at again once macOS has let go of `dev`: the name can pass to another drive while the
-/// unmount waits, and only now can the label on the drive itself be read.
-pub fn still_allowed(dev: &str, id: &crate::Identity) -> BoxResult<()> {
-    let now = crate::identity(dev)?;
-    if now.serial != id.serial {
-        return Err(coded("serial_mismatch", format!("{dev} changed to another drive; nothing done")));
-    }
-    crate::check_not_protected(dev, &now)
-}
-
 fn unmounted_step(action: &str, dev: &str, user: &User, id: &crate::Identity) -> BoxResult<Answer> {
     // One ntfs-ai on a volume at a time. Let go before a child takes the same lock. Only now:
     // macOS lets nobody open a volume it has mounted.
     let lock = crate::own_volume(dev, action)?;
-    still_allowed(dev, id)?;
+    crate::still_allowed(dev, id, action != "health")?;
     match action {
         "health" => health(dev, id),
         "repair" => {
             let state = write_state(dev)?;
             drop(lock);
-            repair(dev, user, &id.serial, state)
+            repair(dev, user, id, state)
         }
         "undo" => {
             drop(lock);
-            undo(dev, &id.serial)
+            undo(dev, id)
         }
         _ => Err(format!("unknown admin step {action}").into()),
     }
@@ -407,8 +397,8 @@ fn step(action: &str, dev: &str, user: &User, expect: Option<&str>) -> BoxResult
         }
         return Err(e.into());
     }
-    let id = crate::identity(dev)?;
-    crate::check_not_protected(dev, &id)?;
+    let mut id = crate::identity(dev)?;
+    id.uuid = crate::check_protected(dev, &id, action != "health")?;
     match expect {
         Some(s) if !s.eq_ignore_ascii_case(&id.serial) => {
             return Err(format!("{dev} has serial {} (label \"{}\"), not {s}; refusing to write", id.serial, id.label).into())
@@ -472,7 +462,7 @@ impl Health<'_> {
 
 fn bitlocker_health(dev: &str, why: String) -> BoxResult<Answer> {
     // No label or serial can be read; a volume UUID entry still counts.
-    crate::check_not_protected(dev, &crate::Identity { label: String::new(), serial: String::new() })?;
+    crate::check_not_protected(dev, &crate::Identity::default())?;
     let size = fs_ntfs::block_io::PathIo::open_ro(Path::new(dev)).map(|io| fs_ntfs::block_io::BlockIo::size(&io))?;
     let h = Health { device: dev, label: "", serial: None, size, free: None, state: "bitlocker", problems: vec![why], windows_ready: false, undo_lines: 0 };
     Ok(Answer { entry: h.entry(), messages: vec!["state: bitlocker".into()] })
@@ -551,7 +541,7 @@ fn health(dev: &str, id: &crate::Identity) -> BoxResult<Answer> {
     if damaged && state == "ok" {
         state = "problems";
     }
-    let undo_lines = if state == "ok" || state == "problems" { undo_lines(dev)? } else { 0 };
+    let undo_lines = if state == "ok" || state == "problems" { undo_lines(dev, id)? } else { 0 };
     let h = Health { device: dev, label: &id.label, serial: Some(&id.serial), size, free, state, problems, windows_ready, undo_lines };
     Ok(Answer { entry: h.entry(), messages: vec![format!("\"{}\": state {state}", id.label)] })
 }
@@ -559,9 +549,10 @@ fn health(dev: &str, id: &crate::Identity) -> BoxResult<Answer> {
 // ---------------------------------------------------------------------------------------------
 // repair and undo: the ordinary commands, in a child
 
-/// Run this same binary with `--json` and return its JSON object, whether or not it was ok.
-fn ntfs_ai(args: &[&str]) -> BoxResult<serde_json::Value> {
-    let out = Command::new(std::env::current_exe()?).arg("--json").args(args).stdin(Stdio::null()).output()?;
+/// Run this same binary with `--json` on the volume `id` and return its JSON object, whether or not
+/// it was ok.
+fn ntfs_ai(id: &crate::Identity, args: &[&str]) -> BoxResult<serde_json::Value> {
+    let out = crate::with_seen_uuid(&mut Command::new(std::env::current_exe()?), id).arg("--json").args(args).stdin(Stdio::null()).output()?;
     serde_json::from_slice(&out.stdout).map_err(|_| format!("ntfs-ai {} ended without a result: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()).into())
 }
 
@@ -578,20 +569,20 @@ fn ok_lines(v: &serde_json::Value) -> usize {
     v["entries"].as_array().into_iter().flatten().filter(|e| e["ok"] == true).count()
 }
 
-/// How many lines of the last batch `undo` could reverse now.
-fn undo_lines(dev: &str) -> BoxResult<usize> {
-    Ok(ok_lines(&ntfs_ai(&["--dry-run", "undo", dev])?))
+/// How many lines of the last batch `undo` could reverse now: none where `undo` would be refused.
+fn undo_lines(dev: &str, id: &crate::Identity) -> BoxResult<usize> {
+    Ok(ok_lines(&ntfs_ai(id, &["--dry-run", "undo", dev])?))
 }
 
-fn undo(dev: &str, serial: &str) -> BoxResult<Answer> {
-    let v = ntfs_ai(&["--allow-device", "--expect-serial", serial, "undo", dev])?;
+fn undo(dev: &str, id: &crate::Identity) -> BoxResult<Answer> {
+    let v = ntfs_ai(id, &["--allow-device", "--expect-serial", &id.serial, "undo", dev])?;
     if v["ok"] != true {
         return Err(failure(&v));
     }
     Ok(Answer { entry: format!("{{\"action\":\"undo\",\"device\":{},\"lines\":{}}}", json_str(dev), ok_lines(&v)), messages: messages(&v) })
 }
 
-fn repair(dev: &str, user: &User, serial: &str, (state, why): (&'static str, Option<String>)) -> BoxResult<Answer> {
+fn repair(dev: &str, user: &User, id: &crate::Identity, (state, why): (&'static str, Option<String>)) -> BoxResult<Answer> {
     if state != "journal_pending" {
         let why = why.unwrap_or_else(|| "the journal holds no work, so there is nothing to repair".into());
         let fix = if state == "problems" { ux::fix_for("dirty").map(|f| format!("\n{f}")).unwrap_or_default() } else { String::new() };
@@ -599,10 +590,10 @@ fn repair(dev: &str, user: &User, serial: &str, (state, why): (&'static str, Opt
     }
     let dir = PathBuf::from(&user.home).join("Library/Application Support/ntfs-ai/repairs");
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
-    let file = dir.join(format!("{serial}-{now}.undo"));
+    let file = dir.join(format!("{}-{now}.undo", id.serial));
     as_user(user, || std::fs::create_dir_all(&dir))?.map_err(|e| format!("{}: {e}; nothing written", dir.display()))?;
     let path = file.to_string_lossy().into_owned();
-    let v = ntfs_ai(&["--allow-device", "--expect-serial", serial, "replay-log", dev, "--undo", &path]);
+    let v = ntfs_ai(id, &["--allow-device", "--expect-serial", &id.serial, "replay-log", dev, "--undo", &path]);
     let saved = if as_user(user, || file.exists())? { format!(" (what the repair overwrote is saved in {path})") } else { String::new() };
     let v = v.map_err(|e| format!("{e}{saved}"))?;
     if v["ok"] != true {

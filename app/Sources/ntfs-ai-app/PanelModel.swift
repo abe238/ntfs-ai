@@ -44,8 +44,9 @@ final class PanelModel: ObservableObject {
 
     func start() {
         refreshLogin()
-        if !Access.granted && !Access.somethingIsOpen { askForAccess() } else {
-            if Access.granted { store.set(true, forKey: "hadAccess") }
+        let access = Access.state
+        if access == .off && !Access.somethingIsOpen { askForAccess() } else {
+            if access == .on { store.set(true, forKey: "hadAccess") }
             refresh()
         }
     }
@@ -55,7 +56,7 @@ final class PanelModel: ObservableObject {
         needsAccess = true
         accessTimer?.invalidate()
         accessTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { if Access.granted { self?.accessDone() } }
+            MainActor.assumeIsolated { if Access.state == .on { self?.accessDone() } }
         }
     }
 
@@ -109,7 +110,7 @@ final class PanelModel: ObservableObject {
     /// looking would only make macOS ask, so that counts as cut off without a look.
     private func checkReach(_ d: DriveEntry) {
         guard d.isOpen, !d.isProtected, let folder = d.folder else { return }
-        guard Access.granted else { cutOff(d.plugKey); return }
+        guard Access.state != .off else { cutOff(d.plugKey); return }
         Task.detached { [weak self] in
             guard (try? FileManager.default.contentsOfDirectory(atPath: folder)) == nil else { return }
             await self?.cutOff(d.plugKey)
@@ -129,7 +130,7 @@ final class PanelModel: ObservableObject {
         for d in before where !here.contains(d.plugKey) && minds[d.plugKey]?.step == nil {
             minds[d.plugKey] = nil
             // Ejecting one Windows part of a disk takes its other parts along.
-            if d.openedWritable == true && !minds.values.contains(where: { $0.step == .eject }) { Task { await confirmPulled(d) } }
+            if d.openedWritable == true && !leavesWithAnEject(d.device, ejecting: minds.filter { $0.value.step == .eject }.map(\.key)) { Task { await confirmPulled(d) } }
         }
         let fresh = tracker.update(now)
         if !fresh.isEmpty && looked && showOnPlugIn { announce() }
@@ -211,7 +212,7 @@ final class PanelModel: ObservableObject {
                 finishQuit(); return
             }
             if f.code == "serial_mismatch" { minds[id]?.health = nil }     // that was another drive's check
-            if f.code == "full_disk_access" && !Access.granted { result = nil; tell = true; skippedAccess = false; askForAccess() }
+            if f.code == "full_disk_access" && Access.state != .on { result = nil; tell = true; skippedAccess = false; askForAccess() }
             else { tell = result != nil }
         }
         minds[id]?.step = nil
@@ -224,8 +225,9 @@ final class PanelModel: ObservableObject {
         if d.isOpen { reveal(d); return }
         var opened = false
         await step(change ? .change : .open, d) {
+            let serial = minds[d.plugKey]?.health?.serial ?? d.serial
             minds[d.plugKey]?.health = nil      // what was found before may no longer hold
-            do { try await cli.open(d.device, writable: change) }
+            do { try await cli.open(d.device, writable: change, serial: serial) }
             catch {
                 // Opened, but Finder could not show it: that is still open.
                 await refreshNow()
@@ -266,13 +268,7 @@ final class PanelModel: ObservableObject {
             guard let serial else { return .cannotTellDrive }
             let r = try await cli.repair(d.device, serial: serial)
             minds[d.plugKey]?.health = nil
-            switch r?.state {
-            case .ok, nil: return .finished
-            case .dirty, .journalPending: return .trouble(.needsWindows)
-            case .hibernated: return .trouble(.asleep)
-            case .bitlocker: return .trouble(.locked)
-            case .problems: return .trouble(.damaged)
-            }
+            return Talk.afterRepair(r?.state)
         }
     }
 
@@ -357,11 +353,12 @@ final class PanelModel: ObservableObject {
 
 enum Access {
     /// Only a program with Full Disk Access may open this file. It is opened and closed, never read.
-    static var granted: Bool {
-        if let t = ProcessInfo.processInfo.environment["NTFS_AI_ACCESS"] { return t == "yes" }   // tests
+    static var state: SwitchState {
+        if let t = ProcessInfo.processInfo.environment["NTFS_AI_ACCESS"] { return t == "yes" ? .on : .off }   // tests
         let fd = Darwin.open("/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY)
-        if fd >= 0 { close(fd); return true }
-        return errno != EPERM      // any other answer says nothing about the switch
+        let e = errno
+        if fd >= 0 { close(fd) }
+        return SwitchState.from(opened: fd >= 0, errno: e)
     }
 
     /// A drive ntfs-ai opened earlier must stay reachable, switch or no switch: it has to be ejected.

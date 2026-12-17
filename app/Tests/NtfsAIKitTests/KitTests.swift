@@ -55,7 +55,7 @@ final class KitTests: XCTestCase {
     }
     static let talks: [Talk] = [.askChange, .askFinish, .finishLater, .askUndo(1), .askUndo(12), .trouble(.asleep), .trouble(.needsWindows),
         .trouble(.unfinished), .trouble(.locked), .trouble(.damaged), .inUse(nil, .eject), .inUse("Photos", .eject), .inUse(nil, .open), .inUse(nil, .finish), .pulledBefore, .cutOff, .notConfirmed, .changeAfterReplug, .finished,
-        .undone(nil), .undone(1), .undoPartly, .wrongDrive, .cannotTellDrive] + Step.allCases.map { .failed($0) }
+        .undone(nil), .undone(1), .undoPartly, .wrongDrive, .cannotTellDrive, .listUnclear, .maybeFinished] + Step.allCases.map { .failed($0) }
 
     func testAReadyDriveHasOneObviousStep() throws {
         let c = Card.make(try drives(Self.drivesJSON)[0], Mind())
@@ -155,6 +155,30 @@ final class KitTests: XCTestCase {
         XCTAssertEqual(Set(Art.allCases.map { Card(art: $0, name: "", line: "x", main: Choice("Open", .open)).hint }).count, Art.allCases.count)
     }
 
+    /// "It's finished" only when the answer says so.
+    func testARepairWithoutAnAnswerIsNotFinished() {
+        XCTAssertEqual(Talk.afterRepair(.ok), .finished)
+        XCTAssertEqual(Talk.afterRepair(.problems), .trouble(.damaged)); XCTAssertEqual(Talk.afterRepair(.dirty), .trouble(.needsWindows))
+        let c = card(Talk.afterRepair(nil))
+        XCTAssertNotEqual(Talk.afterRepair(nil), .finished)
+        XCTAssertEqual(c.art, .attention); XCTAssertEqual(c.main?.act, .check)
+    }
+
+    func testOnlyAClearAnswerSaysTheSwitchIsOn() {
+        XCTAssertEqual(SwitchState.from(opened: true, errno: 0), .on)
+        XCTAssertEqual(SwitchState.from(opened: false, errno: EPERM), .off)
+        for e in [ENOENT, EACCES, EMFILE, EIO] { XCTAssertEqual(SwitchState.from(opened: false, errno: e), .unknown, "errno \(e)") }
+    }
+
+    func testOnlyAnEjectOfTheSameDiskExplainsAMissingDrive() {
+        XCTAssertTrue(leavesWithAnEject("/dev/disk4s2", ejecting: ["/dev/disk4s1|OLD PC"]))
+        XCTAssertTrue(leavesWithAnEject("/dev/disk4s1", ejecting: ["/dev/disk7s1|X", "/dev/disk4s1|OLD PC"]))
+        XCTAssertFalse(leavesWithAnEject("/dev/disk4s1", ejecting: []))
+        XCTAssertFalse(leavesWithAnEject("/dev/disk5s1", ejecting: ["/dev/disk4s1|OLD PC"]))
+        XCTAssertFalse(leavesWithAnEject("/dev/disk10s1", ejecting: ["/dev/disk1s1|A"]))
+        XCTAssertFalse(leavesWithAnEject("odd", ejecting: ["odder|A"]), "a name that cannot be read explains nothing")
+    }
+
     func testNamesTheAppThatIsUsingTheDrive() {
         XCTAssertEqual(Talk.appUsing("could not be ejected (Unmount was dissented by PID 12 (Finder))"), "Finder")
         XCTAssertEqual(Talk.appUsing("dissented by PID 98 (/Applications/Photos.app/Contents/MacOS/Photos)"), "Photos")
@@ -197,6 +221,21 @@ final class KitTests: XCTestCase {
     func testClientPassesJsonFlagAndArguments() async throws {
         let p = try script("echo \"{\\\"ok\\\":true,\\\"command\\\":\\\"x\\\",\\\"messages\\\":[\\\"$*\\\"],\\\"entries\\\":[]}\" > /dev/null; if [ \"$*\" = '--json open /dev/disk9s1 --write' ]; then echo '{\"ok\":true,\"command\":\"open\"}'; else echo '{\"ok\":false,\"code\":\"bad\",\"message\":\"got '\"$*\"'\"}'; fi")
         try await CLIClient(path: p).open("/dev/disk9s1", writable: true)
+    }
+
+    func testOpenNamesTheDriveThatWasShown() async throws {
+        let p = try script("if [ \"$*\" = '--json open /dev/disk9s1 --write --expect-serial 1A2B3C4D5E6F7081' ]; then echo '{\"ok\":true,\"command\":\"open\"}'; else echo '{\"ok\":false,\"code\":\"bad\",\"message\":\"got '\"$*\"'\"}'; fi")
+        try await CLIClient(path: p).open("/dev/disk9s1", writable: true, serial: "1A2B3C4D5E6F7081")
+    }
+
+    /// The list, not the drive, has to be put right: only then does the CLI send a fix.
+    func testAnEntryThatCannotBeComparedIsExplained() {
+        for s in [Step.change, .finish, .undo] {
+            let t = Talk.from(CLIFailure(code: "protected", message: "RAW", fix: "To fix: RAW"), during: s)
+            XCTAssertEqual(t, .listUnclear)
+            XCTAssertEqual(card(t, details: "RAW").main?.act, .open); XCTAssertEqual(card(t, details: "RAW").details, "RAW")
+            XCTAssertEqual(Talk.from(CLIFailure(code: "protected", message: "RAW"), during: s), .failed(s))
+        }
     }
 
     func testGarbageOutputIsPlainFailure() async throws {

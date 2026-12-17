@@ -1,5 +1,6 @@
 //! `ntfs-ai demo [path]`: make a small sample NTFS image to try the commands on.
 
+use crate::invoker::as_invoker;
 use crate::BoxResult;
 use std::io::Write;
 use std::path::Path;
@@ -43,9 +44,9 @@ fn fill(img: &str) -> BoxResult<()> {
     let src = std::env::temp_dir().join(format!("ntfs-ai-demo-{}.txt", std::process::id()));
     FILES.iter().try_for_each(|(path, text)| {
         // A new file each time: under sudo, a link planted at this name must not be followed.
-        std::fs::File::create_new(&src)?.write_all(text.as_bytes())?;
+        as_invoker(&src, || std::fs::File::create_new(&src))??.write_all(text.as_bytes())?;
         let put = ntfs_ai(&["put", img, &src.to_string_lossy(), path]);
-        let _ = std::fs::remove_file(&src);
+        let _ = as_invoker(&src, || std::fs::remove_file(&src));
         put
     })
 }
@@ -66,10 +67,11 @@ pub fn run(args: &[String], dry_run: bool) -> BoxResult<()> {
         out!("would create {path}: a {} MB NTFS image labeled DEMO with a few folders and text files", SIZE >> 20);
         return Ok(());
     }
-    std::fs::OpenOptions::new().write(true).create_new(true).open(path)?.set_len(SIZE)?;
+    let img = Path::new(path);
+    as_invoker(img, || std::fs::OpenOptions::new().write(true).create_new(true).open(img))??.set_len(SIZE)?;
     let built = crate::extras_write::format(path, &["--label".into(), "DEMO".into()], false, false, None).and_then(|_| fill(path));
     if let Err(e) = built {
-        let _ = std::fs::remove_file(path); // no half-built demo left behind
+        let _ = as_invoker(img, || std::fs::remove_file(img)); // no half-built demo left behind
         return Err(format!("could not build the demo: {e}").into());
     }
     let full = Path::new(path).canonicalize()?.to_string_lossy().into_owned();
@@ -82,4 +84,17 @@ pub fn run(args: &[String], dry_run: bool) -> BoxResult<()> {
     out!("  ntfs-ai put {img} ./some-file.txt /Documents/some-file.txt");
     out!("  ntfs-ai mount --write {img}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn root_makes_and_removes_the_image_as_the_user() {
+        let root = crate::invoker::sys::PretendRoot::new("demo");
+        let img = root.0.join("demo.img").to_string_lossy().into_owned();
+        // The image is made, then cannot be opened in the closed home folder: a build that fails.
+        let e = super::run(&[img.clone()], false).unwrap_err().to_string();
+        assert!(e.starts_with("could not build the demo: "), "{e}");
+        assert!(!root.open(|| std::path::Path::new(&img).exists()), "the half-built image is left");
+    }
 }

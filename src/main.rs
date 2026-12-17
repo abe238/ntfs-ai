@@ -103,7 +103,8 @@ find and open a drive (macOS):
                                        macOS mounted them, protected or not, serial (needs sudo)
   open <device|name> [--write]         one step to Finder: asks for your password in the macOS
                                        dialog, takes macOS's read-only mount away, mounts the
-                                       volume with ntfs-ai (read-only unless --write), shows it
+                                       volume with ntfs-ai (read-only unless --write), shows it.
+                                       --expect-serial refuses any other drive. No --dry-run
   autostart install|uninstall|status   a per-user LaunchAgent that posts a notification when an
                                        NTFS drive is plugged in, offering `ntfs-ai open <device>`.
                                        It mounts nothing and asks for nothing by itself
@@ -157,6 +158,8 @@ New names Windows can't use (a trailing dot or space, one of < > : \" \\ | ? *, 
 are refused.
 A device listed in ~/.config/ntfs-ai/protected-volumes is never written. One entry per line:
 label:<volume label>, serial:<NTFS serial>, or a volume UUID as `diskutil info` shows it.
+Prefer serial: a UUID can be compared only while macOS itself has a drive mounted, and as long
+as one cannot be compared, every write to a device is refused. Reading stays allowed.
 ";
 
 fn main() -> ExitCode {
@@ -243,7 +246,7 @@ fn main() -> ExitCode {
 fn error_fields(e: &(dyn std::error::Error + 'static)) -> String {
     let code = ux::error_code(e);
     let text = e.to_string();
-    let fix = ux::fix_for(code);
+    let fix = ux::fix_for(code).or_else(|| text.ends_with(UUID_ENTRY_FIX).then_some(UUID_ENTRY_FIX));
     let message = fix.and_then(|f| text.strip_suffix(&format!("\n{f}"))).unwrap_or(&text);
     let fix = fix.map(|f| format!(",\"fix\":{}", json_str(f))).unwrap_or_default();
     format!(",\"code\":{},\"message\":{}{fix}", json_str(code), json_str(message))
@@ -352,6 +355,9 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
             if json_mode() { emit(line.to_string()) } else { eprintln!("{line}") }
         }
     }
+    // Only the step that started this command sets it; not for the commands this one starts.
+    let seen = std::env::var(SEEN_UUID).ok();
+    std::env::remove_var(SEEN_UUID);
     // A drive's name becomes its device here, and this process starts over with the device on
     // its command line. `drives` and `admin eject` find what ntfs-ai has open by that line: a
     // mount they cannot see would be called safe to unplug.
@@ -375,7 +381,7 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
             return Err(format!("could not start again with the device: {}", c.args(&words).env(NAME_NOTE, note).exec()).into());
         }
     }
-    if let Some(done) = drives::dispatch(args, write_mount) {
+    if let Some(done) = drives::dispatch(args, write_mount, dry_run, expect_serial) {
         return done;
     }
     let cmd = args[0].as_str();
@@ -416,13 +422,15 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
     if cmd != "rescue" {
         ux::preflight(dev)?;
     }
+    let mut checked = None;
     if dev.starts_with("/dev/") {
         if let Some(mp) = mounted_at(dev)? {
             return Err(format!("{dev} is mounted at {mp}; unmount it first (diskutil unmount)").into());
         }
         if writes {
-            let id = identity(dev)?;
-            check_not_protected(dev, &id)?;
+            let mut id = identity(dev)?;
+            id.uuid = seen.as_deref().and_then(|s| s.strip_prefix(&id.serial)).map(|u| u.trim().to_string()).filter(|u| u.len() == 36);
+            id.uuid = check_protected(dev, &id, true)?;
             if dry_run {
                 out!("volume: label \"{}\", serial {}", id.label, id.serial);
             } else {
@@ -437,6 +445,7 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
                     Some(_) => {}
                 }
             }
+            checked = Some(id);
         }
     }
     // Refused with nothing written: a dirty volume, Windows hibernated or
@@ -444,6 +453,10 @@ fn run(args: &[String], dry_run: bool, allow_device: bool, long: bool, write_mou
     // One writer per volume: a mount holds this lock until it is ejected, and
     // every write command takes it too, so they never run at the same time.
     let _owner = if (writes || cmd == "mount") && !dry_run { Some(own_volume(dev, cmd)?) } else { None };
+    // The checks above took time, and the name can have passed to another drive since.
+    if let (Some(id), Some(_)) = (&checked, &_owner) {
+        still_allowed(dev, id, true)?;
+    }
     if writes && !matches!(cmd, "replay-log" | "undo-replay") {
         if let Err(e) = rust_engine::check_writable(dev) {
             let verb = if dry_run { "would be" } else { "is" };
@@ -528,9 +541,25 @@ fn device_for_name(arg: &str) -> BoxResult<Option<(String, String)>> {
     Ok(Some((hit.device.clone(), note)))
 }
 
+#[derive(Default)]
 struct Identity {
     label: String,
     serial: String,
+    /// The volume UUID, when the step this belongs to read it while macOS had the volume mounted.
+    uuid: Option<String>,
+}
+
+/// Carries a volume's serial number and the UUID macOS showed for it, "<serial> <uuid>", from the
+/// step that unmounted it to the command that writes to it. macOS does not show the UUID then, and
+/// the protected list may name it. A UUID macOS shows now always wins.
+const SEEN_UUID: &str = "NTFS_AI_SEEN_UUID";
+
+/// `c`, told what `id` says about the volume's UUID.
+fn with_seen_uuid<'a>(c: &'a mut std::process::Command, id: &Identity) -> &'a mut std::process::Command {
+    match &id.uuid {
+        Some(u) => c.env(SEEN_UUID, format!("{} {u}", id.serial)),
+        None => c,
+    }
 }
 
 /// The NTFS volume serial number, from the boot sector (offset 0x48), as 16 hex digits.
@@ -542,10 +571,12 @@ fn boot_serial(dev: &str) -> BoxResult<String> {
         f => f?,
     }
     .read_exact(&mut boot)?;
-    if &boot[3..11] != b"NTFS    " {
-        return Err(format!("{dev}: no NTFS boot sector").into());
-    }
-    Ok(format!("{:016X}", u64::from_le_bytes(boot[0x48..0x50].try_into().unwrap())))
+    serial_in(&boot).ok_or_else(|| format!("{dev}: no NTFS boot sector").into())
+}
+
+/// The serial number in a volume's first sector, if that is NTFS.
+fn serial_in(boot: &[u8; 4096]) -> Option<String> {
+    (&boot[3..11] == b"NTFS    ").then(|| format!("{:016X}", u64::from_le_bytes(boot[0x48..0x50].try_into().unwrap())))
 }
 
 fn identity(dev: &str) -> BoxResult<Identity> {
@@ -555,18 +586,72 @@ fn identity(dev: &str) -> BoxResult<Identity> {
         Err(e) if e.raw_os_error() == Some(libc::EBUSY) => drives::label(dev)?,
         _ => rust_engine::label(dev)?,
     };
-    Ok(Identity { label, serial })
+    Ok(Identity { label, serial, uuid: None })
 }
 
-/// Refuse to write to a device listed in ~/.config/ntfs-ai/protected-volumes.
+/// Looked at again at the last moment, once macOS or another ntfs-ai has let go of `dev`: the name
+/// can pass to another drive in the meantime, and only now can the label on the drive itself be
+/// read. The list takes time to go through, so the serial number comes last.
+fn still_allowed(dev: &str, id: &Identity, write: bool) -> BoxResult<()> {
+    let same = |serial: String| -> BoxResult<()> {
+        if serial != id.serial {
+            return Err(Box::new(ux::Coded { code: "serial_mismatch", message: format!("{dev} changed to another drive; nothing done") }));
+        }
+        Ok(())
+    };
+    let mut now = identity(dev)?;
+    same(now.serial.clone())?;
+    now.uuid = id.uuid.clone();
+    check_protected(dev, &now, write)?;
+    same(boot_serial(dev)?)
+}
+
+/// Refuse a device listed in ~/.config/ntfs-ai/protected-volumes.
 /// Entries: `label:<label>` (case-insensitive), `serial:<NTFS serial>`, or a
 /// volume UUID as `diskutil info` shows it (only visible while macOS has the
 /// volume mounted). `#` starts a comment. The list lives outside the
 /// repository so it can name real drives.
 fn check_not_protected(dev: &str, id: &Identity) -> BoxResult<()> {
+    check_protected(dev, id, false).map(drop)
+}
+
+const UUID_ENTRY_FIX: &str = "To fix: in that list, replace the entry with `serial:` and the serial number of the drive it protects (`ntfs-ai info` shows it).";
+
+/// What one protected list says about a volume.
+#[derive(Debug, PartialEq)]
+enum Listed<'a> {
+    Yes,
+    No,
+    /// This entry is a UUID, and the volume's own is not known.
+    Unclear(&'a str),
+}
+
+fn listed<'a>(text: &'a str, id: &Identity, uuid: Option<&str>) -> Listed<'a> {
+    let mut answer = Listed::No;
+    for entry in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()) {
+        let hit = if let Some(l) = entry.strip_prefix("label:") {
+            l.trim().to_lowercase() == id.label.to_lowercase()
+        } else if let Some(s) = entry.strip_prefix("serial:") {
+            s.trim().eq_ignore_ascii_case(&id.serial)
+        } else if let Some(u) = uuid {
+            u.eq_ignore_ascii_case(entry)
+        } else {
+            answer = Listed::Unclear(entry);
+            false
+        };
+        if hit {
+            return Listed::Yes;
+        }
+    }
+    answer
+}
+
+/// [`check_not_protected`], and for a `write` also refuse when the list has a UUID that cannot be
+/// compared: it may be this very volume's. Returns the volume's UUID when it is known.
+fn check_protected(dev: &str, id: &Identity, write: bool) -> BoxResult<Option<String>> {
     let (list, text) = read_protected_lists(&user_home())?;
     if text.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let block = dev.replacen("/dev/rdisk", "/dev/disk", 1);
     // Volume UUIDs come from diskutil, so they match on macOS only; label and
@@ -578,20 +663,20 @@ fn check_not_protected(dev: &str, id: &Identity) -> BoxResult<()> {
             .find_map(|l| l.trim().strip_prefix("Volume UUID:").map(|u| u.trim().to_uppercase()))
     } else {
         None
-    };
-    for entry in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()) {
-        let hit = if let Some(l) = entry.strip_prefix("label:") {
-            l.trim().to_lowercase() == id.label.to_lowercase()
-        } else if let Some(s) = entry.strip_prefix("serial:") {
-            s.trim().eq_ignore_ascii_case(&id.serial)
-        } else {
-            uuid.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(entry))
-        };
-        if hit {
-            return Err(format!("{dev} (label \"{}\") is on the protected list {}; refusing to write", id.label, list.display()).into());
-        }
     }
-    Ok(())
+    .or_else(|| id.uuid.clone());
+    match listed(&text, id, uuid.as_deref()) {
+        Listed::Yes => Err(format!("{dev} (label \"{}\") is on the protected list {}; refusing to write", id.label, list.display()).into()),
+        Listed::Unclear(entry) if write => Err(Box::new(ux::Coded {
+            code: "protected",
+            message: format!(
+                "{dev} (label \"{}\") may be protected: the list {} has the entry {entry}, and a UUID can be compared only while macOS itself has the drive open; nothing was changed\n{UUID_ENTRY_FIX}",
+                id.label,
+                list.display()
+            ),
+        })),
+        _ => Ok(uuid),
+    }
 }
 
 /// Every protected-volumes list under `home`, joined, and the path to name
@@ -637,6 +722,48 @@ mod protected_tests {
     }
 
     #[test]
+    fn a_uuid_is_never_skipped_in_silence() {
+        use super::{listed, Identity, Listed};
+        const U: &str = "0F0F0F0F-0000-4000-8000-000000000001";
+        let id = Identity { label: "OLD PC".into(), serial: "1A2B3C4D5E6F7081".into(), uuid: None };
+        let with_uuid = format!("# mine\nlabel:Other\nserial:00\n{U} # the photos\n");
+        assert_eq!(listed(&with_uuid, &id, Some(&U.to_lowercase())), Listed::Yes);
+        assert_eq!(listed(&with_uuid, &id, Some("another")), Listed::No);
+        assert_eq!(listed(&with_uuid, &id, None), Listed::Unclear(U));
+        assert_eq!(listed("# only\nlabel:Other\nserial:00\n", &id, None), Listed::No);
+        assert_eq!(listed(&format!("{U}\nlabel: old pc\n"), &id, None), Listed::Yes);
+        assert_eq!(listed(&format!("{U}\nserial:1a2b3c4d5e6f7081\n"), &id, None), Listed::Yes);
+    }
+
+    #[test]
+    fn the_last_look_catches_another_drive_and_a_listed_one() {
+        let root = crate::invoker::sys::PretendRoot::new("last");
+        let img = root.0.with_extension("img");
+        let vol = img.to_str().unwrap();
+        std::fs::File::create(&img).unwrap().set_len(16 << 20).unwrap();
+        crate::extras_write::format(vol, &["--label".into(), "Keep".into()], false, false, None).unwrap();
+        let mut id = super::identity(vol).unwrap();
+        let look = |id: &super::Identity, write| super::still_allowed(vol, id, write).map_err(|e| super::ux::error_code(e.as_ref()));
+        assert_eq!(look(&id, true), Ok(()));
+        let list = root.0.join(".config/ntfs-ai/protected-volumes");
+        let protect = |text: &str| root.open(|| {
+            std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+            std::fs::write(&list, text).unwrap();
+        });
+        protect("0F0F0F0F-0000-4000-8000-000000000001\n");
+        assert_eq!((look(&id, true), look(&id, false)), (Err("protected"), Ok(())));
+        // Compared by this same step while macOS showed it.
+        id.uuid = Some("0F0F0F0F-0000-4000-8000-000000000002".into());
+        assert_eq!(look(&id, true), Ok(()));
+        id.uuid = Some("0f0f0f0f-0000-4000-8000-000000000001".into());
+        assert_eq!((look(&id, true), look(&id, false)), (Err("protected"), Err("protected")));
+        protect("label:keep\n");
+        assert_eq!(look(&id, false), Err("protected"));
+        id.serial = "1A2B3C4D5E6F7081".into();
+        assert_eq!(look(&id, false), Err("serial_mismatch"));
+    }
+
+    #[test]
     fn root_reads_the_list_as_the_user_and_refuses_what_it_cannot_read() {
         use std::os::unix::fs::PermissionsExt;
         let root = crate::invoker::sys::PretendRoot::new("prot");
@@ -646,7 +773,7 @@ mod protected_tests {
             std::fs::create_dir_all(list.parent().unwrap()).unwrap();
             std::fs::write(&list, "label:Keep\n").unwrap();
         });
-        let id = super::Identity { label: "keep".into(), serial: String::new() };
+        let id = super::Identity { label: "keep".into(), ..Default::default() };
         assert!(super::check_not_protected("x.img", &id).unwrap_err().to_string().contains("is on the protected list"));
         let set = |p: &std::path::Path, mode| root.open(|| std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap());
         for (p, was) in [(list.as_path(), 0o600), (list.parent().unwrap(), 0o700)] {

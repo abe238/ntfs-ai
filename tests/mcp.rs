@@ -156,7 +156,9 @@ fn initialize_and_tools_list() {
         assert_eq!(t["inputSchema"]["type"], "object", "{n}");
         assert!(t["inputSchema"]["properties"].is_object() && t["inputSchema"]["required"].is_array(), "{n}");
         assert!(t["annotations"]["readOnlyHint"].is_boolean(), "{n}");
-        let writes = t["annotations"]["readOnlyHint"] == json!(false);
+        // get and windows_ready can make a local file, but change nothing on the volume.
+        let local = matches!(n, "get" | "windows_ready");
+        let writes = t["annotations"]["readOnlyHint"] == json!(false) && !local;
         let props = &t["inputSchema"]["properties"];
         assert_eq!(props.get("dry_run").is_some() && props.get("expect_serial").is_some(), writes, "{n}: write tools take dry_run and expect_serial, read tools do not");
         if writes {
@@ -166,7 +168,7 @@ fn initialize_and_tools_list() {
     let by = |n: &str| list.iter().find(|t| t["name"] == n).unwrap();
     assert_eq!(by("rm")["annotations"]["destructiveHint"], true);
     assert_eq!(by("batch")["annotations"]["destructiveHint"], true);
-    assert_eq!(by("get")["annotations"]["readOnlyHint"], true);
+    assert_eq!(by("get")["annotations"]["readOnlyHint"], false);
     assert_eq!(by("ls")["annotations"]["readOnlyHint"], true);
     assert_eq!(by("touch")["inputSchema"]["properties"]["mtime"]["type"], "integer");
 }

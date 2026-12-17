@@ -75,8 +75,9 @@ public final class CLIClient: @unchecked Sendable {
     public func drives() async throws -> [DriveEntry] {
         try await call(["drives"], as: DriveEntry.self, timeout: 60).filter { $0.isNTFS }
     }
-    public func open(_ device: String, writable: Bool) async throws {
-        _ = try await call(["open", device] + (writable ? ["--write"] : []), as: EmptyEntry.self)
+    /// `serial`: the drive the person was shown. Another one in its place is refused.
+    public func open(_ device: String, writable: Bool, serial: String? = nil) async throws {
+        _ = try await call(["open", device] + (writable ? ["--write"] : []) + (serial.map { ["--expect-serial", $0] } ?? []), as: EmptyEntry.self)
     }
     public func health(_ device: String) async throws -> HealthEntry {
         guard let h = try await call(["admin", "health", device], as: HealthEntry.self).first

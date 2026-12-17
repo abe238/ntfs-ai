@@ -156,8 +156,8 @@ codex mcp add ntfs-ai -- ntfs-ai mcp       # Codex
 
 Any other client takes a JSON config: `{"mcpServers":{"ntfs-ai":{"command":"ntfs-ai","args":["mcp"]}}}`
 
-Tools: `drives`, `info`, `ls`, `find`, `check`, `windows_ready`, `get`, `help` (read-only), and
-`put`, `mkdir`, `mv`, `rm`, `touch`, `attrib`, `label`, `batch`, `undo` (writes). **Every write tool
+Tools: `drives`, `info`, `ls`, `find`, `check`, `help` (read-only), `get` and `windows_ready` (never
+change the volume, but can make a new file on the Mac), and `put`, `mkdir`, `mv`, `rm`, `touch`, `attrib`, `label`, `batch`, `undo` (writes). **Every write tool
 runs as a dry run unless `dry_run` is false**, so show the user the dry run first. A real disk also
 needs `expect_serial` (read it with `info`). Real disks still need root, as with the CLI, so a
 server started without it can work on image files but not on `/dev` devices.

@@ -23,7 +23,8 @@ changes the volume.
    `sudo ntfs-ai --json info VOL`, then pass `--allow-device --expect-serial <serial>` on
    every write. Disk numbers change on replug; the serial does not.
 3. **Never write to a protected drive.** A `protected` error is final. Never edit
-   `~/.config/ntfs-ai/protected-volumes` to get around it.
+   `~/.config/ntfs-ai/protected-volumes` to get around it. If it comes with a `fix`, show it to the
+   user: the list is theirs to change.
 4. **One `find`, one `batch`.** List with `find`, not a walk of `ls` calls. Write with one `batch`,
    not a loop of `mv`/`mkdir` calls: a batch checks every line first, holds one lock, and can be undone.
 5. **Use `--json` and branch on `code`.** Never parse the English text. A failure has `ok:false`,

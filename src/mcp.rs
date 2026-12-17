@@ -10,6 +10,7 @@
 //! Known ceiling: requests are handled one at a time, so a long copy blocks the next request
 //! (including `ping`) until the child ends. A child is killed after 30 minutes.
 
+use crate::invoker::as_invoker;
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -39,6 +40,8 @@ const GLOBAL_FLAGS: &[&str] = &["--json", "--dry-run", "--allow-device", "--expe
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Read,
+    /// Reads the volume, but can make a new file on the Mac.
+    Local,
     Write { destructive: bool, idempotent: bool },
 }
 
@@ -72,8 +75,8 @@ const TOOLS: &[Tool] = &[
         ("type", "string", "f for files, d for folders."),
     ], required: &["volume", "path"] },
     Tool { name: "check", kind: Kind::Read, description: "Read-only check of the volume's structures.", props: &[VOL], required: &["volume"] },
-    Tool { name: "windows_ready", kind: Kind::Read, description: "Will Windows open this drive cleanly? Checks names, case clashes, long paths, Mac clutter and the dirty flag. Reads the volume only; with plan it writes a NEW local file holding a fix batch (never overwrites).", props: &[VOL, ("plan", "string", "Local file path to write the fix plan to; it must not exist yet. Run its lines with the batch tool.")], required: &["volume"] },
-    Tool { name: "get", kind: Kind::Read, description: "Copy a file off the volume to the Mac. Reads the volume only, but it writes a NEW local file: it never overwrites local_path.", props: &[VOL, ("path", "string", "NTFS file path, starting with /."), ("local_path", "string", "Local destination file; it must not exist yet.")], required: &["volume", "path", "local_path"] },
+    Tool { name: "windows_ready", kind: Kind::Local, description: "Will Windows open this drive cleanly? Checks names, case clashes, long paths, Mac clutter and the dirty flag. Reads the volume only; with plan it writes a NEW local file holding a fix batch (never overwrites).", props: &[VOL, ("plan", "string", "Local file path to write the fix plan to; it must not exist yet. Run its lines with the batch tool.")], required: &["volume"] },
+    Tool { name: "get", kind: Kind::Local, description: "Copy a file off the volume to the Mac. Reads the volume only, but it writes a NEW local file: it never overwrites local_path.", props: &[VOL, ("path", "string", "NTFS file path, starting with /."), ("local_path", "string", "Local destination file; it must not exist yet.")], required: &["volume", "path", "local_path"] },
     Tool { name: "help", kind: Kind::Read, description: "Every ntfs-ai command as data: arguments, flags, and whether it writes.", props: &[], required: &[] },
     Tool { name: "put", kind: W, description: "Copy a local file onto the volume, then verify it. Never overwrites.", props: &[VOL, ("local_path", "string", "Local file to copy in."), ("path", "string", "NTFS destination path, starting with /.")], required: &["volume", "local_path", "path"] },
     Tool { name: "mkdir", kind: W, description: "Make one folder.", props: &[VOL, ("path", "string", "NTFS folder path to create, starting with /.")], required: &["volume", "path"] },
@@ -103,6 +106,7 @@ fn tool_json(t: &Tool) -> Value {
     }
     let annotations = match t.kind {
         Kind::Read => json!({"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}),
+        Kind::Local => json!({"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}),
         Kind::Write { destructive, idempotent } => json!({"readOnlyHint": false, "destructiveHint": destructive, "idempotentHint": idempotent, "openWorldHint": false}),
     };
     json!({
@@ -127,15 +131,17 @@ struct TempBatch(PathBuf);
 
 impl Drop for TempBatch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = as_invoker(&self.0, || std::fs::remove_file(&self.0));
     }
 }
 
-fn temp_batch(lines: &str) -> Result<TempBatch, String> {
+fn temp_batch(dir: &Path, lines: &str) -> Result<TempBatch, String> {
     static N: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let path = std::env::temp_dir().join(format!("ntfs-ai-mcp-batch-{}-{}-{}.txt", std::process::id(), nanos, N.fetch_add(1, Ordering::Relaxed)));
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| format!("could not write the batch file: {e}"))?;
+    let path = dir.join(format!("ntfs-ai-mcp-batch-{}-{}-{}.txt", std::process::id(), nanos, N.fetch_add(1, Ordering::Relaxed)));
+    let mut f = as_invoker(&path, || std::fs::OpenOptions::new().write(true).create_new(true).open(&path))
+        .and_then(|f| Ok(f?))
+        .map_err(|e| format!("could not write the batch file: {e}"))?;
     let guard = TempBatch(path);
     f.write_all(lines.as_bytes()).map_err(|e| format!("could not write the batch file: {e}"))?;
     Ok(guard)
@@ -180,7 +186,7 @@ fn build(t: &Tool, args: &Map<String, Value>) -> Result<(Vec<String>, Option<Tem
             if GLOBAL_FLAGS.contains(&s.as_str()) {
                 return Err(format!("{}: \"{name}\" cannot be {s}; the command line would take it for a flag", t.name));
             }
-            if matches!(*name, "volume" | "local_path" | "plan") && s.starts_with('-') {
+            if matches!(*name, "volume" | "local_path" | "plan" | "path" | "from" | "to") && s.starts_with('-') {
                 return Err(format!("{}: \"{name}\" cannot start with -; use an absolute path", t.name));
             }
         }
@@ -234,12 +240,16 @@ fn build(t: &Tool, args: &Map<String, Value>) -> Result<(Vec<String>, Option<Tem
             if flags.is_empty() {
                 return Err("attrib: flags must hold at least one of +h -h +r -r +s -s".into());
             }
+            // Any other word could be one of the CLI's own options, such as --allow-device.
+            if let Some(f) = flags.iter().find(|f| !matches!(f.as_str(), "+h" | "-h" | "+r" | "-r" | "+s" | "-s")) {
+                return Err(format!("attrib: {f} is not one of +h -h +r -r +s -s"));
+            }
             argv.extend([req("volume"), req("path")]);
             argv.extend(flags);
         }
         "label" => argv.extend([req("volume"), req("label")]),
         "batch" => {
-            let file = temp_batch(&req("lines"))?;
+            let file = temp_batch(&std::env::temp_dir(), &req("lines"))?;
             argv.extend([req("volume"), file.0.to_string_lossy().into_owned()]);
             temp = Some(file);
         }
@@ -413,5 +423,52 @@ mod tests {
         assert!(build(mkdir, &a(json!({"volume": "/x.img"}))).is_err());
         assert!(build(mkdir, &a(json!({"volume": "/x.img", "path": "--dry-run"}))).is_err());
         assert!(build(mkdir, &a(json!({"volume": "/x.img", "path": "/A", "dryrun": false}))).is_err());
+    }
+
+    #[test]
+    fn a_tool_that_writes_a_local_file_does_not_claim_to_be_read_only() {
+        for t in TOOLS {
+            let j = tool_json(t);
+            let read_only = !matches!(t.kind, Kind::Write { .. }) && !matches!(t.name, "get" | "windows_ready");
+            assert_eq!(j["annotations"]["readOnlyHint"], json!(read_only), "{}", t.name);
+            // These two change nothing on the volume, so there is nothing to run dry.
+            if matches!(t.name, "get" | "windows_ready") {
+                assert!(j["inputSchema"]["properties"].get("dry_run").is_none() && j["annotations"]["destructiveHint"] == json!(false), "{}", t.name);
+            }
+        }
+        let get = TOOLS.iter().find(|t| t.name == "get").unwrap();
+        let args = json!({"volume": "/x.img", "path": "/A", "local_path": "/tmp/a"});
+        assert_eq!(build(get, args.as_object().unwrap()).unwrap().0, ["--json", "get", "/x.img", "/A", "/tmp/a"]);
+    }
+
+    #[test]
+    fn root_keeps_a_batch_as_the_user() {
+        let root = crate::invoker::sys::PretendRoot::new("mcp");
+        let batch = temp_batch(&root.0, "mkdir /A\n").unwrap();
+        let path = batch.0.clone();
+        assert_eq!(root.open(|| std::fs::read_to_string(&path)).unwrap(), "mkdir /A\n");
+        drop(batch);
+        assert!(!root.open(|| path.exists()), "the batch file is left behind");
+    }
+
+    #[test]
+    fn only_the_six_attribute_flags_reach_the_command_line() {
+        let attrib = TOOLS.iter().find(|t| t.name == "attrib").unwrap();
+        let argv = |flags: &str| build(attrib, json!({"volume": "/dev/disk4s1", "path": "/A", "flags": flags}).as_object().unwrap()).map(|b| b.0);
+        assert_eq!(argv("+h  -r\t+s").unwrap(), ["--json", "--dry-run", "attrib", "/dev/disk4s1", "/A", "+h", "-r", "+s"]);
+        assert_eq!(argv("-h +r -s").unwrap()[5..], ["-h", "+r", "-s"]);
+        for bad in ["+h --allow-device", "--expect-serial 1A2B3C4D5E6F7081 +h", "--json", "-l", "+x", "h", "/etc", "+hr", "", " "] {
+            assert!(argv(bad).is_err(), "{bad:?} reached the command line");
+        }
+    }
+
+    #[test]
+    fn a_path_on_the_volume_cannot_be_an_option() {
+        let build = |name: &str, v: Value| build(TOOLS.iter().find(|t| t.name == name).unwrap(), v.as_object().unwrap());
+        assert!(build("find", json!({"volume": "/x.img", "path": "--type"})).is_err());
+        assert!(build("touch", json!({"volume": "/x.img", "path": "--created", "mtime": 1})).is_err());
+        assert!(build("mv", json!({"volume": "/x.img", "from": "-a", "to": "/b"})).is_err());
+        assert!(build("mv", json!({"volume": "/x.img", "from": "/a", "to": "-b"})).is_err());
+        assert!(build("label", json!({"volume": "/x.img", "label": "-OLD-"})).is_ok(), "a label may start with a dash");
     }
 }

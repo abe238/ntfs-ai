@@ -20,10 +20,10 @@ use std::process::{Command, Stdio};
 const DISKUTIL: &str = "/usr/sbin/diskutil";
 
 /// Called from main's `run` before the volume-based commands; `None` means not ours.
-pub fn dispatch(args: &[String], write: bool) -> Option<BoxResult<()>> {
+pub fn dispatch(args: &[String], write: bool, dry_run: bool, expect: Option<&str>) -> Option<BoxResult<()>> {
     match args[0].as_str() {
         "drives" => Some(if args.len() == 1 { drives() } else { Err("drives takes no arguments; see --help".into()) }),
-        "open" => Some(open(&args[1..], write)),
+        "open" => Some(open(&args[1..], write, dry_run, expect)),
         "admin" => Some(admin::run(&args[1..])),
         "autostart" => Some(autostart(&args[1..])),
         _ => None,
@@ -92,7 +92,7 @@ fn is_protected(dev: &str, label: &str, serial: &Serial) -> bool {
         Serial::Known(s) => s.clone(),
         _ => String::new(),
     };
-    crate::check_not_protected(dev, &crate::Identity { label: label.to_string(), serial }).is_err()
+    crate::check_not_protected(dev, &crate::Identity { label: label.to_string(), serial, uuid: None }).is_err()
 }
 
 fn list_mac() -> BoxResult<Vec<Entry>> {
@@ -250,13 +250,13 @@ fn target(dev_arg: &str, cmd: &str) -> BoxResult<Target> {
 impl Target {
     /// Refuse before any prompt. The serial is usually root-only, so serial entries are
     /// checked again by the step itself.
-    fn refuse_protected(&self) -> BoxResult<()> {
+    fn refuse_protected(&self, write: bool) -> BoxResult<()> {
         let serial = crate::boot_serial(&self.dev).unwrap_or_default();
-        crate::check_not_protected(&self.dev, &crate::Identity { label: self.label.clone(), serial })
+        crate::check_protected(&self.dev, &crate::Identity { label: self.label.clone(), serial, uuid: None }, write).map(drop)
     }
 }
 
-fn open(args: &[String], write: bool) -> BoxResult<()> {
+fn open(args: &[String], write: bool, dry_run: bool, expect: Option<&str>) -> BoxResult<()> {
     if !cfg!(target_os = "macos") {
         return Err("open is for macOS; on Linux the kernel mounts NTFS itself (use `ntfs-ai mount`)".into());
     }
@@ -264,22 +264,28 @@ fn open(args: &[String], write: bool) -> BoxResult<()> {
         admin::answer(root_helper(&args[1..], write));
         return Ok(());
     }
-    let [dev_arg] = args else { return Err("usage: ntfs-ai open <device> [--write], for example ntfs-ai open /dev/disk4s1".into()) };
+    let [dev_arg] = args else { return Err("usage: ntfs-ai open <device> [--write] [--expect-serial <serial>], for example ntfs-ai open /dev/disk4s1".into()) };
     if dev_arg.starts_with("--") {
         return Err(format!("unknown option {dev_arg}; see --help").into());
     }
+    if dry_run {
+        return Err(admin::coded("invalid_args", "open has no --dry-run: it opens the drive for real; nothing was opened".into()));
+    }
+    if let Some(s) = expect.filter(|s| !valid_serial(s)) {
+        return Err(admin::coded("invalid_args", format!("--expect-serial takes 16 hex digits, not {s:?}")));
+    }
     let t = target(dev_arg, "open")?;
-    t.refuse_protected()?;
+    t.refuse_protected(write)?;
     admin::refuse_open_in_ntfs_ai(&t.dev)?;
     let (dev, what) = (&t.dev, t.shown());
 
     let mut user = user_from_uid(unsafe { libc::getuid() })?;
     let mp = if admin::can_open(dev, write) {
         user.home = crate::user_home().to_string_lossy().into_owned();
-        mount_step(dev, &user, write)?
+        mount_step(dev, &user, write, expect)?
     } else {
         let exe = std::env::current_exe()?.canonicalize()?.to_string_lossy().into_owned();
-        let shell = helper_command(&HelperArgs { exe: &exe, dev, user: &user.name, uid: user.uid, gid: user.gid, home: &user.home, write })?;
+        let shell = helper_command(&HelperArgs { exe: &exe, dev, user: &user.name, uid: user.uid, gid: user.gid, home: &user.home, write }, expect)?;
         let prompt = format!("ntfs-ai needs your password to open the Windows drive \"{what}\" in Finder.");
         admin::elevate(&shell, &prompt, dev, "the drive was not opened")?.entry
     };
@@ -317,6 +323,22 @@ fn helper_user(args: &[String]) -> BoxResult<User> {
     Ok(user)
 }
 
+/// The serial number the user side was given, if any.
+fn helper_serial(args: &[String]) -> BoxResult<Option<String>> {
+    args.iter().any(|a| a == "--serial").then(|| flag_value(args, "--serial")).transpose()
+}
+
+/// Is this the drive the person chose? Disk numbers are used again, and the password dialog can
+/// stay up for as long as it likes.
+fn expected(dev: &str, id: &crate::Identity, expect: Option<&str>) -> BoxResult<()> {
+    match expect {
+        Some(s) if !s.eq_ignore_ascii_case(&id.serial) => {
+            Err(admin::coded("serial_mismatch", format!("{dev} is now another drive (label \"{}\", serial {}, not {s}); nothing was opened", id.label, id.serial)))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Runs as root, started by the password dialog. Hidden: the arguments are our own.
 fn root_helper(args: &[String], write: bool) -> BoxResult<admin::Answer> {
     let dev = args.first().cloned().ok_or("missing device")?;
@@ -324,16 +346,19 @@ fn root_helper(args: &[String], write: bool) -> BoxResult<admin::Answer> {
         return Err(format!("{dev} is not a /dev/diskNsM partition").into());
     }
     let user = helper_user(args)?;
-    Ok(admin::Answer { entry: mount_step(&dev, &user, write)?, messages: Vec::new() })
+    let serial = helper_serial(args)?;
+    Ok(admin::Answer { entry: mount_step(&dev, &user, write, serial.as_deref())?, messages: Vec::new() })
 }
 
 /// Take macOS's own mount away and serve `dev` from a separate process; returns the mount
-/// point. Runs as root, or as the user when the device is theirs (an attached image).
-fn mount_step(dev: &str, user: &User, write: bool) -> BoxResult<String> {
+/// point. Runs as root, or as the user when the device is theirs (an attached image). `expect`:
+/// the serial number of the drive that was asked for. Without it, the drive found first is the one.
+fn mount_step(dev: &str, user: &User, write: bool, expect: Option<&str>) -> BoxResult<String> {
     use std::os::unix::process::CommandExt;
     crate::ux::preflight(dev)?;
-    let id = crate::identity(dev)?;
-    crate::check_not_protected(dev, &id)?;
+    let mut id = crate::identity(dev)?;
+    expected(dev, &id, expect)?;
+    id.uuid = crate::check_protected(dev, &id, write)?;
     let dir = if unsafe { libc::geteuid() } == 0 { PathBuf::from("/Volumes") } else { PathBuf::from(&user.home).join("NTFS") };
     let mp = dir.join(volume_dir_name(&id.label)).to_string_lossy().into_owned();
     if admin::mounts().iter().any(|m| admin::same_path(&m.on, &mp) && m.from != dev) {
@@ -359,8 +384,8 @@ fn mount_step(dev: &str, user: &User, write: bool) -> BoxResult<String> {
         };
         format!("{why}{note}").into()
     };
-    if let Err(e) = admin::still_allowed(dev, &id) {
-        return Err(restore(e.to_string()));
+    if let Err(e) = crate::still_allowed(dev, &id, write) {
+        return Err(admin::coded(crate::ux::error_code(e.as_ref()), restore(e.to_string()).to_string()));
     }
     if write {
         // Say why here, with the fix. macOS lets nobody look this far while it has the mount.
@@ -371,7 +396,7 @@ fn mount_step(dev: &str, user: &User, write: bool) -> BoxResult<String> {
 
     let mut cmd = Command::new(std::env::current_exe()?);
     if write {
-        cmd.args(["--allow-device", "--expect-serial", &id.serial, "--write"]);
+        crate::with_seen_uuid(&mut cmd, &id).args(["--allow-device", "--expect-serial", &id.serial, "--write"]);
     }
     cmd.args(["mount", dev, &mp]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
     // Its own session, so it keeps running after this helper and the dialog's shell exit.
@@ -570,6 +595,17 @@ fn autostart_run() -> BoxResult<()> {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_drive_under_the_same_name_is_refused() {
+        let id = crate::Identity { label: "OLD PC".into(), serial: "1A2B3C4D5E6F7081".into(), uuid: None };
+        assert!(expected("/dev/disk4s1", &id, None).is_ok() && expected("/dev/disk4s1", &id, Some("1a2b3c4d5e6f7081")).is_ok());
+        let e = expected("/dev/disk4s1", &id, Some("0000000000000001")).unwrap_err();
+        assert_eq!(crate::ux::error_code(e.as_ref()), "serial_mismatch");
+        let words = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(helper_serial(&words("/dev/disk4s1 --home /x --serial 1A2B3C4D5E6F7081")).unwrap().unwrap(), "1A2B3C4D5E6F7081");
+        assert!(helper_serial(&words("/dev/disk4s1 --home /x")).unwrap().is_none() && helper_serial(&words("/dev/disk4s1 --serial")).is_err());
+    }
 
     #[test]
     fn root_installs_and_removes_autostart_as_the_user() {

@@ -45,7 +45,7 @@ pub const COMMANDS: &[Command] = &[
     c("undo", "<volume>", W, true, "reverse the last batch on this volume, where it can be reversed"),
     c("format", "<image-or-device>", &["--label <label>", "--cluster <bytes>", "--force", "--erase <device>", "--dry-run", "--allow-device"], true, "make a new, empty NTFS volume (erases the target)"),
     c("drives", "", &[], false, "list attached NTFS partitions (macOS, needs sudo)"),
-    c("open", "<drive>", &["--write"], false, "open a drive in Finder in one step (macOS)"),
+    c("open", "<drive>", &["--write", "--expect-serial <serial>"], false, "open a drive in Finder in one step (macOS)"),
     c("autostart", "install|uninstall|status", &[], false, "a LaunchAgent that offers `ntfs-ai open` when an NTFS drive is plugged in (macOS)"),
     c("demo", "[path]", &[], false, "make a small sample NTFS image to try commands on"),
     c("uninstall", "", &["--dry-run"], false, "remove what ntfs-ai created on this account"),

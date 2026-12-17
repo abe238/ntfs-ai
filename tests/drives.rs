@@ -65,17 +65,19 @@ fn device_names_are_validated_and_normalized() {
 #[test]
 fn osascript_text_survives_hostile_paths_and_labels() {
     let exe = "/Users/o'brien/My \"Tools\"/ntfs-ai";
-    let cmd = helper_command(&HelperArgs { exe, dev: "/dev/disk4s1", user: "o.brien", uid: 501, gid: 20, home: "/Users/o'brien", write: true }).unwrap();
+    let cmd = helper_command(&HelperArgs { exe, dev: "/dev/disk4s1", user: "o.brien", uid: 501, gid: 20, home: "/Users/o'brien", write: true }, Some("1A2B3C4D5E6F7081")).unwrap();
     assert_eq!(
         cmd,
-        "'/Users/o'\\''brien/My \"Tools\"/ntfs-ai' open --root-helper '/dev/disk4s1' --user 'o.brien' --uid 501 --gid 20 --home '/Users/o'\\''brien' --write"
+        "'/Users/o'\\''brien/My \"Tools\"/ntfs-ai' open --root-helper '/dev/disk4s1' --user 'o.brien' --uid 501 --gid 20 --home '/Users/o'\\''brien' --write --serial 1A2B3C4D5E6F7081"
     );
     let script = admin_osascript(&cmd, "ntfs-ai needs your password to open the Windows drive \"A\\B\" in Finder.");
     assert!(script.starts_with(r#"do shell script "'/Users/o'\\''brien/My"#), "{script}");
     assert!(script.contains("My \\\"Tools\\\""));
     assert!(script.contains("with prompt \"ntfs-ai needs your password to open the Windows drive \\\"A\\\\B\\\" in Finder.\" with administrator privileges"));
     // refuses anything that is not a plain partition or user name
-    let mk = |dev: &str, user: &str| helper_command(&HelperArgs { exe, dev, user, uid: 1, gid: 1, home: "/", write: false });
+    let mk = |dev: &str, user: &str| helper_command(&HelperArgs { exe, dev, user, uid: 1, gid: 1, home: "/", write: false }, None);
+    assert!(helper_command(&HelperArgs { exe, dev: "/dev/disk4s1", user: "u", uid: 1, gid: 1, home: "/", write: false }, Some("1; id")).is_err());
+    assert!(mk("/dev/disk4s1", "u").unwrap().ends_with("--home '/'"));
     assert!(mk("/dev/disk4s1; reboot", "u").is_err());
     assert!(mk("/dev/disk4s1", "u; reboot").is_err());
     assert_eq!(sh_quote("a b"), "'a b'");

@@ -15,8 +15,8 @@ public enum Talk: Hashable {
     case askChange, askFinish, finishLater, askUndo(Int)
     case trouble(Trouble)
     case inUse(String?, Step), notConfirmed, changeAfterReplug, pulledBefore, cutOff
-    case finished, undone(Int?), undoPartly
-    case wrongDrive, cannotTellDrive
+    case finished, maybeFinished, undone(Int?), undoPartly
+    case wrongDrive, cannotTellDrive, listUnclear
     case failed(Step)
 }
 
@@ -163,6 +163,8 @@ public struct Card: Equatable {
             var c = card(.open, "The save is finished", nil, Choice("Open", .open), eject)
             c.more = [Choice("Change files...", .askChange)]
             return c
+        case .maybeFinished:
+            return card(.attention, "It may not be finished", "ntfs-ai got no clear answer. Check this drive before you use it again.", Choice("Check this drive", .check), eject)
         case .undone(let n):
             return card(.open, n.map { $0 == 1 ? "1 change undone" : "\($0) changes undone" } ?? "Changes undone", nil, Choice("Open", .open), eject)
         case .undoPartly:
@@ -171,6 +173,9 @@ public struct Card: Equatable {
             return card(.attention, "This isn't the same drive", "ntfs-ai stopped and changed nothing.", Choice("OK", .dismiss), nil, details: true)
         case .cannotTellDrive:
             return card(.attention, "Not safe to change", "ntfs-ai couldn't read this drive's ID, so it won't change anything on it. You can still look at your files.", look, eject)
+        case .listUnclear:
+            return card(.attention, "This drive may be protected",
+                        "Your list of protected drives has an entry ntfs-ai can't compare with this drive, so it won't change anything on it. You can still look at your files. Details says how to fix the list.", look, eject, details: true)
         case .failed(let s):
             switch s {
             case .open, .change: return card(.attention, "It didn't open", "Try once more. If it still won't open, try another cable or port.", Choice("Try again", s == .open ? .open : .askChange), eject, details: true)
@@ -246,6 +251,8 @@ public extension Talk {
         case "dirty": return s == .eject ? .notConfirmed : .trouble(.needsWindows)
         case "busy": return .inUse(appUsing(f.message), s)
         case "serial_mismatch": return .wrongDrive
+        // A listed drive comes without a fix; with one, it is the list that has to be put right.
+        case "protected" where f.fix != nil: return .listUnclear
         case "undo_incomplete": return .undoPartly
         default: return .failed(s)
         }
@@ -262,6 +269,18 @@ public extension Talk {
         }
     }
 
+    /// After `repair`: the state the drive was found in once the save was finished.
+    static func afterRepair(_ state: DriveState?) -> Talk {
+        switch state {
+        case .ok: return .finished
+        case nil: return .maybeFinished
+        case .dirty, .journalPending: return .trouble(.needsWindows)
+        case .hibernated: return .trouble(.asleep)
+        case .bitlocker: return .trouble(.locked)
+        case .problems: return .trouble(.damaged)
+        }
+    }
+
     /// macOS says "... dissented by PID 12 (Finder)". The name is the useful part.
     static func appUsing(_ said: String) -> String? {
         guard let r = said.range(of: #"PID \d+ \([^()]+\)"#, options: .regularExpression),
@@ -270,6 +289,28 @@ public extension Talk {
         let last = name.split(separator: "/").last.map(String.init) ?? String(name)
         return last == "kernel" ? nil : last
     }
+}
+
+/// Is the Full Disk Access switch on? Found out by opening a file only such a program may open.
+public enum SwitchState: Equatable {
+    case on, off, unknown
+    public static func from(opened: Bool, errno e: Int32) -> SwitchState {
+        if opened { return .on }
+        return e == EPERM ? .off : .unknown      // any other answer says nothing about the switch
+    }
+}
+
+/// Is `device` being ejected along with another part of its disk? `ejecting` are the plug keys of
+/// the drives with an eject under way.
+public func leavesWithAnEject(_ device: String, ejecting: [String]) -> Bool {
+    /// "/dev/disk4" for "/dev/disk4s1|OLD PC".
+    func disk(_ s: String) -> Substring? {
+        guard s.hasPrefix("/dev/disk") else { return nil }
+        let number = s.dropFirst(9).prefix { $0.isNumber }
+        return number.isEmpty ? nil : number
+    }
+    guard let mine = disk(device) else { return false }
+    return ejecting.contains { disk($0) == mine }
 }
 
 // MARK: Words that belong to no drive

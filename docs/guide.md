@@ -110,7 +110,7 @@ without the how-to-fix line) and `fix` when there is one. Codes:
 | `journal_pending` | the Windows journal holds unfinished work (`fix`: chkdsk) |
 | `bitlocker` | a BitLocker drive; unlock it in Windows |
 | `full_disk_access` | macOS blocked the disk; give ntfs-ai, or the terminal you run it in, Full Disk Access |
-| `protected` | the drive is on `~/.config/ntfs-ai/protected-volumes` |
+| `protected` | the drive is on `~/.config/ntfs-ai/protected-volumes`; with a `fix`, the list has a UUID that cannot be compared with this drive |
 | `serial_mismatch` | `--expect-serial` (or an undo file) names a different volume |
 | `mounted` | the device is mounted; unmount it first |
 | `busy` | another ntfs-ai command or mount holds the volume |
