@@ -86,3 +86,12 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
 15. `read_nonresident_range` (src/read.rs): clusters next to each other on the disk are read in one
    request instead of one 4 KB read per cluster. Copying a file off a USB stick ran at about half
    the stick's read speed.
+16. Renames, moves and rmdir (src/write.rs, tests in src/test_rename_names.rs). A rename that moves a
+   name to another place in the index now swaps it in one write when both places are in the same
+   node, and otherwise puts the new entry in before it takes the old one out; it used to take the
+   old one out first, and a drive pulled between the two left the file in no folder. A move that
+   could not drop the old name no longer takes the new one back out when the old one is already
+   gone, and a name whose record could not be changed gets its index entry back. The 8.3 alias
+   (patch 2) goes only after every check that can refuse, and a move onto the same file's own name
+   leaves it. Renaming a file by its alias renames the long name; it used to leave only a DOS name.
+   A replacing rename that changes only capitals renames, where it did nothing.

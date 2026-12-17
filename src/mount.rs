@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use fs_ntfs::facade::{FileType, Filesystem};
+use fs_ntfs::facade::{Attr, FileType, Filesystem};
 use crate::invoker::as_invoker;
 use nfsserve::nfs::{fattr3, fileid3, filename3, ftype3, nfspath3, nfsstat3, nfstime3, sattr3, set_size3, set_mtime, specdata3};
 use nfsserve::tcp::{NFSTcp, NFSTcpListener};
@@ -45,6 +45,8 @@ type BoxResult<T> = Result<T, Box<dyn std::error::Error>>;
 const ROOT: u64 = 5;
 /// Ids at and above this are Finder's in-memory files, never on the drive.
 const VIRTUAL: u64 = 1 << 62;
+/// The most one in-memory file may hold. Larger is refused as too big.
+const VIRTUAL_MAX: u64 = 1 << 30;
 
 /// Names Finder and Spotlight write for their own use. They stay in memory.
 fn is_mac_clutter(name: &str) -> bool {
@@ -149,12 +151,16 @@ fn err(e: impl std::fmt::Display) -> nfsstat3 {
     }
 }
 
+fn is_dir(a: &Attr) -> bool {
+    a.mode & 0o170000 == 0o040000 // a junction too, whose file_type is its own
+}
+
 fn time(sec: i64, nsec: u32) -> nfstime3 {
     nfstime3 { seconds: sec.max(0) as u32, nseconds: nsec }
 }
 
 impl NtfsNfs {
-    fn attr_of(&self, id: u64, a: &fs_ntfs::facade::Attr) -> fattr3 {
+    fn attr_of(&self, id: u64, a: &Attr) -> fattr3 {
         let dir = a.file_type == FileType::Directory;
         let mode = if dir { 0o755 } else if self.writable { 0o644 } else { 0o444 };
         fattr3 {
@@ -284,6 +290,142 @@ impl NtfsNfs {
         fs_ntfs::write::write_at(Path::new(&st.dev), path, offset, data).map_err(err)?;
         Ok(())
     }
+
+    /// The file or folder at `path`, or None if nothing has that name.
+    fn look(st: &State, path: &str) -> Result<Option<Attr>, nfsstat3> {
+        match st.fs.stat(path).map_err(err) {
+            Ok(a) => Ok(Some(a)),
+            Err(nfsstat3::NFS3ERR_NOENT) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Rename record `id` from `dir`/`from` to `to_dir`/`to`, where nothing is
+    /// in the way, and every path known for it and for what is inside it.
+    fn move_name(st: &mut State, id: u64, (dir, from): (&str, &str), (to_dir, to): (&str, &str)) -> Result<(), fs_ntfs::error::Error> {
+        let (vol, old, new) = (Path::new(&st.dev), join(dir, from), join(to_dir, to));
+        #[cfg(test)]
+        tests::fail_move(&new)?;
+        let res = if dir == to_dir { fs_ntfs::write::rename(vol, &old, to) } else { fs_ntfs::write::move_to(vol, &old, to_dir, to) };
+        if let Err(e) = res {
+            // The last step, the folder's new time, can fail with the rename done.
+            let at = |path: &str| st.fs.stat(path).is_ok_and(|a| a.file_record_number == id);
+            if at(&old) || !at(&new) {
+                return Err(e);
+            }
+            eprintln!("ntfs-ai mount: {old} is now {new}, but: {e}");
+        }
+        st.paths.insert(id, new.clone());
+        // Keep every id under the old path pointing at its new path.
+        let prefix = format!("{old}/");
+        for p in st.paths.values_mut() {
+            if let Some(rest) = p.strip_prefix(&prefix) {
+                *p = format!("{new}/{rest}");
+            }
+        }
+        Ok(())
+    }
+
+    /// A free name in folder `dir` to stand in for `name` there. As long as
+    /// `name`, since a small file that fills its record has no room for a longer.
+    fn spare_name(st: &State, dir: &str, what: &str, name: &str) -> Result<String, nfsstat3> {
+        let len = name.encode_utf16().count();
+        for n in 0..1000 {
+            let (stem, n) = (format!(".ntfs-ai-{what}-{}-", std::process::id()), n.to_string());
+            let spare = match len.checked_sub(n.len()) {
+                Some(room) => format!("{stem:-<room$.room$}{n}"),
+                None => stem + &n,
+            };
+            if Self::look(st, &join(dir, &spare))?.is_none() {
+                return Ok(spare);
+            }
+        }
+        Err(nfsstat3::NFS3ERR_EXIST)
+    }
+
+    /// What a rename to `path` would replace, refused if it may not be.
+    fn replaceable(st: &State, path: &str, by_dir: bool) -> Result<Option<Attr>, nfsstat3> {
+        let Some(a) = Self::look(st, path)? else { return Ok(None) };
+        match (by_dir, is_dir(&a)) {
+            (false, true) => Err(nfsstat3::NFS3ERR_ISDIR),
+            (true, false) => Err(nfsstat3::NFS3ERR_NOTDIR),
+            (true, true) if st.fs.read_dir(path).map_err(err)?.iter().any(|e| e.name != "." && e.name != "..") => Err(nfsstat3::NFS3ERR_NOTEMPTY),
+            _ => Ok(Some(a)),
+        }
+    }
+
+    /// Rename record `id` to `to_dir`/`to`, replacing `target`, what
+    /// [`Self::replaceable`] found there. The target is set aside, not removed,
+    /// until the new file has its name, and put back if it does not get it.
+    fn move_over(&self, st: &mut State, id: u64, from: (&str, &str), (to_dir, to): (&str, &str), target: Option<Attr>) -> Result<(), nfsstat3> {
+        let Some(target) = target else {
+            return Self::move_name(st, id, from, (to_dir, to)).map_err(err);
+        };
+        let new = join(to_dir, to);
+        let aside = Self::spare_name(st, to_dir, "old", to)?;
+        let kept = join(to_dir, &aside);
+        Self::move_name(st, target.file_record_number, (to_dir, to), (to_dir, &aside)).map_err(err)?;
+        if let Err(e) = Self::move_name(st, id, from, (to_dir, to)) {
+            if let Err(back) = Self::move_name(st, target.file_record_number, (to_dir, &aside), (to_dir, to)) {
+                eprintln!("ntfs-ai mount: renaming {} to {new} failed, and the file that was {new} is now {kept}: {back}", join(from.0, from.1));
+                self.broken.store(true, Ordering::Relaxed);
+            }
+            return Err(err(e));
+        }
+        if let Err(e) = Self::remove_name(st, &kept, &target) {
+            eprintln!("ntfs-ai mount: {new} was replaced, but the file it replaced is still there as {kept}: {e}");
+            self.broken.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Remove the name `path` of the file or folder `a`. A file with another
+    /// name (a hard link) lives on, and its id goes on working by that name.
+    fn remove_name(st: &mut State, path: &str, a: &Attr) -> Result<(), fs_ntfs::facade::Error> {
+        let id = a.file_record_number;
+        let mut others = Vec::new();
+        if a.link_count > 1 {
+            const DOS: u8 = 2; // the 8.3 alias of another name
+            others.extend(st.paths.get(&id).cloned());
+            for n in fs_ntfs::write::read_file_names(Path::new(&st.dev), path).unwrap_or_default() {
+                if n.namespace != DOS {
+                    others.extend(st.paths.get(&(n.parent_reference & 0xFFFF_FFFF_FFFF)).map(|dir| join(dir, &n.name)));
+                }
+            }
+            // No path to trim it by may be known once this one is gone.
+            if let Some(&size) = st.logical.get(&id) {
+                st.fs.truncate(path, size)?;
+            }
+        }
+        st.fs.remove(path)?;
+        st.paths.remove(&id);
+        st.logical.remove(&id);
+        if let Some(other) = others.into_iter().find(|p| st.fs.stat(p).is_ok_and(|a| a.file_record_number == id)) {
+            st.paths.insert(id, other);
+        }
+        Ok(())
+    }
+
+    /// Write `data` to a new file in folder `dir`, under a name that stands in for `to`.
+    fn write_spare(st: &State, dir: &str, to: &str, data: &[u8]) -> Result<(u64, String), nfsstat3> {
+        let name = Self::spare_name(st, dir, "partial", to)?;
+        let path = join(dir, &name);
+        st.fs.create_file(dir, &name).map_err(err)?;
+        let written = if data.is_empty() { Ok(()) } else { st.fs.write_file_contents(&path, data).map(drop) };
+        match written.and_then(|()| st.fs.stat(&path)) {
+            Ok(a) => Ok((a.file_record_number, name)),
+            Err(e) => {
+                Self::drop_spare(st, &path);
+                Err(err(e))
+            }
+        }
+    }
+
+    fn drop_spare(st: &State, path: &str) {
+        if let Err(e) = st.fs.remove(path) {
+            eprintln!("ntfs-ai mount: {path} is left over and can be deleted: {e}");
+        }
+    }
 }
 
 #[async_trait]
@@ -345,6 +487,9 @@ impl NFSFileSystem for NtfsNfs {
         let mut st = self.st.lock().unwrap();
         if let Some(v) = st.virt.get_mut(&id) {
             if let set_size3::size(n) = setattr.size {
+                if n > VIRTUAL_MAX {
+                    return Err(nfsstat3::NFS3ERR_FBIG);
+                }
                 v.data.resize(n as usize, 0);
             }
             let v = st.virt.get(&id).unwrap();
@@ -414,7 +559,7 @@ impl NFSFileSystem for NtfsNfs {
     async fn write(&self, id: fileid3, offset: u64, data: &[u8]) -> Result<fattr3, nfsstat3> {
         let mut st = self.st.lock().unwrap();
         if let Some(v) = st.virt.get_mut(&id) {
-            let end = offset as usize + data.len();
+            let end = offset.checked_add(data.len() as u64).filter(|end| *end <= VIRTUAL_MAX).ok_or(nfsstat3::NFS3ERR_FBIG)? as usize;
             if v.data.len() < end {
                 v.data.resize(end, 0);
             }
@@ -517,14 +662,7 @@ impl NFSFileSystem for NtfsNfs {
         let dir = Self::path(&st, dirid)?;
         let path = join(&dir, &name);
         let a = st.fs.stat(&path).map_err(err)?;
-        if a.file_type == FileType::Directory {
-            st.fs.rmdir(&path).map_err(err)?;
-        } else {
-            st.fs.unlink(&path).map_err(err)?;
-        }
-        st.paths.remove(&a.file_record_number);
-        st.logical.remove(&a.file_record_number);
-        Ok(())
+        Self::remove_name(&mut st, &path, &a).map_err(err)
     }
 
     async fn rename(&self, from_dirid: fileid3, from_filename: &filename3, to_dirid: fileid3, to_filename: &filename3) -> Result<(), nfsstat3> {
@@ -533,7 +671,7 @@ impl NFSFileSystem for NtfsNfs {
         if is_mac_clutter(&from) || from_dirid >= VIRTUAL {
             let id = Self::find_virtual(&st, from_dirid, &from).ok_or(nfsstat3::NFS3ERR_NOENT)?;
             if is_mac_clutter(&to) || to_dirid >= VIRTUAL {
-                if let Some(old) = Self::find_virtual(&st, to_dirid, &to) {
+                if let Some(old) = Self::find_virtual(&st, to_dirid, &to).filter(|old| *old != id) {
                     st.virt.remove(&old);
                 }
                 let v = st.virt.get_mut(&id).unwrap();
@@ -543,18 +681,23 @@ impl NFSFileSystem for NtfsNfs {
             }
             // An in-memory file given a real name: write it to the drive.
             self.rw()?;
+            if st.virt[&id].dir {
+                return Err(nfsstat3::NFS3ERR_NOTSUPP); // what is inside it would be lost
+            }
             windows_name(&to)?;
-            let data = st.virt.remove(&id).map(|v| v.data).unwrap_or_default();
             let dir = Self::path(&st, to_dirid)?;
-            let path = join(&dir, &to);
-            if st.fs.stat(&path).is_ok() {
-                st.fs.unlink(&path).map_err(err)?;
+            let target = Self::replaceable(&st, &join(&dir, &to), false)?;
+            let was = target.as_ref().map(|a| a.file_record_number);
+            let (new_id, spare) = Self::write_spare(&st, &dir, &to, &st.virt[&id].data)?;
+            if let Err(e) = self.move_over(&mut st, new_id, (&dir, &spare), (&dir, &to), target) {
+                // The data is still in memory, so this copy goes, unless the
+                // file it was to replace could not be put back.
+                if Self::look(&st, &join(&dir, &to)).is_ok_and(|a| a.map(|a| a.file_record_number) == was) {
+                    Self::drop_spare(&st, &join(&dir, &spare));
+                }
+                return Err(e);
             }
-            st.fs.create_file(&dir, &to).map_err(err)?;
-            if !data.is_empty() {
-                st.fs.write_file_contents(&path, &data).map_err(err)?;
-            }
-            self.stat(&mut st, &path)?;
+            st.virt.remove(&id);
             return Ok(());
         }
         self.rw()?;
@@ -565,35 +708,27 @@ impl NFSFileSystem for NtfsNfs {
         let to_dir = Self::path(&st, to_dirid)?;
         let old = join(&from_dir, &from);
         let new = join(&to_dir, &to);
+        let a = st.fs.stat(&old).map_err(err)?;
         if old == new {
             return Ok(());
         }
         windows_name(&to)?;
+        let (id, from, to) = (a.file_record_number, (from_dir.as_str(), from.as_str()), (to_dir.as_str(), to.as_str()));
+        if Self::look(&st, &new)?.is_some_and(|t| t.file_record_number == id) {
+            // The same name in other capitals, or another name (a hard link) of
+            // the same file, which POSIX rename leaves as it is. The engine
+            // tells them apart, by Windows' own table of capitals.
+            if from_dir != to_dir {
+                return Ok(());
+            }
+            return match Self::move_name(&mut st, id, from, to) {
+                Err(e) if e.kind() == fs_ntfs::error::Kind::Exists => Ok(()),
+                r => r.map_err(err),
+            };
+        }
         // NFS rename replaces an existing target, as POSIX rename does.
-        if let Ok(a) = st.fs.stat(&new) {
-            if a.file_type == FileType::Directory {
-                st.fs.rmdir(&new).map_err(err)?;
-            } else {
-                st.fs.unlink(&new).map_err(err)?;
-            }
-            st.paths.remove(&a.file_record_number);
-            st.logical.remove(&a.file_record_number);
-        }
-        if from_dir == to_dir {
-            st.fs.rename(&old, &to).map_err(err)?;
-        } else {
-            st.fs.move_to(&old, &to_dir, &to).map_err(err)?;
-        }
-        // Keep every id under the old path pointing at its new path.
-        let prefix = format!("{old}/");
-        for p in st.paths.values_mut() {
-            if *p == old {
-                *p = new.clone();
-            } else if let Some(rest) = p.strip_prefix(&prefix) {
-                *p = format!("{new}/{rest}");
-            }
-        }
-        Ok(())
+        let target = Self::replaceable(&st, &new, is_dir(&a))?;
+        self.move_over(&mut st, id, from, to, target)
     }
 
     async fn readdir(&self, dirid: fileid3, start_after: fileid3, max_entries: usize) -> Result<ReadDirResult, nfsstat3> {
@@ -879,5 +1014,344 @@ mod tests {
         assert!(make_mount_point(&other).unwrap().0);
         std::fs::remove_dir(&other).unwrap();
         assert!(root.calls().is_empty());
+    }
+
+    thread_local! {
+        /// How many of the next renames on the drive work, then how many fail.
+        static FAIL: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+    }
+
+    pub(super) fn fail_move(to: &str) -> Result<(), fs_ntfs::error::Error> {
+        match FAIL.get() {
+            (0, 0) => Ok(()),
+            (0, n) => {
+                FAIL.set((0, n - 1));
+                Err(fs_ntfs::error::Error::io(format!("injected failure of a rename to {to}")))
+            }
+            (n, m) => {
+                FAIL.set((n - 1, m));
+                Ok(())
+            }
+        }
+    }
+
+    /// A server over a small volume of its own, called as the NFS client calls it.
+    struct Vol {
+        nfs: NtfsNfs,
+        image: PathBuf,
+        rt: tokio::runtime::Runtime,
+    }
+
+    impl Drop for Vol {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.image);
+        }
+    }
+
+    type Nfs<T> = Result<T, nfsstat3>;
+
+    fn vol(name: &str) -> Vol {
+        const SIZE: u64 = 16 << 20;
+        let image = std::env::temp_dir().join(format!("ntfs-ai-mount-{}-{name}.img", std::process::id()));
+        File::create(&image).unwrap().set_len(SIZE).unwrap();
+        let mut io = fs_ntfs::fsck::PathIo::open(&image).unwrap();
+        fs_ntfs::mkfs::format_filesystem(&mut io, SIZE, 4096, 1024, Some("T"), Some(1)).unwrap();
+        drop(io);
+        let dev = image.to_str().unwrap().to_string();
+        let state = State {
+            fs: Filesystem::mount_rw(&dev).unwrap(),
+            dev,
+            paths: HashMap::from([(ROOT, "/".to_string())]),
+            virt: BTreeMap::new(),
+            next_virt: 0,
+            logical: HashMap::new(),
+            last_write: std::time::Instant::now(),
+        };
+        let nfs = NtfsNfs { st: Arc::new(Mutex::new(state)), writable: true, uid: 0, gid: 0, broken: AtomicBool::new(false), secret: 0 };
+        Vol { nfs, image, rt: tokio::runtime::Builder::new_current_thread().build().unwrap() }
+    }
+
+    fn f(name: &str) -> filename3 {
+        name.as_bytes().into()
+    }
+
+    impl Vol {
+        fn id(&self, dir: u64, name: &str) -> Nfs<u64> {
+            self.rt.block_on(self.nfs.lookup(dir, &f(name)))
+        }
+        fn file(&self, dir: u64, name: &str, data: &[u8]) -> u64 {
+            let id = self.rt.block_on(self.nfs.create(dir, &f(name), sattr3::default())).unwrap().0;
+            if !data.is_empty() {
+                self.rt.block_on(self.nfs.write(id, 0, data)).unwrap();
+            }
+            id
+        }
+        fn dir(&self, dir: u64, name: &str) -> u64 {
+            self.rt.block_on(self.nfs.mkdir(dir, &f(name))).unwrap().0
+        }
+        fn mv(&self, from: u64, old: &str, to: u64, new: &str) -> Nfs<()> {
+            self.rt.block_on(self.nfs.rename(from, &f(old), to, &f(new)))
+        }
+        fn rm(&self, dir: u64, name: &str) -> Nfs<()> {
+            self.rt.block_on(self.nfs.remove(dir, &f(name)))
+        }
+        fn read(&self, id: u64) -> Nfs<Vec<u8>> {
+            self.rt.block_on(self.nfs.read(id, 0, 1 << 20)).map(|r| r.0)
+        }
+        fn link(&self, old: &str, dir: &str, name: &str) {
+            let dev = self.nfs.st.lock().unwrap().dev.clone();
+            fs_ntfs::write::link(Path::new(&dev), old, dir, name).unwrap();
+        }
+        /// What is stored in a folder, each name once, as it is spelled on the drive.
+        fn ls(&self, dir: &str) -> Vec<String> {
+            let mut l: Vec<_> = self.nfs.st.lock().unwrap().fs.read_dir(dir).unwrap().into_iter().map(|e| e.name).filter(|n| n != "." && n != "..").collect();
+            l.retain(|n| !n.starts_with('$'));
+            l.sort();
+            l
+        }
+        #[track_caller]
+        fn clean(&self) {
+            let mut io = fs_ntfs::block_io::PathIo::open_ro(&self.image).unwrap();
+            let r = fs_ntfs::fsck::check_io(&mut io).unwrap();
+            assert!(r.findings.is_empty(), "{:?}", r.findings);
+        }
+        fn broken(&self) -> bool {
+            self.nfs.broken.load(Ordering::Relaxed)
+        }
+    }
+
+    #[test]
+    fn a_rename_that_changes_only_capitals_keeps_the_file() {
+        let v = vol("case");
+        let a = v.file(ROOT, "photo.jpg", b"hello");
+        v.mv(ROOT, "photo.jpg", ROOT, "Photo.jpg").unwrap();
+        assert_eq!(v.ls("/"), ["Photo.jpg"]);
+        assert_eq!(v.id(ROOT, "Photo.jpg").unwrap(), a);
+        assert_eq!(v.read(a).unwrap(), b"hello");
+        // A folder, empty or not, and what is inside it by its old id.
+        let empty = v.dir(ROOT, "empty");
+        v.mv(ROOT, "empty", ROOT, "Empty").unwrap();
+        assert_eq!(v.id(ROOT, "Empty").unwrap(), empty);
+        let d = v.dir(ROOT, "trip");
+        let b = v.file(d, "b.txt", b"inside");
+        v.mv(ROOT, "trip", ROOT, "TRIP").unwrap();
+        assert_eq!(v.read(b).unwrap(), b"inside");
+        // Letters beyond ASCII, as Windows folds them.
+        let e = v.file(ROOT, "\u{e9}t\u{e9}.txt", b"summer");
+        v.mv(ROOT, "\u{e9}t\u{e9}.txt", ROOT, "\u{c9}T\u{c9}.txt").unwrap();
+        assert_eq!(v.read(e).unwrap(), b"summer");
+        assert_eq!(v.ls("/"), ["Empty", "Photo.jpg", "TRIP", "\u{c9}T\u{c9}.txt"]);
+        v.clean();
+    }
+
+    #[test]
+    fn a_rename_of_one_hard_link_onto_another_changes_nothing() {
+        let v = vol("links");
+        let a = v.file(ROOT, "a.txt", b"shared");
+        let d = v.dir(ROOT, "d");
+        v.link("/a.txt", "/", "b.txt");
+        v.link("/a.txt", "/", "longer.txt");
+        v.link("/a.txt", "/d", "c.txt");
+        for (dir, to) in [(ROOT, "b.txt"), (ROOT, "longer.txt"), (d, "c.txt")] {
+            v.mv(ROOT, "a.txt", dir, to).unwrap();
+            assert_eq!(v.id(dir, to).unwrap(), a);
+        }
+        assert_eq!(v.ls("/"), ["a.txt", "b.txt", "d", "longer.txt"]);
+        assert_eq!(v.ls("/d"), ["c.txt"]);
+        assert_eq!(v.read(a).unwrap(), b"shared");
+        v.clean();
+    }
+
+    #[test]
+    fn removing_one_hard_link_keeps_the_file_open_by_the_other() {
+        let v = vol("rm-link");
+        let a = v.file(ROOT, "a.txt", b"");
+        // Larger than a small file, so space is reserved ahead of it.
+        let data = vec![7u8; 200_000];
+        v.rt.block_on(v.nfs.write(a, 0, &data)).unwrap();
+        v.rt.block_on(v.nfs.write(a, data.len() as u64, &data)).unwrap();
+        let d = v.dir(ROOT, "d");
+        v.link("/a.txt", "/d", "b.txt");
+        v.link("/a.txt", "/", "c.txt");
+        v.rm(ROOT, "a.txt").unwrap();
+        assert_eq!(v.rt.block_on(v.nfs.getattr(a)).unwrap().size, 400_000);
+        assert_eq!(v.id(d, "b.txt").unwrap(), a);
+        v.rm(d, "b.txt").unwrap();
+        assert_eq!(v.read(a).unwrap().len(), 400_000);
+        // Replacing one name by a rename keeps the other too.
+        v.link("/c.txt", "/d", "b.txt");
+        v.file(ROOT, "new", b"new");
+        v.mv(ROOT, "new", d, "b.txt").unwrap();
+        assert_eq!(v.read(a).unwrap().len(), 400_000);
+        v.nfs.st.lock().unwrap().trim();
+        assert_eq!(v.nfs.st.lock().unwrap().fs.stat("/c.txt").unwrap().size, 400_000);
+        v.rm(ROOT, "c.txt").unwrap();
+        assert!(matches!(v.read(a), Err(nfsstat3::NFS3ERR_STALE)));
+        v.clean();
+    }
+
+    #[test]
+    fn a_refused_rename_keeps_the_target() {
+        let v = vol("refused");
+        let a = v.file(ROOT, "a.txt", b"first");
+        let b = v.file(ROOT, "b.txt", b"second");
+        let d = v.dir(ROOT, "d");
+        let full = v.dir(ROOT, "full");
+        v.file(full, "x", b"x");
+        assert!(matches!(v.mv(ROOT, "gone", ROOT, "b.txt"), Err(nfsstat3::NFS3ERR_NOENT)));
+        assert!(matches!(v.mv(ROOT, "a.txt", ROOT, "d"), Err(nfsstat3::NFS3ERR_ISDIR)));
+        assert!(matches!(v.mv(ROOT, "d", ROOT, "a.txt"), Err(nfsstat3::NFS3ERR_NOTDIR)));
+        assert!(matches!(v.mv(ROOT, "d", ROOT, "full"), Err(nfsstat3::NFS3ERR_NOTEMPTY)));
+        // The move itself is refused, after the target was set aside.
+        let inside = v.dir(d, "inside");
+        assert!(matches!(v.mv(ROOT, "d", d, "inside"), Err(nfsstat3::NFS3ERR_INVAL)));
+        assert_eq!(v.id(d, "inside").unwrap(), inside);
+        assert_eq!(v.ls("/d"), ["inside"]);
+        assert_eq!(v.ls("/"), ["a.txt", "b.txt", "d", "full"]);
+        assert_eq!((v.read(a).unwrap(), v.read(b).unwrap()), (b"first".to_vec(), b"second".to_vec()));
+        assert!(!v.broken());
+        v.clean();
+    }
+
+    /// The target is set aside, then the move fails, and then putting it back too.
+    #[test]
+    fn a_move_that_fails_puts_the_target_back_or_keeps_both() {
+        for from_memory in [false, true] {
+            let v = vol("inject");
+            let tmp = v.dir(ROOT, ".TemporaryItems");
+            let dir = if from_memory { tmp } else { ROOT };
+            let a = v.file(dir, "a.txt", b"first");
+            let b = v.file(ROOT, "b.txt", b"second");
+            let d = v.dir(ROOT, "d");
+            let e = v.dir(d, "e");
+            let sorted = |extra: &str| {
+                let mut l = vec!["a.txt".to_string(), "b.txt".into(), "d".into()];
+                l.retain(|n| !(from_memory && n == "a.txt") && (extra.is_empty() || n != "b.txt"));
+                l
+            };
+            FAIL.set((1, 1));
+            assert!(v.mv(dir, "a.txt", ROOT, "b.txt").is_err());
+            assert_eq!(v.id(ROOT, "b.txt").unwrap(), b);
+            assert_eq!((v.read(a).unwrap(), v.read(b).unwrap()), (b"first".to_vec(), b"second".to_vec()));
+            assert_eq!(v.ls("/"), sorted(""));
+            assert!(!v.broken());
+            v.clean();
+            if !from_memory {
+                // Folders.
+                v.dir(ROOT, "e");
+                FAIL.set((1, 1));
+                assert!(v.mv(ROOT, "e", d, "e").is_err());
+                assert_eq!(v.id(d, "e").unwrap(), e);
+                v.rm(ROOT, "e").unwrap();
+            }
+
+            FAIL.set((1, 2));
+            assert!(v.mv(dir, "a.txt", ROOT, "b.txt").is_err());
+            assert!(v.broken());
+            // Both are there, each still open by its id.
+            assert_eq!((v.read(a).unwrap(), v.read(b).unwrap()), (b"first".to_vec(), b"second".to_vec()));
+            let left = v.ls("/");
+            assert_eq!(left.iter().filter(|n| n.starts_with(".ntf")).count(), if from_memory { 2 } else { 1 }, "{left:?}");
+            assert!(sorted("aside").iter().all(|n| left.contains(n)), "{left:?}");
+            v.clean();
+        }
+    }
+
+    #[test]
+    fn a_rename_replaces_a_file_or_an_empty_folder() {
+        let v = vol("replace");
+        let d = v.dir(ROOT, "d");
+        for (dir, name) in [(ROOT, "b.txt"), (d, "b.txt")] {
+            let a = v.file(ROOT, "a.txt", b"first");
+            let b = v.file(dir, name, b"second");
+            v.mv(ROOT, "a.txt", dir, name).unwrap();
+            assert_eq!(v.id(dir, name).unwrap(), a);
+            assert_eq!(v.read(a).unwrap(), b"first");
+            assert!(matches!(v.read(b), Err(nfsstat3::NFS3ERR_STALE)));
+        }
+        let e = v.dir(ROOT, "e");
+        let x = v.file(e, "x", b"x");
+        v.mv(ROOT, "e", d, "e").unwrap();
+        v.dir(ROOT, "e2");
+        v.mv(d, "e", ROOT, "e2").unwrap();
+        assert_eq!(v.read(x).unwrap(), b"x");
+        assert_eq!(v.ls("/"), ["b.txt", "d", "e2"]);
+        assert_eq!(v.ls("/d"), ["b.txt"]);
+        v.clean();
+    }
+
+    #[test]
+    fn a_file_saved_through_a_folder_in_memory_lands_whole_or_not_at_all() {
+        let v = vol("virtual");
+        let tmp = v.dir(ROOT, ".TemporaryItems");
+        let old = v.file(ROOT, "doc.txt", b"old text");
+        v.file(tmp, "doc.txt", b"new text");
+        v.mv(tmp, "doc.txt", ROOT, "doc.txt").unwrap();
+        let id = v.id(ROOT, "doc.txt").unwrap();
+        assert_eq!(v.read(id).unwrap(), b"new text");
+        assert!(id == old || v.read(old).is_err());
+        assert!(v.id(tmp, "doc.txt").is_err());
+        // Refused: the file in memory and the one on the drive both stay.
+        v.dir(ROOT, "folder");
+        let again = v.file(tmp, "again", b"more");
+        assert!(matches!(v.mv(tmp, "again", ROOT, "folder"), Err(nfsstat3::NFS3ERR_ISDIR)));
+        assert!(v.mv(tmp, "again", ROOT, "bad?").is_err());
+        assert_eq!(v.read(again).unwrap(), b"more");
+        // No room for it.
+        let big = v.file(tmp, "big", &vec![1u8; 20 << 20]);
+        assert!(v.mv(tmp, "big", ROOT, "doc.txt").is_err());
+        assert_eq!(v.read(id).unwrap(), b"new text");
+        assert_eq!(v.read(big).unwrap().len(), 1 << 20);
+        // A folder in memory would lose what is in it.
+        let dir = v.dir(tmp, "sub");
+        assert!(matches!(v.mv(tmp, "sub", ROOT, "sub"), Err(nfsstat3::NFS3ERR_NOTSUPP)));
+        assert!(v.rt.block_on(v.nfs.getattr(dir)).is_ok());
+        assert_eq!(v.ls("/"), ["doc.txt", "folder"]);
+        // Onto itself.
+        v.mv(tmp, "again", tmp, "again").unwrap();
+        assert_eq!(v.read(again).unwrap(), b"more");
+        v.clean();
+    }
+
+    /// A small file lives in its record beside its name, so a longer name, even
+    /// for a moment, may not fit.
+    #[test]
+    fn a_small_file_that_fills_its_record_can_be_replaced() {
+        let v = vol("full-record");
+        let tmp = v.dir(ROOT, ".TemporaryItems");
+        for size in [640, 680, 700, 716, 740, 748] {
+            for name in ["a", "ab.c", &"n".repeat(60)] {
+                let source = "s".repeat(name.len());
+                v.file(ROOT, name, &vec![1; size]);
+                v.file(ROOT, &source, &vec![2; size]);
+                v.mv(ROOT, &source, ROOT, name).unwrap_or_else(|e| panic!("{size} bytes onto {name}: {e:?}"));
+                v.file(tmp, "x", &vec![3; size]);
+                v.mv(tmp, "x", ROOT, name).unwrap_or_else(|e| panic!("{size} bytes from memory onto {name}: {e:?}"));
+                assert_eq!(v.ls("/"), [name]);
+                assert_eq!(v.read(v.id(ROOT, name).unwrap()).unwrap(), vec![3; size]);
+                // The source's own new name may still not fit: refused, with both kept.
+                v.file(ROOT, "s", &vec![2; size]);
+                let moved = v.mv(ROOT, "s", ROOT, name).is_ok();
+                assert_eq!(v.ls("/").len(), if moved { 1 } else { 2 });
+                assert_eq!(v.read(v.id(ROOT, name).unwrap()).unwrap(), vec![if moved { 2 } else { 3 }; size]);
+                assert!(!v.broken());
+                let _ = v.rm(ROOT, "s");
+                v.rm(ROOT, name).unwrap();
+            }
+        }
+        v.clean();
+    }
+
+    #[test]
+    fn a_file_in_memory_has_a_size_limit() {
+        let v = vol("cap");
+        let tmp = v.dir(ROOT, ".TemporaryItems");
+        let a = v.file(tmp, "a", b"data");
+        for at in [1 << 40, u64::MAX - 1] {
+            assert!(matches!(v.rt.block_on(v.nfs.write(a, at, b"xy")), Err(nfsstat3::NFS3ERR_FBIG)));
+            let size = sattr3 { size: set_size3::size(at), ..Default::default() };
+            assert!(matches!(v.rt.block_on(v.nfs.setattr(a, size)), Err(nfsstat3::NFS3ERR_FBIG)));
+        }
+        assert_eq!(v.read(a).unwrap(), b"data");
     }
 }

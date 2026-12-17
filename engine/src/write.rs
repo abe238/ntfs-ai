@@ -2181,13 +2181,12 @@ fn rename_into_new_index_slot_io<T: BlockIo + ?Sized>(
     )
 }
 
-/// Take `old_entry` -- the parent's entry for `old` -- out of the parent's
-/// index, insert `new_entry` for `new` wherever it sorts, then rename the
-/// file's own `$FILE_NAME` with `rename_file`. Shared by a same-length
-/// rename that moves to another slot and a rename to another length in a
-/// directory with INDX blocks (#466, #474).
+/// Put `new_entry` for `new` in the parent's index in place of `old_entry`,
+/// its entry for `old`, then rename the file's own `$FILE_NAME` with
+/// `rename_file`. Shared by a same-length rename that moves to another slot
+/// and a rename to another length in a directory with INDX blocks (#466, #474).
 ///
-/// Each step is undone when a later one fails, and when an undo fails too,
+/// When `rename_file` fails the index is put back, and when that fails too,
 /// the error names what the volume is left holding. Either entry may come
 /// from an interior node; both are inserted as a leaf holds them, since the
 /// child VCN stays with the place the old entry is taken from.
@@ -2204,42 +2203,13 @@ fn move_index_entry_io<T: BlockIo + ?Sized>(
 ) -> Result<(), Error> {
     let old_entry = &index_io::entry_as_leaf(old_entry);
     let new_entry = &index_io::entry_as_leaf(new_entry);
-    remove_parent_index_entry_io(io, parent_rec, file_rec, old).map_err(|e| {
-        e.map_message(|m| {
-            format!(
-                "renaming '{old}' to '{new}' moves its entry to another place in the directory \
-                 index, and taking it out of its present place failed: {m}"
-            )
-        })
-    })?;
-
-    let overflows = parent_index_overflows_io(io, parent_rec)?;
-    if let Err(e) = insert_entry_in_parent_io(io, parent_rec, overflows, new_entry, new) {
-        let undo = parent_index_overflows_io(io, parent_rec).and_then(|overflows| {
-            insert_entry_in_parent_io(io, parent_rec, overflows, old_entry, old)
-        });
-        return Err(match undo {
-            Ok(()) => e.map_message(|m| {
-                format!(
-                    "inserting the entry under '{new}' failed ({m}); the entry was put back, so \
-                     the file is still '{old}'"
-                )
-            }),
-            Err(ue) => e.map_message(|m| {
-                format!(
-                    "inserting the entry under '{new}' failed ({m}), and putting the entry for \
-                     '{old}' back failed too ({ue}): the directory no longer lists the file, \
-                     record {file_rec} — run chkdsk"
-                )
-            }),
-        });
-    }
-
+    reindex_name_io(
+        io, parent_rec, file_rec, old, old_entry, new, new_entry, false,
+    )?;
     if let Err(e) = rename_file(io) {
-        let undo = remove_parent_index_entry_io(io, parent_rec, file_rec, new).and_then(|()| {
-            let overflows = parent_index_overflows_io(io, parent_rec)?;
-            insert_entry_in_parent_io(io, parent_rec, overflows, old_entry, old)
-        });
+        let undo = reindex_name_io(
+            io, parent_rec, file_rec, new, new_entry, old, old_entry, false,
+        );
         return Err(match undo {
             Ok(()) => e.map_message(|m| {
                 format!(
@@ -2250,13 +2220,150 @@ fn move_index_entry_io<T: BlockIo + ?Sized>(
             Err(ue) => e.map_message(|m| {
                 format!(
                     "renaming the file's own $FILE_NAME failed ({m}), and putting the directory \
-                     entry back failed too ({ue}): the directory may list neither '{old}' nor \
-                     '{new}' for record {file_rec} — run chkdsk"
+                     entry back failed too ({ue}): the directory may list '{new}' for record \
+                     {file_rec}, whose own $FILE_NAME says '{old}'; run chkdsk"
                 )
             }),
         });
     }
     Ok(())
+}
+
+/// Replace the parent's entry for `from` with `to_entry` for `to`, so that no
+/// write, failed or cut short, leaves the file in neither place: in one write
+/// when the node holding the old entry is the one the new entry goes in, and
+/// otherwise the new entry first, the old one out after it. Taking the old one
+/// out first lost the file when the drive went away between the two.
+/// [MacOS-NTFS-Writer patch 16]
+///
+/// `from` and `to` never collate equal here: such a rename keeps its slot.
+/// A `dry_run` writes nothing and says whether the index has room.
+#[allow(clippy::too_many_arguments)]
+fn reindex_name_io<T: BlockIo + ?Sized>(
+    io: &mut T,
+    parent_rec: u64,
+    file_rec: u64,
+    from: &str,
+    from_entry: &[u8],
+    to: &str,
+    to_entry: &[u8],
+    dry_run: bool,
+) -> Result<(), Error> {
+    let upcase = crate::upcase::UpcaseTable::load_io(io)?;
+    let order = FileNameOrder {
+        basename: to,
+        upcase: Some(&upcase),
+    };
+    let (params, record) = read_mft_record_io(io, parent_rec)?;
+    let flags = index_io::index_root_flags(&record)
+        .ok_or_else(|| missing_index_root(&record, "change a directory's index"))?;
+    let overflows = flags & index_io::IH_FLAG_HAS_SUBNODES != 0;
+    if overflows {
+        let (ia, vcn, mut leaf) = routed_leaf_io(io, parent_rec, &record, &order)?;
+        let held = index_io::find_entry_in_indx_block(&leaf, from, Some(&upcase))?;
+        if held.is_some_and(|e| e.file_record_number == file_rec) {
+            let swap = |block: &mut [u8]| {
+                let entry = index_io::find_entry_in_indx_block(block, from, Some(&upcase))?
+                    .ok_or_else(|| Error::io("race: INDX entry vanished"))?;
+                index_io::remove_index_entry(block, &entry, index_io::BlockKind::IndexAllocation)?;
+                order.insert_into_block(block, to_entry)
+            };
+            let swapped = if dry_run {
+                swap(&mut leaf)
+            } else {
+                idx_block::update_indx_block_io(io, &ia, vcn, swap)
+            };
+            match swapped {
+                Err(e) if e.contains("INDX block has no room") => {}
+                done => return done,
+            }
+        }
+        if dry_run {
+            return insert_routed_entry_io(io, parent_rec, to_entry, &order, true);
+        }
+    } else {
+        let swap = |record: &mut [u8]| {
+            let entry = index_io::find_index_entry(record, from, Some(&upcase))?
+                .filter(|e| e.file_record_number == file_rec)
+                .ok_or_else(|| {
+                    Error::io(format!(
+                        "no index entry for '{from}' in parent record {parent_rec}"
+                    ))
+                })?;
+            index_io::remove_index_entry(record, &entry, index_io::BlockKind::IndexRoot)?;
+            order.insert_into_root(record, to_entry)
+        };
+        let swapped = if dry_run {
+            swap(&mut record.clone())
+        } else {
+            update_mft_record_io(io, parent_rec, swap)
+        };
+        match swapped {
+            Err(e) if e.contains("exceeds record capacity") => {}
+            done => return done,
+        }
+        if dry_run {
+            return promotes_io(io, parent_rec, &params, &record, to_entry, &order);
+        }
+    }
+
+    if let Err(e) = insert_entry_in_parent_io(io, parent_rec, overflows, to_entry, to) {
+        // The entry may have landed although the write was reported failed.
+        if let Ok(Some(_)) = find_existing_entry_record_io(io, parent_rec, to) {
+            let _ = remove_parent_index_entry_io(io, parent_rec, file_rec, to);
+        }
+        return Err(e.map_message(|m| {
+            format!(
+                "inserting the entry under '{to}' failed ({m}); the file is still listed as \
+                 '{from}'"
+            )
+        }));
+    }
+    if let Err(e) = remove_parent_index_entry_io(io, parent_rec, file_rec, from) {
+        // The old entry can be gone although taking it out failed, in the step
+        // that tidies its block: the new one goes only once the old is there.
+        let undo = match find_existing_entry_record_io(io, parent_rec, from) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => parent_index_overflows_io(io, parent_rec).and_then(|overflows| {
+                insert_entry_in_parent_io(io, parent_rec, overflows, from_entry, from)
+            }),
+            Err(e) => Err(e),
+        }
+        .and_then(|()| remove_parent_index_entry_io(io, parent_rec, file_rec, to));
+        return Err(match undo {
+            Ok(()) => e.map_message(|m| {
+                format!(
+                    "taking the entry for '{from}' out of the directory index failed ({m}); the \
+                     file is still '{from}'"
+                )
+            }),
+            Err(ue) => e.map_message(|m| {
+                format!(
+                    "taking the entry for '{from}' out of the directory index failed ({m}), and \
+                     undoing the rename failed too ({ue}): the directory may list record \
+                     {file_rec} as '{from}' and as '{to}'; run chkdsk"
+                )
+            }),
+        });
+    }
+    Ok(())
+}
+
+/// Whether a full resident root `record` could move into an INDX block to take
+/// `entry`, with nothing written. One whose attributes spread over extension
+/// records has more ways to make room than this tries, so it passes.
+fn promotes_io<T: BlockIo + ?Sized>(
+    io: &mut T,
+    parent_rec: u64,
+    params: &crate::mft_io::BootParams,
+    record: &[u8],
+    entry: &[u8],
+    order: &dyn IndexOrder,
+) -> Result<(), Error> {
+    if attr_io::find_attribute(record, AttrType::AttributeList, None).is_some() {
+        return Ok(());
+    }
+    promote_parent_index_io(io, parent_rec, params, entry, order, true)
 }
 
 /// The bytes of `name`'s entry in the parent's index, wherever in the
@@ -8437,8 +8544,6 @@ fn rmdir_unstamped_io<T: BlockIo + ?Sized>(io: &mut T, dir_path: &str) -> Result
             "rmdir: '{dir_path}' is not a directory"
         )));
     }
-    // A folder's 8.3 alias goes with it. [MacOS-NTFS-Writer patch 2]
-    drop_name_partner_io(io, parent_rec, dir_rec, &basename)?;
     remove_dir_record_io(io, parent_rec, dir_rec, &basename, dir_path)
 }
 
@@ -8975,19 +9080,16 @@ fn clear_index_block_bits_of(
     Ok(())
 }
 
-/// Free an empty-directory MFT record and detach its name from
-/// `parent_rec`. Shared by [`rmdir_io`] and the rename-with-replace
-/// path. Emptiness (and a rejection of `$INDEX_ALLOCATION` overflow) is
-/// enforced before any mutation, so a non-empty target leaves the
-/// volume untouched. `display` is the name used in error messages; the
-/// caller must already have verified `dir_rec` is a directory.
-fn remove_dir_record_io<T: BlockIo + ?Sized>(
+/// What removing the directory `dir_rec` gives back: its record as read, its
+/// extension records, and the clusters all of them map.
+type DirStorage = (Vec<u8>, Vec<(u64, Vec<u8>)>, Vec<(u64, u64)>);
+
+/// Work that out, refusing a directory that is not empty. Writes nothing.
+fn empty_dir_storage_io<T: BlockIo + ?Sized>(
     io: &mut T,
-    parent_rec: u64,
     dir_rec: u64,
-    basename: &str,
     display: &str,
-) -> Result<(), Error> {
+) -> Result<DirStorage, Error> {
     let (_, dir_record_bytes) = read_mft_record_io(io, dir_rec)?;
 
     // Emptiness check: $INDEX_ROOT holds only its LAST sentinel, and so
@@ -9050,6 +9152,25 @@ fn remove_dir_record_io<T: BlockIo + ?Sized>(
     for (_, record) in &extensions {
         index_runs.extend(nonresident_runs(record)?);
     }
+    Ok((dir_record_bytes, extensions, index_runs))
+}
+
+/// Free an empty-directory MFT record and detach its name from
+/// `parent_rec`. Shared by [`rmdir_io`] and the rename-with-replace
+/// path. Emptiness (and a rejection of `$INDEX_ALLOCATION` overflow) is
+/// enforced before any mutation, so a non-empty target leaves the
+/// volume untouched. `display` is the name used in error messages; the
+/// caller must already have verified `dir_rec` is a directory.
+fn remove_dir_record_io<T: BlockIo + ?Sized>(
+    io: &mut T,
+    parent_rec: u64,
+    dir_rec: u64,
+    basename: &str,
+    display: &str,
+) -> Result<(), Error> {
+    let (dir_record_bytes, mut extensions, mut index_runs) =
+        empty_dir_storage_io(io, dir_rec, display)?;
+    let partner = name_partner_io(io, parent_rec, dir_rec, basename)?;
 
     // A junction or a directory with an object id leaves the $Extend
     // view indexes with it (#478), and its quota charge leaves its owner
@@ -9057,6 +9178,14 @@ fn remove_dir_record_io<T: BlockIo + ?Sized>(
     let refund = quota_refund_io(io, &dir_record_bytes)?;
     drop_view_index_entries_io(io, dir_rec, &dir_record_bytes)?;
     give_back_quota_io(io, refund)?;
+
+    // A folder's 8.3 alias goes with it, now that nothing is left that can
+    // refuse. It may have held an extension record. [MacOS-NTFS-Writer
+    // patches 2 and 16]
+    if partner.is_some() {
+        drop_name_partner_io(io, parent_rec, dir_rec, basename)?;
+        (_, extensions, index_runs) = empty_dir_storage_io(io, dir_rec, display)?;
+    }
 
     // Remove from parent's index. Parent's index may or may not be
     // overflowed — dispatch like unlink.
@@ -9303,28 +9432,6 @@ pub fn move_to_io<T: BlockIo + ?Sized>(
             return Err(Error::io("move: no way up to the root from the new parent"));
         }
     }
-    if find_existing_entry_record_io(io, new_parent, new_basename)?.is_some_and(|r| r != file_rec) {
-        return Err(Error::exists(format!(
-            "'{new_basename}' already exists in '{new_parent_path}'"
-        )));
-    }
-    // The alias goes; the long name moves alone. [patch 2]
-    drop_name_partner_io(io, old_parent, file_rec, &old_basename)?;
-    let (_, file_record_bytes) = read_mft_record_io(io, file_rec)?;
-    // A long name Windows gave an 8.3 alias is two $FILE_NAMEs, WIN32 and
-    // DOS, both indexed in the old directory. Moving one would leave the
-    // other behind there. A WIN32 name with no alias, which Windows writes
-    // with short names off, moves like any other.
-    let namespace =
-        file_name_namespace_io(io, file_rec, &file_record_bytes, old_parent, &old_basename)?;
-    if namespace == Some(DOS_NAMESPACE)
-        || has_dos_name_io(io, file_rec, &file_record_bytes, old_parent)?
-    {
-        return Err(Error::refused(format!(
-            "move: '{old_path}' has a separate DOS 8.3 name, and a name with one is not yet \
-             moved into another directory"
-        )));
-    }
     match find_existing_entry_record_io(io, new_parent, new_basename)? {
         Some(rec) if rec == file_rec => return Ok(()),
         Some(_) => {
@@ -9334,6 +9441,43 @@ pub fn move_to_io<T: BlockIo + ?Sized>(
         }
         None => {}
     }
+    let partner = name_partner_io(io, old_parent, file_rec, &old_basename)?;
+    // A long name Windows gave an 8.3 alias is two $FILE_NAMEs, WIN32 and
+    // DOS, both indexed in the old directory. Moving one would leave the
+    // other behind there. A WIN32 name with no alias, which Windows writes
+    // with short names off, moves like any other.
+    let namespace =
+        file_name_namespace_io(io, file_rec, &file_record_bytes, old_parent, &old_basename)?;
+    if namespace == Some(DOS_NAMESPACE)
+        || has_dos_name_io(
+            io,
+            file_rec,
+            &file_record_bytes,
+            old_parent,
+            partner.as_deref(),
+        )?
+    {
+        return Err(Error::refused(format!(
+            "move: '{old_path}' has a separate DOS 8.3 name, and a name with one is not yet \
+             moved into another directory"
+        )));
+    }
+    // The alias goes; the long name moves alone. [patch 2] It goes only once
+    // the new directory is known to have room. [patch 16]
+    if partner.is_some() {
+        let upcase = crate::upcase::UpcaseTable::load_io(io)?;
+        let is_dir = crate::mft_io::record_flags(&file_record_bytes) & MFT_FLAG_DIRECTORY != 0;
+        preflight_new_name_io(
+            io,
+            new_parent,
+            &parent_record_bytes,
+            new_basename,
+            is_dir,
+            &upcase,
+        )?;
+        drop_name_partner_io(io, old_parent, file_rec, &old_basename)?;
+    }
+    let (_, file_record_bytes) = read_mft_record_io(io, file_rec)?;
     let namespace = namespace.map_or_else(
         || crate::record_build::fn_namespace_for(new_basename),
         |old| crate::record_build::fn_namespace_after_rename(old, new_basename),
@@ -9351,7 +9495,17 @@ pub fn move_to_io<T: BlockIo + ?Sized>(
     .map_err(|e| e.context(format!("move {old_path}: add the new name")))?;
     if let Err(drop_old) = remove_file_record_io(io, old_parent, file_rec, &old_basename) {
         // Take the new name back out, so the failure leaves the file as it
-        // was rather than with two names.
+        // was rather than with two names -- unless the old one is gone from
+        // its directory, when the new one is all the file has. [patch 16]
+        let kept = find_existing_entry_record_io(io, old_parent, &old_basename);
+        if !matches!(kept, Ok(Some(rec)) if rec == file_rec) {
+            return Err(drop_old.map_message(|m| {
+                format!(
+                    "{m}; '{old_path}' is now '{new_basename}' in '{new_parent_path}', and may \
+                     have its old name too; run chkdsk"
+                )
+            }));
+        }
         return Err(
             match remove_file_record_io(io, new_parent, file_rec, new_basename) {
                 Ok(()) => drop_old,
@@ -9390,23 +9544,39 @@ fn drop_name_partner_io<T: BlockIo + ?Sized>(
     file_rec: u64,
     basename: &str,
 ) -> Result<(), Error> {
+    let Some(partner) = name_partner_io(io, parent_rec, file_rec, basename)? else {
+        return Ok(());
+    };
+    remove_file_record_io(io, parent_rec, file_rec, &partner)
+        .map_err(|e| e.context(format!("drop the other name '{partner}' of '{basename}'")))
+}
+
+/// The other half of a WIN32 + DOS pair `basename` is half of, which
+/// [`drop_name_partner_io`] drops: read, and refused as there, with nothing
+/// written.
+fn name_partner_io<T: BlockIo + ?Sized>(
+    io: &mut T,
+    parent_rec: u64,
+    file_rec: u64,
+    basename: &str,
+) -> Result<Option<String>, Error> {
     let (_, record) = read_mft_record_io(io, file_rec)?;
     let names = file_names_io(io, file_rec, &record)?;
     let in_parent = |n: &&FileNameRecord| n.parent_reference & 0x0000_FFFF_FFFF_FFFF == parent_rec;
     let Some(this) = names.iter().filter(in_parent).find(|n| n.name == basename) else {
-        return Ok(());
+        return Ok(None);
     };
     let partner_ns = match this.namespace {
         WIN32_NAMESPACE => DOS_NAMESPACE,
         DOS_NAMESPACE => WIN32_NAMESPACE,
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
     let Some(partner) = names
         .iter()
         .filter(in_parent)
         .find(|n| n.namespace == partner_ns && n.name != basename)
     else {
-        return Ok(());
+        return Ok(None);
     };
     let links = u16::from_le_bytes([record[0x12], record[0x13]]);
     if links < 2 {
@@ -9415,22 +9585,98 @@ fn drop_name_partner_io<T: BlockIo + ?Sized>(
             partner.name
         )));
     }
-    let partner = partner.name.clone();
-    remove_file_record_io(io, parent_rec, file_rec, &partner)
-        .map_err(|e| e.context(format!("drop the other name '{partner}' of '{basename}'")))
+    Ok(Some(partner.name.clone()))
+}
+
+/// Whether directory `parent_rec`, whose record is `root`, has room for a new
+/// entry `basename`. Writes nothing.
+fn preflight_new_name_io<T: BlockIo + ?Sized>(
+    io: &mut T,
+    parent_rec: u64,
+    root: &[u8],
+    basename: &str,
+    is_dir: bool,
+    upcase: &crate::upcase::UpcaseTable,
+) -> Result<(), Error> {
+    let flags = index_io::index_root_flags(root)
+        .ok_or_else(|| missing_index_root(root, "add a name to a directory"))?;
+    if flags & index_io::IH_FLAG_HAS_SUBNODES != 0 {
+        return preflight_parent_insert_io(io, parent_rec, root, basename, is_dir, upcase);
+    }
+    let entry = index_io::build_file_name_index_entry(0, 0, basename, 0, is_dir)?;
+    let order = FileNameOrder {
+        basename,
+        upcase: Some(upcase),
+    };
+    match order.insert_into_root(&mut root.to_vec(), &entry) {
+        Err(e) if e.contains("exceeds record capacity") => {
+            let params = crate::mft_io::read_boot_params_io(io)?;
+            promotes_io(io, parent_rec, &params, root, &entry, &order)
+        }
+        done => done,
+    }
+}
+
+/// Refuse a rename of `old`, whose other half is `partner`, that cannot be
+/// made, while nothing is written: the new name is taken, or the directory or
+/// the file's record has no room for it. [MacOS-NTFS-Writer patch 16]
+fn preflight_rename_of_pair_io<T: BlockIo + ?Sized>(
+    io: &mut T,
+    parent_rec: u64,
+    file_rec: u64,
+    old: &str,
+    new: &str,
+    partner: &str,
+    upcase: &crate::upcase::UpcaseTable,
+) -> Result<(), Error> {
+    let utf16 = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    let is_new = |s: &str| upcase.cmp_names(&utf16(s), &utf16(new)) == std::cmp::Ordering::Equal;
+    // Its own entry takes the new spelling, or its partner's, which goes, makes room.
+    if is_new(old) || is_new(partner) {
+        return Ok(());
+    }
+    if find_existing_entry_record_io(io, parent_rec, new)?.is_some() {
+        return Err(Error::exists(format!("'{new}' already exists")));
+    }
+    let (_, file) = read_mft_record_io(io, file_rec)?;
+    let is_dir = crate::mft_io::record_flags(&file) & MFT_FLAG_DIRECTORY != 0;
+    let entry = index_io::build_file_name_index_entry(file_rec, 0, new, 0, is_dir)?;
+    let (_, parent) = read_mft_record_io(io, parent_rec)?;
+    let flags = index_io::index_root_flags(&parent)
+        .ok_or_else(|| missing_index_root(&parent, "rename within a directory"))?;
+    let same_length = utf16(old).len() == utf16(new).len();
+    if !same_length
+        || !rename_keeps_index_slot_io(io, parent_rec, &parent, flags, old, new, upcase)?
+    {
+        reindex_name_io(io, parent_rec, file_rec, old, &[], new, &entry, true)?;
+    }
+    if !same_length && attr_io::find_attribute(&file, AttrType::AttributeList, None).is_none() {
+        let seq = crate::mft_io::record_sequence(&parent);
+        let parent_reference = crate::record_build::encode_file_reference(parent_rec, seq);
+        let mut trial = file.clone();
+        if let Some(loc) = find_file_name_attr(&trial, parent_reference, partner) {
+            remove_attribute_at(&mut trial, loc.attr_offset, loc.attr_length)?;
+        }
+        replace_file_name_with_new_name(&mut trial, old, new, parent_reference, 0, is_dir)?;
+    }
+    Ok(())
 }
 
 /// Whether the file holds a DOS 8.3 name in directory `parent_rec`, in its
-/// base record or, through its `$ATTRIBUTE_LIST`, an extension record.
+/// base record or, through its `$ATTRIBUTE_LIST`, an extension record, not
+/// counting `except`.
 fn has_dos_name_io<T: BlockIo + ?Sized>(
     io: &mut T,
     file_rec: u64,
     record: &[u8],
     parent_rec: u64,
+    except: Option<&str>,
 ) -> Result<bool, Error> {
     let names = file_names_io(io, file_rec, record)?;
     Ok(names.iter().any(|n| {
-        n.namespace == DOS_NAMESPACE && n.parent_reference & 0x0000_FFFF_FFFF_FFFF == parent_rec
+        n.namespace == DOS_NAMESPACE
+            && n.parent_reference & 0x0000_FFFF_FFFF_FFFF == parent_rec
+            && Some(n.name.as_str()) != except
     }))
 }
 
@@ -9452,7 +9698,19 @@ fn rename_replace_unstamped_io<T: BlockIo + ?Sized>(
     if old_basename == new_basename {
         return Ok(());
     }
-
+    let partner = name_partner_io(io, parent_rec, file_rec, &old_basename)?;
+    if let Some(long) = &partner {
+        // A file called by its alias is renamed by its long name. Renaming the
+        // alias left the file with nothing but a DOS name, which other systems
+        // do not list. [MacOS-NTFS-Writer patch 16]
+        let (_, record) = read_mft_record_io(io, file_rec)?;
+        if file_name_namespace_io(io, file_rec, &record, parent_rec, &old_basename)?
+            == Some(DOS_NAMESPACE)
+        {
+            let long = format!("{}/{long}", parent_path_of(old_path).trim_end_matches('/'));
+            return rename_replace_unstamped_io(io, &long, new_basename, replace);
+        }
+    }
     let old_u16_len = old_basename.encode_utf16().count();
     let new_u16_len = new_basename.encode_utf16().count();
     let same_length = old_u16_len == new_u16_len;
@@ -9467,12 +9725,29 @@ fn rename_replace_unstamped_io<T: BlockIo + ?Sized>(
             replace_existing_dest_io(io, parent_rec, file_rec, new_basename, same_length)?,
             ReplaceDisposition::NoopSameRecord
         )
+        // The name's own entry, in other capitals, is not another link.
+        && upcase.cmp_names(
+            &old_basename.encode_utf16().collect::<Vec<_>>(),
+            &new_basename.encode_utf16().collect::<Vec<_>>(),
+        ) != std::cmp::Ordering::Equal
     {
         return Ok(());
     }
 
-    // The 8.3 alias of the old long name would be stale. [patch 2]
-    drop_name_partner_io(io, parent_rec, file_rec, &old_basename)?;
+    // The 8.3 alias of the old long name would be stale. [patch 2] It goes
+    // only once nothing is left that can refuse the rename. [patch 16]
+    if let Some(partner) = &partner {
+        preflight_rename_of_pair_io(
+            io,
+            parent_rec,
+            file_rec,
+            &old_basename,
+            new_basename,
+            partner,
+            &upcase,
+        )?;
+        drop_name_partner_io(io, parent_rec, file_rec, &old_basename)?;
+    }
 
     if same_length {
         return rename_same_length_unstamped_io(io, old_path, new_basename);
@@ -10241,7 +10516,45 @@ fn remove_file_record_io<T: BlockIo + ?Sized>(
         give_back_quota_io(io, refund)?;
     }
 
-    remove_parent_index_entry_io(io, parent_rec, file_rec, basename)?;
+    // One of several names keeps its entry at hand, to put back if the record
+    // cannot drop it too. [MacOS-NTFS-Writer patch 16]
+    let entry = if hard_link_count > 1 {
+        let upcase = crate::upcase::UpcaseTable::load_io(io)?;
+        let flags = index_io::index_root_flags(&parent_record_bytes).unwrap_or(0);
+        index_entry_io(io, parent_rec, Some(file_rec), flags, basename, &upcase)?.map(
+            |(node, e)| {
+                index_io::entry_as_leaf(&node[e.record_offset..e.record_offset + e.length])
+            },
+        )
+    } else {
+        None
+    };
+    let put_back = |io: &mut T, e: Error| -> Error {
+        let undo = (|| {
+            let Some(entry) = &entry else { return Ok(()) };
+            let (_, record) = read_mft_record_io(io, file_rec)?;
+            let named = file_names_io(io, file_rec, &record)?.iter().any(|n| {
+                n.name == basename && n.parent_reference & 0x0000_FFFF_FFFF_FFFF == parent_rec
+            });
+            if !named || find_existing_entry_record_io(io, parent_rec, basename)?.is_some() {
+                return Ok(());
+            }
+            let overflows = parent_index_overflows_io(io, parent_rec)?;
+            insert_entry_in_parent_io(io, parent_rec, overflows, entry, basename)
+        })();
+        match undo {
+            Ok(()) => e,
+            Err(ue) => e.map_message(|m| {
+                format!(
+                    "{m}; and putting the entry for '{basename}' back failed too ({ue}); run \
+                     chkdsk"
+                )
+            }),
+        }
+    };
+    if let Err(e) = remove_parent_index_entry_io(io, parent_rec, file_rec, basename) {
+        return Err(put_back(io, e));
+    }
 
     // 1b) If the file has multiple hard links, removing one name must NOT
     //     free the record or its clusters — only drop the matching
@@ -10250,10 +10563,10 @@ fn remove_file_record_io<T: BlockIo + ?Sized>(
     //     `hard_link_count` / `parent_reference` were computed (and the
     //     $FILE_NAME presence verified) in the pre-flight above.
     if let Some(listed) = listed {
-        return listed.commit(io);
+        return listed.commit(io).map_err(|e| put_back(io, e));
     }
     if hard_link_count > 1 {
-        update_mft_record_io(io, file_rec, |record| {
+        let dropped = update_mft_record_io(io, file_rec, |record| {
             let loc = find_file_name_attr(record, parent_reference, basename).ok_or_else(|| {
                 format!("unlink: no $FILE_NAME for '{basename}' under parent {parent_rec}")
             })?;
@@ -10272,8 +10585,8 @@ fn remove_file_record_io<T: BlockIo + ?Sized>(
             let cur = u16::from_le_bytes([record[0x12], record[0x13]]);
             record[0x12..0x14].copy_from_slice(&cur.saturating_sub(1).to_le_bytes());
             Ok(())
-        })?;
-        return Ok(());
+        });
+        return dropped.map_err(|e| put_back(io, e));
     }
 
     // 2) RETIRE THE RECORD FIRST, THEN FREE THE CLUSTERS. This is the
@@ -13454,6 +13767,10 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "test_rename_names.rs"]
+mod rename_names_tests;
 
 #[cfg(test)]
 mod basename_validation_tests {
