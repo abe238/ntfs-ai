@@ -437,6 +437,12 @@ pub(crate) fn mft_proves_not_in_root<T: BlockIo + ?Sized>(
 ) -> Result<bool, Error> {
     let records = crate::mft_bitmap::locate_io(io)?.mft_records();
     let params = crate::mft_io::read_boot_params_io(io)?;
+    // [MacOS-NTFS-Writer patch 21]
+    if records > io.size() / params.file_record_size {
+        return Err(Error::io(format!(
+            "$MFT says it holds {records} records, more than the device has room for"
+        )));
+    }
     let bitmap_len = usize::try_from(records.div_ceil(8))
         .map_err(|_| Error::io("$MFT's bitmap does not fit in memory"))?;
     // A bitmap shorter than $MFT has nothing in use past its end.
@@ -1078,6 +1084,15 @@ pub(crate) fn read_value_from_record<T: BlockIo + ?Sized>(
         return Ok(record[vo..end].to_vec());
     }
 
+    if let (Some(most), Some(declared)) = (longest_value(loc.type_code), loc.non_resident_value_length) {
+        if declared > most {
+            return Err(Error::io(format!(
+                "a {:#x} attribute says its value is {declared} bytes, and {most} is \
+                 the most one holds",
+                loc.type_code
+            )));
+        }
+    }
     let flags = u16::from_le_bytes([
         record[loc.attr_offset + attr_off::FLAGS],
         record[loc.attr_offset + attr_off::FLAGS + 1],
@@ -1386,6 +1401,32 @@ fn bounded_value_length(
         )));
     }
     Ok(declared as usize)
+}
+
+/// The longest value of this kind this crate reads whole, or `None` for the
+/// kinds with no length of their own, which the volume bounds.
+/// [MacOS-NTFS-Writer patch 21]
+fn longest_value(type_code: u32) -> Option<u64> {
+    Some(match AttrType::from_u32(type_code)? {
+        // Windows' own ceilings: 256 KiB of list, 64 KiB of EAs.
+        AttrType::AttributeList => 256 << 10,
+        AttrType::ExtendedAttribute => 64 << 10,
+        // Two ACLs of 64 KiB at most, two SIDs and a header.
+        AttrType::SecurityDescriptor => 256 << 10,
+        // `$AttrDef` gives these less than 1 KiB each, and reparse data is
+        // at most 16 KiB.
+        AttrType::StandardInformation
+        | AttrType::FileName
+        | AttrType::ObjectId
+        | AttrType::VolumeName
+        | AttrType::VolumeInformation
+        | AttrType::ExtendedAttributeInformation
+        | AttrType::ReparsePoint => 64 << 10,
+        AttrType::Data
+        | AttrType::IndexRoot
+        | AttrType::IndexAllocation
+        | AttrType::Bitmap => return None,
+    })
 }
 
 const NONRES_COMPRESSION_UNIT: usize = 0x22;

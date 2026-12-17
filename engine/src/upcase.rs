@@ -71,9 +71,17 @@ impl UpcaseTable {
     /// needs no name collation (and thus no upcase table) — safe even though
     /// collation itself depends on this table.
     pub fn load_io<T: BlockIo + ?Sized>(io: &mut T) -> Result<Self, Error> {
-        let bytes =
-            crate::read::read_attribute_value(io, UPCASE_RECORD_NUMBER, AttrType::Data, None)
-                .map_err(|e| e.context("read $UpCase"))?;
+        // Only the table itself, however long the drive says the value is.
+        // [MacOS-NTFS-Writer patch 21]
+        let bytes = crate::read::read_attribute_range(
+            io,
+            UPCASE_RECORD_NUMBER,
+            AttrType::Data,
+            None,
+            0,
+            UPCASE_BYTES,
+        )
+        .map_err(|e| e.context("read $UpCase"))?;
         if bytes.len() < UPCASE_BYTES {
             return Err(Error::io(format!(
                 "$UpCase value length {} < expected {UPCASE_BYTES}",

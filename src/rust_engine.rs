@@ -4,8 +4,9 @@
 //! Windows state) run before anything here writes.
 
 use crate::invoker::as_invoker;
-use fs_ntfs::block_io::Pin;
+use fs_ntfs::block_io::{BlockIo, Pin};
 use fs_ntfs::facade::{FileType, Filesystem};
+use fs_ntfs::read::nonresident_contiguous_disk_range;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use unicode_normalization::UnicodeNormalization;
@@ -579,21 +580,40 @@ pub fn replay_log(dev: &str, dry_run: bool, serial: &str, undo: Option<&str>) ->
         r.records, r.applied, r.blocks_written
     );
     let mut io = fs_ntfs::block_io::PathIo::open_ro(path)?;
-    // The last planned write to each offset is what must be there now.
-    let mut last = std::collections::BTreeMap::new();
-    for w in &writes {
-        last.insert(w.offset, &w.after);
-    }
+    let last = left_by(writes.iter().map(|w| (w.offset, &w.after[..])));
     for (off, want) in &last {
         let mut got = vec![0u8; want.len()];
         fs_ntfs::block_io::BlockIo::read_exact_at(&mut io, *off, &mut got)?;
-        if &got != *want {
+        if got != *want {
             return Err(format!("after the replay, offset {off} does not hold what the plan wrote; restore with undo-replay").into());
         }
     }
     out!("verified: the volume holds every planned write ({} ranges)", last.len());
     out!("journal now: {}", fs_ntfs::fsck::logfile_state_io(&mut io)?.describe());
     Ok(())
+}
+
+/// What writes made in this order leave on the disk: for every byte, the last
+/// write that covers it, as ranges that do not overlap. Two writes can cover
+/// the same bytes from different offsets, such as a cluster of `$MFTMirr` and
+/// one record in it.
+fn left_by<'a>(writes: impl DoubleEndedIterator<Item = (u64, &'a [u8])>) -> std::collections::BTreeMap<u64, &'a [u8]> {
+    let mut left = std::collections::BTreeMap::<u64, &[u8]>::new();
+    for (off, bytes) in writes.rev() {
+        let end = off + bytes.len() as u64;
+        let mut at = off;
+        while at < end {
+            // Skip what a later write covers, then take up to the next such range.
+            if let Some((&o, b)) = left.range(..=at).next_back().filter(|(&o, b)| o + b.len() as u64 > at) {
+                at = o + b.len() as u64;
+                continue;
+            }
+            let stop = left.range(at..).next().map_or(end, |(&o, _)| o.min(end));
+            left.insert(at, &bytes[(at - off) as usize..(stop - off) as usize]);
+            at = stop;
+        }
+    }
+    left
 }
 
 const UNDO_MAGIC: &[u8] = b"NTFSW-UNDO-1\n";
@@ -642,6 +662,7 @@ pub fn undo_replay(dev: &str, serial: &str, file: &str) -> BoxResult<()> {
     for _ in 0..n {
         let off = u64::from_le_bytes(take(8)?.try_into()?);
         let len = u32::from_le_bytes(take(4)?.try_into()?) as usize;
+        off.checked_add(len as u64).ok_or_else(bad)?;
         let before = take(len)?.to_vec();
         let after = take(len)?.to_vec();
         writes.push((off, before, after));
@@ -649,24 +670,89 @@ pub fn undo_replay(dev: &str, serial: &str, file: &str) -> BoxResult<()> {
     let path = std::path::Path::new(dev);
     let _pin = pin(dev, Some(serial))?;
     let mut io = fs_ntfs::block_io::PathIo::open_rw(path)?;
-    let mut last = std::collections::BTreeMap::new();
-    for (off, _, after) in &writes {
-        last.insert(*off, after);
-    }
-    for (off, want) in &last {
+    put_back(&mut io, &writes, || probe_device_flush(dev))?;
+    out!("restored {} writes; the volume is as it was before the replay", writes.len());
+    Ok(())
+}
+
+/// The writes of [`undo_replay`], inside a write session: a volume that was
+/// clean is marked dirty before the first one, and the mark goes with the last,
+/// so an undo cut off part way leaves the volume asking Windows for a full
+/// check. A volume already marked (a replay leaves that alone) stays marked.
+/// `$Volume`'s record and its mirror copy hold the mark, so they are put back
+/// last, and everything ends byte for byte as it was before the replay.
+fn put_back<T: BlockIo>(io: &mut T, writes: &[(u64, Vec<u8>, Vec<u8>)], probe: impl FnOnce() -> BoxResult<()>) -> BoxResult<()> {
+    for (off, want) in left_by(writes.iter().map(|(off, _, after)| (*off, &after[..]))) {
         let mut got = vec![0u8; want.len()];
-        fs_ntfs::block_io::BlockIo::read_exact_at(&mut io, *off, &mut got)?;
-        if &got != *want {
+        io.read_exact_at(off, &mut got)?;
+        if got != want {
             return Err(format!("offset {off} changed since the replay; nothing written").into());
         }
     }
-    probe_device_flush(dev)?;
-    for (off, before, _) in writes.iter().rev() {
-        fs_ntfs::block_io::BlockIo::write_all_at(&mut io, *off, before)?;
+    probe()?;
+    // Where $Volume's record is: in $MFTMirr first, then in $MFT.
+    let params = fs_ntfs::mft_io::read_boot_params_io(io)?;
+    let size = params.file_record_size;
+    let mut held = Vec::new();
+    if let Ok((mirror, len)) = nonresident_contiguous_disk_range(io, 1, fs_ntfs::attr_io::AttrType::Data, None) {
+        if len >= 4 * size {
+            held.push(mirror + VOLUME_RECORD * size);
+        }
     }
-    fs_ntfs::block_io::BlockIo::sync(&mut io)?;
-    out!("restored {} writes; the volume is as it was before the replay", writes.len());
+    held.push(fs_ntfs::mft_io::mft_record_offset_io(io, &params, VOLUME_RECORD)?);
+    let mut last = Vec::new();
+    for at in held {
+        let mut bytes = vec![0u8; size as usize];
+        io.read_exact_at(at, &mut bytes)?;
+        // Newest first, so the oldest bytes win: the ones from before the replay.
+        for (off, before, _) in writes.iter().rev() {
+            copy_shared(&mut bytes, at, before, *off);
+        }
+        last.push((at, bytes));
+    }
+    if !fs_ntfs::fsck::is_dirty_io(io)? {
+        fs_ntfs::fsck::begin_write_session_io(io)?;
+    }
+    let mut write = || -> Result<(), String> {
+        let mut marked = Vec::new();
+        for (at, bytes) in &last {
+            let mut now = vec![0u8; bytes.len()];
+            io.read_exact_at(*at, &mut now)?;
+            marked.push((*at, now));
+        }
+        for (off, before, _) in writes.iter().rev() {
+            let mut bytes = before.clone();
+            for (at, now) in &marked {
+                copy_shared(&mut bytes, *off, now, *at);
+            }
+            io.write_all_at(*off, &bytes)?;
+        }
+        io.sync()?;
+        for (at, bytes) in &last {
+            io.write_all_at(*at, bytes)?;
+            io.sync()?;
+        }
+        Ok(())
+    };
+    write().map_err(|e| format!("{e}; the undo stopped part way and the volume is marked for a full check: run chkdsk on Windows before writing to it again"))?;
+    if !fs_ntfs::fsck::is_dirty_io(io)? {
+        // The mark is off the disk already; this forgets it in this process.
+        let _ = fs_ntfs::fsck::end_write_session_io(io);
+    }
     Ok(())
+}
+
+/// `$Volume`'s MFT record number.
+const VOLUME_RECORD: u64 = 3;
+
+/// Copy the bytes `from` (at disk offset `from_at`) shares with `to` into it.
+fn copy_shared(to: &mut [u8], to_at: u64, from: &[u8], from_at: u64) {
+    let start = to_at.max(from_at);
+    let end = (to_at + to.len() as u64).min(from_at + from.len() as u64);
+    if start < end {
+        to[(start - to_at) as usize..(end - to_at) as usize]
+            .copy_from_slice(&from[(start - from_at) as usize..(end - from_at) as usize]);
+    }
 }
 
 /// Unix seconds as "YYYY-MM-DD HH:MM" in UTC (civil-from-days, no time zone data).
@@ -752,6 +838,94 @@ mod tests {
         drop(begin_write_session(dev, Some(&wrong)).unwrap());
         end_write_session(dev, true).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A disk in memory that stops taking writes after `left` of them.
+    struct Cut(Vec<u8>, usize);
+
+    impl BlockIo for Cut {
+        fn read_exact_at(&mut self, at: u64, buf: &mut [u8]) -> Result<(), String> {
+            let from = self.0.get(at as usize..at as usize + buf.len()).ok_or("past the end")?;
+            buf.copy_from_slice(from);
+            Ok(())
+        }
+        fn write_all_at(&mut self, at: u64, buf: &[u8]) -> Result<(), String> {
+            self.1 = self.1.checked_sub(1).ok_or("pulled")?;
+            self.0[at as usize..at as usize + buf.len()].copy_from_slice(buf);
+            Ok(())
+        }
+        fn size(&self) -> u64 {
+            self.0.len() as u64
+        }
+    }
+
+    /// An undo cut off at any write leaves the volume marked for a full check,
+    /// and a whole one leaves every byte as it was before the replay. The
+    /// writes overlap, and some cover the record that holds the mark.
+    #[test]
+    fn an_undo_cut_off_part_way_stays_marked() {
+        let _one = ONE_SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        let file = std::env::temp_dir().join(format!("ntfs-ai-undo-{}.img", std::process::id()));
+        let dev = file.to_str().unwrap();
+        File::create(&file).unwrap().set_len(16 << 20).unwrap();
+        crate::extras_write::format(dev, &[], false, false, None).unwrap();
+        let after = std::fs::read(&file).unwrap();
+        let mut io = Cut(after.clone(), 0);
+        let params = fs_ntfs::mft_io::read_boot_params_io(&mut io).unwrap();
+        let record = |io: &mut Cut, n| fs_ntfs::mft_io::mft_record_offset_io(io, &params, n).unwrap();
+        let (volume, root) = (record(&mut io, VOLUME_RECORD), record(&mut io, 5));
+        let free = 12 << 20;
+        // The bytes before the replay, then its writes: a cluster, one record in
+        // it, bytes across the end of the cluster, and $Volume's record.
+        let mut before = after.clone();
+        before[free..free + 5000].fill(0xAB);
+        before[volume as usize + 900] ^= 0xFF;
+        before[root as usize + 900] ^= 0xFF;
+        let (mut now, mut writes) = (before.clone(), Vec::new());
+        let mut write = |at: usize, bytes: &[u8]| {
+            let old = now[at..at + bytes.len()].to_vec();
+            now[at..at + bytes.len()].copy_from_slice(bytes);
+            writes.push((at as u64, old, bytes.to_vec()));
+        };
+        write(volume as usize, &after[volume as usize..][..1024]);
+        write(root as usize, &after[root as usize..][..1024]);
+        write(free, &[7; 4096]);
+        write(free + 1024, &[9; 1024]); // gone again under the last write
+        write(free + 4000, &after[free + 4000..][..1000]);
+        write(free, &after[free..][..4096]);
+        assert!(now == after);
+
+        // A mark that was there before the replay is kept, and nothing refused.
+        let mut dirty = Cut(after.clone(), usize::MAX);
+        fs_ntfs::fsck::set_dirty_io(&mut dirty).unwrap();
+        for (disk, was_dirty) in [(after.clone(), false), (dirty.0, true)] {
+            let mut want = disk.clone();
+            let mut writes = writes.clone();
+            if was_dirty {
+                writes.remove(0);
+            }
+            for (at, old, _) in writes.iter().rev() {
+                want[*at as usize..*at as usize + old.len()].copy_from_slice(old);
+            }
+            for cut in 0.. {
+                let mut io = Cut(disk.clone(), cut);
+                let done = put_back(&mut io, &writes, || Ok(()));
+                if done.is_ok() {
+                    assert!(io.0 == want, "the undo did not put every byte back");
+                    assert_eq!(fs_ntfs::fsck::is_dirty_io(&mut io).unwrap(), was_dirty);
+                    break;
+                }
+                let marked = fs_ntfs::fsck::is_dirty_io(&mut io).unwrap();
+                assert!(marked || io.0 == disk, "cut after {cut} writes: {:?}", done.err());
+            }
+        }
+        // Bytes the replay did not leave: refused, and nothing written.
+        let mut io = Cut(after.clone(), usize::MAX);
+        io.0[free + 4500] ^= 1;
+        let held = io.0.clone();
+        let e = put_back(&mut io, &writes, || Ok(())).unwrap_err().to_string();
+        assert!(e.contains("changed since the replay; nothing written") && io.0 == held, "{e}");
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]

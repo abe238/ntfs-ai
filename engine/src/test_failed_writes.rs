@@ -386,3 +386,12 @@ fn growing_the_mft() {
     let empty = |now: Option<&[u8]>| now.is_none_or(|n| n.is_empty());
     sweep("create that grows $MFT", &dev, |d| create_file_io(d, "/", "f").map(drop), &empty);
 }
+
+/// The create that needs more records than `$MFT:$Bitmap` has bits for.
+/// [MacOS-NTFS-Writer patch 22]
+#[test]
+fn growing_the_bitmap_of_the_mft() {
+    let dev = crate::mft_bitmap::tests::just_before_the_bitmap_grows();
+    let empty = |now: Option<&[u8]>| now.is_none_or(|n| n.is_empty());
+    sweep("create that grows $MFT:$Bitmap", &dev, |d| create_file_io(d, "/", "f").map(drop), &empty);
+}

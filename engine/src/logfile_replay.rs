@@ -553,10 +553,13 @@ struct Block {
     record: Option<u64>,
 }
 
+/// The most bytes of the volume a plan holds. [MacOS-NTFS-Writer patch 20]
+const MAX_PLANNED: usize = 1 << 30;
+
 /// A dirty page: the oldest LSN that may not be on disk, and the LCN of
 /// each of its clusters from the VCN it is entered under (`None` for a
 /// page first dirtied after the checkpoint).
-type DirtyPage = (u64, Option<Vec<u64>>);
+type DirtyPage = (u64, Option<PageLcns>);
 
 /// One logged page of a raw attribute (a bitmap, a non-resident value),
 /// addressed by its offset in the page. Its clusters need not be
@@ -580,7 +583,12 @@ impl RawPage<'_, '_> {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::btree_map::Entry::Vacant(e) => {
                 let mut buf = vec![0u8; cluster];
-                (self.read)(lcn * self.cluster_size, &mut buf)?;
+                // Checked: the product wrapped in release, to a cluster the
+                // log never named. [MacOS-NTFS-Writer patch 20]
+                let at = lcn
+                    .checked_mul(self.cluster_size)
+                    .ok_or_else(|| refuse(format!("LCN {lcn:#x} has no byte offset")))?;
+                (self.read)(at, &mut buf)?;
                 e.insert(buf)
             }
         };
@@ -621,7 +629,7 @@ pub struct Plan {
 /// can tell a block it already rolled back from one it has not (#137). It
 /// is also past every redo record, so redo leaves the block alone too.
 fn undone_lsn(last_lsn: u64) -> u64 {
-    last_lsn + 1
+    last_lsn.saturating_add(1)
 }
 
 /// Shared read-only page selection and fixup validation for replay and inspection.
@@ -970,6 +978,7 @@ pub fn plan(log: &[u8], params: &BootParams, read: &mut ReadVolume<'_>) -> Resul
     // after redo whatever the page's LSN, since the change it reverses may
     // already be on disk. Across transactions, newest first.
     let mut undo = Vec::new();
+    let mut held = 0;
     for (&transaction, &(to_undo, last)) in &open_transactions {
         if !to_undo {
             continue;
@@ -977,6 +986,13 @@ pub fn plan(log: &[u8], params: &BootParams, read: &mut ReadVolume<'_>) -> Resul
         let mut lsn = last;
         while lsn != 0 {
             let (header, data, _) = l.record(lsn)?;
+            // Each record is in the log once, so together they are no longer
+            // than it. A crafted chain names records laid over each other,
+            // every one as long as the log. [MacOS-NTFS-Writer patch 20]
+            held += RECORD_HEADER + data.len();
+            if held > log.len() {
+                return Err(refuse("the records to undo are longer than the log"));
+            }
             if u32_at(&header, 0x20)? != LFS_CLIENT_RECORD || u32_at(&header, 0x24)? != transaction
             {
                 return Err(refuse(format!(
@@ -1003,6 +1019,7 @@ pub fn plan(log: &[u8], params: &BootParams, read: &mut ReadVolume<'_>) -> Resul
     let bps = params.bytes_per_sector;
     let mut blocks: BTreeMap<u64, Block> = BTreeMap::new();
     let mut raw: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
+    let mut block_bytes = 0;
     let mut applied = 0u64;
     let undo: Vec<_> = undo
         .into_iter()
@@ -1047,7 +1064,7 @@ pub fn plan(log: &[u8], params: &BootParams, read: &mut ReadVolume<'_>) -> Resul
         if !undoing && page_entry.is_none_or(|(oldest, _)| lsn < *oldest) {
             continue;
         }
-        let dirty_lcns = page_entry.and_then(|(_, l)| l.as_ref());
+        let dirty_lcns = page_entry.and_then(|(_, l)| l.as_ref().map(|(all, i)| &all[*i..]));
         // The page's clusters, from its first VCN: one LCN each. A page
         // spans several when clusters are smaller than the page.
         let lcns = (0..u16_at(data, 0x0E)? as usize)
@@ -1075,6 +1092,13 @@ pub fn plan(log: &[u8], params: &BootParams, read: &mut ReadVolume<'_>) -> Resul
             ))
         })?;
         let page_len = lcns.len() * cluster;
+        // Every cluster changed is held in memory until the plan is whole.
+        if raw.len() * cluster + block_bytes > MAX_PLANNED {
+            return Err(refuse(format!(
+                "it changes more than {} MiB of the volume, which is all replay holds at once",
+                MAX_PLANNED >> 20
+            )));
+        }
         let in_page = u16_at(data, 0x14)? as usize * 512;
         let (record_off, attr_off) = (u16_at(data, 0x10)? as usize, u16_at(data, 0x12)? as usize);
         let redo = redo_data(header, data)?;
@@ -1175,6 +1199,7 @@ pub fn plan(log: &[u8], params: &BootParams, read: &mut ReadVolume<'_>) -> Resul
             std::collections::btree_map::Entry::Vacant(e) => {
                 let mut bytes = vec![0u8; size];
                 read(base, &mut bytes)?;
+                block_bytes += size;
                 let mut fixed = bytes.clone();
                 let valid = apply_fixup_on_read_magic(&mut fixed, bps, magic).is_ok();
                 // Checked, as `base` is above: `vcn` is the log record's
@@ -1290,12 +1315,18 @@ pub fn plan(log: &[u8], params: &BootParams, read: &mut ReadVolume<'_>) -> Resul
 
 /// A dirty-page cluster's key (target attribute, VCN) and the page's LCNs
 /// from it on.
-type PageCluster = ((u16, u64), Vec<u64>);
+type PageCluster = ((u16, u64), PageLcns);
+
+/// A page's LCNs, held once for all its clusters, and where one cluster's
+/// own starts: a copy each made a crafted 64 KiB entry take 268 MB.
+/// [MacOS-NTFS-Writer patch 20]
+type PageLcns = (std::rc::Rc<[u64]>, usize);
 
 /// Each cluster of a dirty page the checkpoint lists, keyed by its own VCN
 /// with the page's LCNs from it on: a record names the VCN of the block it
 /// changes, which may be any cluster of the page.
 fn page_clusters(target: u16, vcn: u64, lcns: &[u64]) -> Result<Vec<PageCluster>, Error> {
+    let shared: std::rc::Rc<[u64]> = lcns.into();
     (0..lcns.len())
         .map(|i| {
             let at = vcn.checked_add(i as u64).ok_or_else(|| {
@@ -1304,7 +1335,7 @@ fn page_clusters(target: u16, vcn: u64, lcns: &[u64]) -> Result<Vec<PageCluster>
                     lcns.len()
                 ))
             })?;
-            Ok(((target, at), lcns[i..].to_vec()))
+            Ok(((target, at), (shared.clone(), i)))
         })
         .collect()
 }
@@ -1414,7 +1445,10 @@ fn redo_file_record(
             set_used(rec, used + data.len())?;
             let instance = u16_at(rec, a + 0x0E)?;
             if instance >= u16_at(rec, 0x28)? {
-                put(rec, 0x28, &(instance + 1).to_le_bytes())?;
+                let next = instance
+                    .checked_add(1)
+                    .ok_or_else(|| refuse("an attribute with the last instance there is"))?;
+                put(rec, 0x28, &next.to_le_bytes())?;
             }
         }
         DELETE_ATTRIBUTE => {
@@ -1441,6 +1475,9 @@ fn redo_file_record(
                 u32_at(rec, a + 0x10)? as usize,
             );
             let end = off + data.len();
+            if end < vo {
+                return Err(refuse("a value written before its start"));
+            }
             if end > vo + vl {
                 let used = resize(rec, used, end.div_ceil(8) * 8)?;
                 put_u32(rec, a + 0x10, (end - vo) as u32)?;
@@ -1468,19 +1505,28 @@ fn redo_file_record(
             let end = a + u32_at(rec, a + 4)? as usize;
             let mut at = a + u16_at(rec, a + 0x20)? as usize;
             let mut clusters = 0u64;
+            if end > rec.len() {
+                return Err(refuse("mapping pairs past their record"));
+            }
             while at < end && rec[at] != 0 {
                 let (ln, on) = ((rec[at] & 15) as usize, (rec[at] >> 4) as usize);
                 let bytes = rec
                     .get(at + 1..at + 1 + ln)
                     .ok_or_else(|| refuse("mapping pairs past their attribute"))?;
-                clusters += bytes
+                let run = bytes
                     .iter()
                     .rev()
                     .fold(0u64, |v, b| (v << 8) | u64::from(*b));
+                clusters = clusters
+                    .checked_add(run)
+                    .ok_or_else(|| refuse("mapping pairs of more clusters than a u64 counts"))?;
                 at += 1 + ln + on;
             }
             let lowest = u64_at(rec, a + 0x10)?;
-            put_u64(rec, a + 0x18, (lowest + clusters).wrapping_sub(1))?;
+            let next = lowest
+                .checked_add(clusters)
+                .ok_or_else(|| refuse("mapping pairs past the last VCN"))?;
+            put_u64(rec, a + 0x18, next.wrapping_sub(1))?;
         }
         SET_NEW_ATTRIBUTE_SIZES => {
             if data.len() > 24 && (u16_at(rec, a + 0x20)? as usize) < 0x48 {
@@ -1513,7 +1559,10 @@ fn redo_file_record(
         }
         SET_INDEX_ENTRY_VCN_ROOT => {
             let entry_len = u16_at(rec, a + off + 8)? as usize;
-            put(rec, a + off + entry_len - 8, data)?;
+            let child = (a + off + entry_len)
+                .checked_sub(8)
+                .ok_or_else(|| refuse("an index entry too short to end in a child VCN"))?;
+            put(rec, child, data)?;
         }
         UPDATE_FILE_NAME_ROOT => put(rec, a + off + 0x18, data)?,
         UPDATE_RECORD_DATA_ROOT => put_view_entry_data(rec, a + off, data)?,
@@ -1528,6 +1577,12 @@ fn redo_index_block(b: &mut [u8], op: u16, pos: usize, data: &[u8]) -> Result<()
     const HEADER: usize = 0x18;
     if op == UPDATE_NONRESIDENT_VALUE {
         return put(b, pos, data);
+    }
+    // Below the header's end, the lengths here went under zero.
+    if pos < HEADER {
+        return Err(refuse(format!(
+            "a change at {pos:#x}, inside the index block's header"
+        )));
     }
     let total = u32_at(b, HEADER + 4)? as usize;
     let used = HEADER + total;
@@ -1697,7 +1752,9 @@ mod tests {
         // entered under, so the entry is refused, not wrapped to VCN 0.
         assert!(page_clusters(0x18, u64::MAX, &[0x10, 0x11]).is_err());
         let keys = page_clusters(0x18, 0x24, &[0x8c, 0x8d]).unwrap();
-        assert_eq!(keys[1], ((0x18, 0x25), vec![0x8d]));
+        assert_eq!((keys[1].0, &keys[1].1 .0[keys[1].1 .1..]), ((0x18, 0x25), &[0x8d][..]));
+        // One list for all of them, not a copy each.
+        assert!(std::rc::Rc::ptr_eq(&keys[0].1 .0, &keys[1].1 .0));
     }
 
     #[test]
@@ -1709,6 +1766,107 @@ mod tests {
         assert!(lcns_agree(&[0x8c], &[0x8c, 0x8d, 0x8e, 0]));
         assert!(lcns_agree(&[0x8c, 0x8d], &[0x8c, 0]));
         assert!(!lcns_agree(&[0x8c], &[0x8d]));
+    }
+
+    /// A 1 KiB record holding one attribute of `len` bytes at 0x38, whose
+    /// header bytes `fields` gives as (offset, byte), and the end marker.
+    fn one_attribute(len: u32, fields: &[(usize, &[u8])]) -> Vec<u8> {
+        let (a, mut rec) = (0x38, vec![0u8; 1024]);
+        rec[0x18..0x1C].copy_from_slice(&(a as u32 + len + 8).to_le_bytes());
+        rec[a + 4..a + 8].copy_from_slice(&len.to_le_bytes());
+        for (at, bytes) in fields {
+            rec[a + at..a + at + bytes.len()].copy_from_slice(bytes);
+        }
+        rec
+    }
+
+    /// Log records a damaged or hostile volume can hold, each with numbers
+    /// that do not fit the block it changes: a plain error, no panic, and in
+    /// a release build no wrapped number written. [MacOS-NTFS-Writer patch 20]
+    #[test]
+    fn crafted_records_are_errors_not_panics() {
+        let max64 = &u64::MAX.to_le_bytes()[..];
+        let mut past_end = vec![0u8; 1024];
+        past_end[0x18..0x1C].copy_from_slice(&1024u32.to_le_bytes());
+        past_end[956 + 4..956 + 8].copy_from_slice(&0x48u32.to_le_bytes());
+        past_end[956 + 0x20..956 + 0x22].copy_from_slice(&0x44u16.to_le_bytes());
+        let cases: Vec<(&str, u16, Vec<u8>, usize, Vec<u8>, usize)> = vec![
+            // A new attribute whose instance is the last one there is.
+            ("instance", CREATE_ATTRIBUTE, one_attribute(0x40, &[]), 0, vec![0xFF; 0x18], 0),
+            // A redo that ends before the value it belongs to starts.
+            (
+                "value start",
+                UPDATE_RESIDENT_VALUE,
+                one_attribute(0x40, &[(0x10, &[0; 4]), (0x14, &[0x20, 0])]),
+                0x08,
+                vec![1; 8],
+                0x18,
+            ),
+            // An attribute not 8-aligned, so that its rounded length ends past
+            // the record, with its runs there.
+            ("mapping pairs", UPDATE_MAPPING_PAIRS, past_end, 0x40, vec![1; 4], 0),
+            // Runs whose clusters add up past the last VCN.
+            (
+                "cluster sum",
+                UPDATE_MAPPING_PAIRS,
+                one_attribute(0x58, &[(0x10, max64), (0x20, &[0x40, 0])]),
+                0x40,
+                vec![0x08, 255, 255, 255, 255, 255, 255, 255, 255, 0x01, 2, 0, 0, 0, 0, 0],
+                0,
+            ),
+            // An index entry too short to end in a child VCN.
+            ("child VCN", SET_INDEX_ENTRY_VCN_ROOT, one_attribute(0x40, &[]), 0, vec![0; 8], 0),
+        ];
+        let mut wrong = Vec::new();
+        for (what, op, rec, off, data, undo_len) in cases {
+            let a = match what {
+                "child VCN" => 0,
+                "mapping pairs" => 956,
+                _ => 0x38,
+            };
+            let got = std::panic::catch_unwind(|| {
+                redo_file_record(&mut rec.clone(), op, a, off, &data, undo_len).is_err()
+            });
+            if !matches!(got, Ok(true)) {
+                wrong.push(format!("{what}: {got:?}"));
+            }
+        }
+        // An index block: an entry taken out of its header, and an end
+        // written into it.
+        for (op, pos) in [(DELETE_INDEX_ENTRY_ALLOCATION, 8), (WRITE_END_OF_INDEX_BUFFER, 0)] {
+            let mut b = vec![0u8; 4096];
+            b[0x10..0x12].copy_from_slice(&0x18u16.to_le_bytes());
+            b[0x1C..0x20].copy_from_slice(&0x10u32.to_le_bytes());
+            let got = std::panic::catch_unwind(|| {
+                redo_index_block(&mut b.clone(), op, pos, &[0; 8]).is_err()
+            });
+            if !matches!(got, Ok(true)) {
+                wrong.push(format!("{}: {got:?}", op_name(op)));
+            }
+        }
+        // A cluster whose byte offset no u64 holds: 2^52 * 4096 wraps to the
+        // boot sector.
+        for lcn in [1u64 << 52, u64::MAX] {
+            let got = std::panic::catch_unwind(|| {
+                let (mut raw, mut asked) = (BTreeMap::new(), None);
+                let refused = RawPage {
+                    raw: &mut raw,
+                    read: &mut |at: u64, _: &mut [u8]| {
+                        asked = Some(at);
+                        Ok(())
+                    },
+                    lcns: &[lcn],
+                    cluster_size: 4096,
+                }
+                .byte(0)
+                .is_err();
+                (refused, asked)
+            });
+            if !matches!(got, Ok((true, None))) {
+                wrong.push(format!("LCN {lcn:#x}: {got:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "not refused: {wrong:#?}");
     }
 
     #[test]

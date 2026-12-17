@@ -910,12 +910,22 @@ fn plan_replay_io<T: FsckIo>(io: &mut T) -> Result<PlannedReplay, Error> {
         return Err(refused);
     }
     let (log_offset, log_size) = locate_logfile_data_io(io)?;
+    let params = crate::mft_io::read_boot_params_io(io)?;
+    crate::mft_io::refuse_past_device(&params, io.size())?;
+    // Windows makes no log longer than this, and it is read whole.
+    // [MacOS-NTFS-Writer patch 21]
+    if log_size > u64::from(u32::MAX) {
+        return Err(Error::io(format!("$LogFile is {log_size} bytes, past 4 GiB")));
+    }
     let size = usize::try_from(log_size).map_err(|_| Error::io("$LogFile is too large"))?;
     let mut log = vec![0u8; size];
     io.read_exact_at(log_offset, &mut log)
         .map_err(|e| format!("read $LogFile: {e}"))?;
-    let params = crate::mft_io::read_boot_params_io(io)?;
+    // What the plan writes it reads here first, so this keeps it inside the
+    // volume as well as the device. [MacOS-NTFS-Writer patch 20]
+    let device = io.size();
     let mut plan = crate::logfile_replay::plan(&log, &params, &mut |at, buf| {
+        crate::mft_io::cluster_span(&params, 0, 0, at, buf.len() as u64, device)?;
         io.read_exact_at(at, buf)
             .map_err(|e| Error::io(format!("read byte {at:#x}: {e}")))
     })?;
@@ -1342,6 +1352,7 @@ fn dirty_by_this_session<T: FsckIo>(io: &mut T) -> Result<bool, Error> {
 }
 
 fn prepare_rw_mount_as<T: FsckIo>(io: &mut T, replay: bool) -> Result<Option<ReplayReport>, Error> {
+    crate::mft_io::refuse_past_device(&crate::mft_io::read_boot_params_io(io)?, io.size())?;
     if is_dirty_io(io)? && !dirty_by_this_session(io)? {
         return Err(Error::refused(
             "dirty NTFS volume: read-write mount refused; the dirty flag asks for the whole \
@@ -1568,6 +1579,10 @@ pub fn logfile_state_io<T: FsckIo>(io: &mut T) -> Result<LogfileState, Error> {
 /// An error is a volume too damaged to answer the questions at all (no boot
 /// sector, no `$MFT`, no `$Volume`).
 pub fn check_io<T: FsckIo>(io: &mut T) -> Result<CheckReport, Error> {
+    // Where it stops reading records: a bitmap of nothing but ones would
+    // otherwise make a finding for every record the device has room for.
+    // [MacOS-NTFS-Writer patch 21]
+    const MOST_FINDINGS: usize = 100_000;
     let dirty = is_dirty_io(io)?;
     let logfile = logfile_state_io(io)?;
     let logfile_empty = logfile == LogfileState::Empty;
@@ -1595,15 +1610,19 @@ pub fn check_io<T: FsckIo>(io: &mut T) -> Result<CheckReport, Error> {
 
     // Every in-use record reads as a record.
     let bitmap = crate::mft_bitmap::locate_io(io)?;
-    let total = match &bitmap.layout {
-        crate::mft_bitmap::MftBitmapLayout::Resident { total_bits, .. } => *total_bits,
-        crate::mft_bitmap::MftBitmapLayout::NonResident { total_bits, .. } => *total_bits,
-    };
+    // No more than the device has room for, whatever the bitmap and the boot
+    // sector say. [MacOS-NTFS-Writer patch 21]
+    let total = bitmap.total_bits().min(io.size() / record_size.max(1));
     let mut records_scanned = 0;
     let mut raw = vec![0u8; record_size as usize];
     for record in 0..total {
         if !crate::mft_bitmap::is_allocated_io(io, &bitmap, record)? {
             continue;
+        }
+        if findings.len() >= MOST_FINDINGS {
+            every_claim_known = false;
+            every_charge_known = false;
+            break;
         }
         records_scanned += 1;
         match read_in_use_record(io, &params, record, &mut raw) {
