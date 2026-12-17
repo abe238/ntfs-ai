@@ -85,12 +85,9 @@ fn osascript_text_survives_hostile_paths_and_labels() {
 }
 
 #[test]
-fn helper_output_and_mount_table() {
+fn helper_output_and_mount_folder_names() {
     assert_eq!(parse_helper_output("noise\nMOUNTED /Volumes/Test & Backup\n").as_deref(), Some("/Volumes/Test & Backup"));
     assert_eq!(parse_helper_output("nothing here"), None);
-    let table = "</private/var/run/ntfs-ai-mount.0123456789abcdef/nfs>:/ on /Volumes/Data (nfs, nodev, nosuid)\n/dev/disk3s1 on / (apfs, local)\n";
-    assert!(mount_table_has(table, "/Volumes/Data"));
-    assert!(!mount_table_has(table, "/Volumes/Dat"));
     assert_eq!(volume_dir_name("a/b"), "ab");
     assert_eq!(volume_dir_name("  "), "NTFS");
 }

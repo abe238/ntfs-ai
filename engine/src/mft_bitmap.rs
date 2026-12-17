@@ -273,13 +273,19 @@ fn find_free_record_from_io<T: BlockIo + ?Sized>(
     for (begin, finish) in [(hint, total), (floor, hint.min(total))] {
         let mut n = begin;
         while n < finish {
-            let byte_idx = n / 8;
-            let bit = (n % 8) as u8;
-            let byte = read_bitmap_byte_io(io, bm, byte_idx)?;
-            if (byte >> bit) & 1 == 0 {
-                return Ok(Some(n));
+            let first = n / 8;
+            for (i, byte) in read_bitmap_bytes_io(io, bm, first, finish.div_ceil(8))?.iter().enumerate() {
+                let at = (first + i as u64) * 8;
+                // The bits below `n` in its first byte are not asked for.
+                let used = if at < n { byte | ((1u8 << (n - at)) - 1) } else { *byte };
+                if used != 0xFF {
+                    let found = at + u64::from(used.trailing_ones());
+                    if found < finish {
+                        return Ok(Some(found));
+                    }
+                }
+                n = at + 8;
             }
-            n += 1;
         }
     }
     Ok(None)
@@ -635,19 +641,22 @@ pub fn count_free(image: &Path, bm: &MftBitmap) -> Result<u64, Error> {
 }
 
 pub fn count_free_io<T: BlockIo + ?Sized>(io: &mut T, bm: &MftBitmap) -> Result<u64, Error> {
-    // One loop for both layouts: `read_bitmap_byte_io` is the only reader
+    // One loop for both layouts: `read_bitmap_bytes_io` is the only reader
     // of either, and the limit is the allocator's, so this cannot drift
     // away from what the allocator sees.
     let limit = bm.record_limit();
     let mut set: u64 = 0;
-    for i in 0..limit.div_ceil(8) {
-        let mut byte = read_bitmap_byte_io(io, bm, i)?;
-        // Bits past the limit in the last byte name no record.
-        let bits_here = (limit - i * 8).min(8);
-        if bits_here < 8 {
-            byte &= (1u8 << bits_here) - 1;
+    let (mut i, end) = (0, limit.div_ceil(8));
+    while i < end {
+        for mut byte in read_bitmap_bytes_io(io, bm, i, end)? {
+            // Bits past the limit in the last byte name no record.
+            let bits_here = (limit - i * 8).min(8);
+            if bits_here < 8 {
+                byte &= (1u8 << bits_here) - 1;
+            }
+            set += byte.count_ones() as u64;
+            i += 1;
         }
-        set += byte.count_ones() as u64;
     }
     Ok(limit.saturating_sub(set))
 }
@@ -696,6 +705,27 @@ fn mutate_bit_io<T: BlockIo + ?Sized>(
         byte &= !(1 << bit);
     }
     write_bitmap_byte_io(io, bm, byte_idx, byte)
+}
+
+/// The bitmap's bytes from `from` on and before `end`: at least one, and as
+/// many as are in one cluster, 64 KiB at most. Each byte was read by itself,
+/// and once for each of its bits, so that every new file on a volume of
+/// 100,000 took as many reads to find its record. [MacOS-NTFS-Writer patch 23]
+fn read_bitmap_bytes_io<T: BlockIo + ?Sized>(
+    io: &mut T,
+    bm: &MftBitmap,
+    from: u64,
+    end: u64,
+) -> Result<Vec<u8>, Error> {
+    let MftBitmapLayout::NonResident { runs, .. } = &bm.layout else {
+        return Ok(vec![read_bitmap_byte_io(io, bm, from)?]);
+    };
+    let left = bm.params.cluster_size - from % bm.params.cluster_size;
+    let mut bytes = vec![0u8; left.min(64 << 10).min(end - from) as usize];
+    let (_, at) = disk_offset_for_byte(bm, runs, from, io.size())?;
+    io.read_exact_at(at, &mut bytes)
+        .map_err(|e| format!("read mftbm: {e}"))?;
+    Ok(bytes)
 }
 
 fn read_bitmap_byte_io<T: BlockIo + ?Sized>(
@@ -1110,6 +1140,33 @@ pub(crate) mod tests {
     // -------------------------------------------------------------------------
     // Growth. [MacOS-NTFS-Writer patch 22]
     // -------------------------------------------------------------------------
+
+    /// The search finds what one that looks at each bit by itself finds, from
+    /// any start, also across clusters, and the count agrees.
+    #[test]
+    fn the_search_agrees_with_one_bit_at_a_time() {
+        let mut dev = just_before_the_bitmap_grows();
+        find_or_grow_free_record_io(&mut dev, 0).unwrap();
+        let bm = locate_io(&mut dev).unwrap();
+        let total = bm.record_limit();
+        assert!(total > 8 * bm.params.cluster_size, "{total}");
+        let slow = |dev: &mut ScratchVolume, hint: u64| {
+            (hint.max(24)..total).chain(24..hint.min(total)).find(|&n| !is_allocated_io(dev, &bm, n).unwrap())
+        };
+        let last = total - 1;
+        for free in [&[][..], &[24], &[31, 32], &[4095, 4096], &[last], &[30, 4097, last]] {
+            mark_user_records(&mut dev, true);
+            let spare = count_free_io(&mut dev, &bm).unwrap();
+            for &n in free {
+                free_io(&mut dev, &bm, n).unwrap();
+            }
+            assert_eq!(count_free_io(&mut dev, &bm).unwrap(), spare + free.len() as u64);
+            for hint in [0, 24, 25, 30, 31, 32, 33, 4095, 4096, 4097, last, total, total + 9] {
+                let got = find_free_record_from_io(&mut dev, &bm, hint, 24).unwrap();
+                assert_eq!(got, slow(&mut dev, hint), "free {free:?}, from {hint}");
+            }
+        }
+    }
 
     /// Set or clear the bit of every record from 24 on that `$MFT` holds.
     fn mark_user_records<T: BlockIo>(dev: &mut T, used: bool) {

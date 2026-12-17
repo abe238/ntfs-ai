@@ -133,3 +133,5 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    after its last run when that is free. A volume formatted here could not pass 32,768 files (4,096 with
    512-byte clusters), and stopped near 10,000 to 13,000 before that, when record zero had no room left to
    name another 64-record piece of the MFT.
+23. `read_bitmap_bytes_io` (src/mft_bitmap.rs): the search for a free record and the count of them read
+   `$MFT:$Bitmap` a cluster at a time, where each bit took a read of its own.
