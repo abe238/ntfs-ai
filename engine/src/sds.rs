@@ -460,6 +460,14 @@ pub fn file_descriptor_io<T: crate::block_io::BlockIo + ?Sized>(
             format!("{file_path}: no $SECURITY_DESCRIPTOR and no security id"),
         ));
     };
+    // Read whole, so not at whatever length the drive says: Windows stores each
+    // descriptor once, and a volume has a few MiB of them.
+    // [MacOS-NTFS-Writer patch 21]
+    const LONGEST_SDS: u64 = 1 << 30;
+    let stream = crate::read::attribute_allocation_io(io, SECURE_RECORD, AttrType::Data, Some("$SDS"))?;
+    if let Some(stream) = stream.filter(|s| s.data_size > LONGEST_SDS) {
+        return Err(Error::io(format!("$Secure:$SDS is {} bytes, too many to read", stream.data_size)));
+    }
     let sds = crate::read::read_attribute_value_if_present(
         io,
         SECURE_RECORD,

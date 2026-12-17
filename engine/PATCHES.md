@@ -113,3 +113,23 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
 19. `Stat::sequence` (src/read.rs) and `Attr::sequence` (src/facade.rs): a lookup by path also gives the
    record's sequence number. A record number alone names whichever file has the record now, so a file
    handle or an undo log kept past a delete could reach the file that took its place.
+20. Replay of a crafted log (src/logfile_replay.rs, src/fsck.rs). Offsets and lengths a record states
+   are added, subtracted and multiplied with checks, and an index block is changed only past its header:
+   a release build wrapped, and read byte 0 for a cluster number past the volume. Nothing outside the
+   volume is read, and so planned as a write: a log naming a cluster past the volume and inside the
+   device was replayed there. The records rolled back are together no longer than the log, a plan holds
+   at most 1 GiB, and a page's cluster numbers are shared instead of copied for each cluster (268 MB
+   for one entry).
+21. Sizes stated on the drive (src/mft_io.rs, src/read.rs, src/upcase.rs, src/usn_image.rs, src/sds.rs,
+   src/fsck.rs, tests in src/test_declared_sizes.rs). The boot sector parser refuses sectors outside 512
+   to 4096 bytes, clusters over 2 MiB and a record size that is not a power of two. Attribute kinds with a
+   ceiling of their own are not read past it (256 KiB of attribute list, 64 KiB of EAs). Of `$UpCase` and
+   `$UsnJrnl:$Max` only the bytes used are read; `$SDS` stops at 1 GiB and `$LogFile` at 4 GiB. `check_io`
+   reads no more records than the device has room for, and stops at 100,000 findings. A volume that says it
+   is larger than the device or image holding it is read as before, since Windows' own raw images do that,
+   and is no longer written or replayed.
+22. `grow_io`, `with_room_for_growth_io` (src/mft_bitmap.rs): `$MFT:$Bitmap` gets more clusters when the
+   records need more bits than its clusters hold, and the MFT grows by an eighth (64 records to 16,384),
+   after its last run when that is free. A volume formatted here could not pass 32,768 files (4,096 with
+   512-byte clusters), and stopped near 10,000 to 13,000 before that, when record zero had no room left to
+   name another 64-record piece of the MFT.

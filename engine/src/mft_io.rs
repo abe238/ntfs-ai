@@ -82,6 +82,10 @@ const MAX_LITERAL_SECTORS_PER_CLUSTER: u8 = 0x80;
 /// which is the 2 MiB cluster that is Windows' maximum.
 const MAX_SECTORS_PER_CLUSTER_EXPONENT: i16 = 12;
 
+/// That maximum in bytes, which large sectors must not take further: a
+/// cluster is read into memory whole. [MacOS-NTFS-Writer patch 21]
+const MAX_CLUSTER_SIZE: u64 = 2 << 20;
+
 fn is_power_of_two(n: u16) -> bool {
     n != 0 && n & (n - 1) == 0
 }
@@ -204,6 +208,13 @@ pub(crate) fn parse_boot_params_from_bytes(boot: &[u8; 512]) -> Result<BootParam
             "bytes_per_sector {bytes_per_sector} not a power of two"
         )));
     }
+    // The sectors NTFS is made on, as `rescue` bounds them too.
+    // [MacOS-NTFS-Writer patch 21]
+    if !(512..=4096).contains(&bytes_per_sector) {
+        return Err(Error::io(format!(
+            "bytes_per_sector {bytes_per_sector} is not between 512 and 4096"
+        )));
+    }
 
     // sectors_per_cluster has two forms, and this used to say it had
     // one. Values 0x01..=0x80 are the literal count -- 0x80 = 128
@@ -258,6 +269,12 @@ pub(crate) fn parse_boot_params_from_bytes(boot: &[u8; 512]) -> Result<BootParam
         )));
     }
 
+    if cluster_size > MAX_CLUSTER_SIZE {
+        return Err(Error::io(format!(
+            "cluster_size {cluster_size} is past the {MAX_CLUSTER_SIZE} NTFS has at most"
+        )));
+    }
+
     let mft_lcn = u64::from_le_bytes(
         boot[BOOT_OFF_MFT_LCN..BOOT_OFF_MFT_LCN + 8]
             .try_into()
@@ -291,7 +308,8 @@ pub(crate) fn parse_boot_params_from_bytes(boot: &[u8; 512]) -> Result<BootParam
             }
         }
     };
-    if !(512..=16384).contains(&file_record_size) {
+    // A positive count of clusters need not be a power of two, and a record is.
+    if !(512..=16384).contains(&file_record_size) || !file_record_size.is_power_of_two() {
         return Err(Error::io(format!(
             "file_record_size {file_record_size} out of plausible range"
         )));
@@ -804,6 +822,20 @@ pub(crate) fn refuse_unmeasured_geometry(params: &BootParams) -> Result<(), Erro
             "file records of {record} bytes are smaller than the volume's {sector}-byte \
              sectors: they are read, and writing them is supported only for 1024-byte \
              records on 4096-byte sectors (rust-fs-ntfs#1396)"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses writing to a volume that says it is larger than what holds it: its
+/// `$Bitmap` offers clusters that are not there. Such a volume is still read
+/// (see [`read_boot_params_io`]). [MacOS-NTFS-Writer patch 21]
+pub(crate) fn refuse_past_device(params: &BootParams, device_bytes: u64) -> Result<(), Error> {
+    let volume = params.volume_bytes();
+    if volume > device_bytes {
+        return Err(Error::refused(format!(
+            "the volume says it is {volume} bytes and the device or image holding it has \
+             {device_bytes}: part of it is missing, so it is read and not written"
         )));
     }
     Ok(())

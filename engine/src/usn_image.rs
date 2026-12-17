@@ -115,7 +115,7 @@ pub fn journal_state_io<T: BlockIo + ?Sized>(io: &mut T) -> Result<JournalState,
     if read::read_volume_info(io)?.flags & VOLUME_DELETE_USN_UNDERWAY != 0 {
         return Ok(JournalState::Deleting);
     }
-    let max = read::read_attribute_value(io, record, AttrType::Data, Some("$Max"))
+    let max = read::read_attribute_range(io, record, AttrType::Data, Some("$Max"), 0, MAX_STREAM_LEN)
         .map_err(|e| e.context("read $UsnJrnl:$Max"))?;
     if max.len() < MAX_STREAM_LEN {
         return Err(Error::io(format!(
