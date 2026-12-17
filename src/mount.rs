@@ -32,7 +32,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use fs_ntfs::facade::{Attr, FileType, Filesystem};
+use fs_ntfs::error::Kind;
+use fs_ntfs::facade::{Attr, Error, FileType, Filesystem};
 use crate::invoker::as_invoker;
 use nfsserve::nfs::{fattr3, fileid3, filename3, ftype3, nfspath3, nfsstat3, nfstime3, sattr3, set_size3, set_mtime, specdata3};
 use nfsserve::tcp::{NFSTcp, NFSTcpListener};
@@ -75,25 +76,49 @@ struct State {
     /// reached. Growing a file one NFS write (1 MB) at a time would interleave
     /// two files copied at once until one hit the engine's limit on pieces
     /// per file; reserving ahead keeps each in few pieces. The extra is
-    /// trimmed when writes pause for two seconds and at eject.
+    /// trimmed when writes pause for two seconds and at eject. The size is
+    /// here before any space is, and moves only once the data is written, so
+    /// what a failed write leaves at the end is trimmed too.
     logical: HashMap<u64, u64>,
     last_write: std::time::Instant,
 }
 
 impl State {
-    /// Give back the space reserved ahead of each file's data.
+    /// Give back the space reserved ahead of each file's data. What fails
+    /// stays listed, and is tried again in a minute and at eject.
     fn trim(&mut self) {
-        for (id, size) in std::mem::take(&mut self.logical) {
-            let Some(path) = self.paths.get(&id).cloned() else { continue };
-            match self.fs.stat(&path) {
-                Ok(a) if a.size > size => {
-                    if let Err(e) = self.fs.truncate(&path, size) {
-                        eprintln!("ntfs-ai mount: trimming {path}: {e}");
-                    }
+        for (id, size) in self.logical.clone() {
+            let done = match self.paths.get(&id) {
+                Some(path) => self.cut(id, path, size),
+                None => Err("its path is not known".to_string().into()),
+            };
+            match done {
+                Ok(()) => {
+                    self.logical.remove(&id);
                 }
-                _ => {}
+                Err(e) => {
+                    eprintln!("ntfs-ai mount: trimming {}: {e}", self.called(id));
+                    self.last_write = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                }
             }
         }
+    }
+
+    /// Cut the file `id` at `path` to `size` bytes if it is longer.
+    fn cut(&self, id: u64, path: &str, size: u64) -> Result<(), Error> {
+        let a = self.fs.stat(path)?;
+        if a.file_record_number != id {
+            return Err(format!("{path} is now another file").into());
+        }
+        if a.size > size {
+            self.fs.truncate(path, size)?;
+        }
+        Ok(())
+    }
+
+    /// What to call the file `id` in a message.
+    fn called(&self, id: u64) -> String {
+        self.paths.get(&id).cloned().unwrap_or_else(|| format!("file number {id}"))
     }
 }
 
@@ -102,8 +127,9 @@ pub struct NtfsNfs {
     writable: bool,
     uid: u32,
     gid: u32,
-    /// Set by the first request that fails on a device error.
-    pub broken: AtomicBool,
+    /// A rename left two files where one should be. Errors of the drive itself
+    /// are in its [`fs_ntfs::block_io::Pin`].
+    broken: Arc<AtomicBool>,
     /// Random per mount, inside every file handle, so a handle cannot be
     /// guessed from outside.
     secret: u64,
@@ -130,24 +156,20 @@ fn windows_name(name: &str) -> Result<(), nfsstat3> {
     }
 }
 
-fn err(e: impl std::fmt::Display) -> nfsstat3 {
-    let m = e.to_string();
-    let l = m.to_lowercase();
-    if l.contains("not found") || l.contains("no such") {
-        nfsstat3::NFS3ERR_NOENT
-    } else if l.contains("exists") {
-        nfsstat3::NFS3ERR_EXIST
-    } else if l.contains("not empty") {
-        nfsstat3::NFS3ERR_NOTEMPTY
-    } else if l.contains("no space") || l.contains("no contiguous free") || l.contains("volume has") {
-        nfsstat3::NFS3ERR_NOSPC
-    } else if l.contains("not a directory") {
-        nfsstat3::NFS3ERR_NOTDIR
-    } else if l.contains("invalid") || l.contains("reserved") || l.contains("cannot address") {
-        nfsstat3::NFS3ERR_INVAL
-    } else {
-        eprintln!("ntfs-ai mount: {m}");
-        nfsstat3::NFS3ERR_IO
+fn err(e: impl Into<Error>) -> nfsstat3 {
+    let Error(message, kind) = e.into();
+    match kind {
+        Kind::NotFound => nfsstat3::NFS3ERR_NOENT,
+        Kind::Exists => nfsstat3::NFS3ERR_EXIST,
+        Kind::NotEmpty => nfsstat3::NFS3ERR_NOTEMPTY,
+        Kind::NoSpace => nfsstat3::NFS3ERR_NOSPC,
+        Kind::NotDirectory => nfsstat3::NFS3ERR_NOTDIR,
+        Kind::IsDirectory => nfsstat3::NFS3ERR_ISDIR,
+        Kind::Invalid => nfsstat3::NFS3ERR_INVAL,
+        _ => {
+            eprintln!("ntfs-ai mount: {message}");
+            nfsstat3::NFS3ERR_IO
+        }
     }
 }
 
@@ -255,10 +277,10 @@ impl NtfsNfs {
 
     fn write_data(&self, st: &mut State, id: u64, path: &str, offset: u64, data: &[u8]) -> Result<(), nfsstat3> {
         st.last_write = std::time::Instant::now();
+        let end = offset.checked_add(data.len() as u64).ok_or(nfsstat3::NFS3ERR_FBIG)?;
         let real = st.fs.stat(path).map_err(err)?.size;
         let size = st.logical.get(&id).copied().unwrap_or(real);
-        let end = offset + data.len() as u64;
-        if end <= Self::WHOLE.max(size) && size <= Self::WHOLE || size == 0 {
+        if size <= Self::WHOLE && end <= Self::WHOLE || size == 0 && offset == 0 {
             // Rewrite the whole (small) file: existing bytes, then the new ones.
             let mut whole = vec![0u8; size.max(end) as usize];
             let mut off = 0usize;
@@ -270,13 +292,13 @@ impl NtfsNfs {
                 off += n;
             }
             whole[offset as usize..end as usize].copy_from_slice(data);
-            if size > 0 {
-                st.fs.truncate(path, 0).map_err(err)?;
-            }
+            st.logical.insert(id, size);
             st.fs.write_file_contents(path, &whole).map_err(err)?;
+            st.logical.remove(&id);
             return Ok(());
         }
         if end > real {
+            st.logical.insert(id, size);
             // Reserve ahead: double the file, at least 64 MB more. If free
             // space cannot hold that, take just what this write needs.
             let ahead = end.saturating_add(size.max(64 << 20));
@@ -284,10 +306,30 @@ impl NtfsNfs {
                 Self::grow(st, path, end)?;
             }
         }
-        if end > real || st.logical.contains_key(&id) {
-            st.logical.insert(id, size.max(end));
-        }
         fs_ntfs::write::write_at(Path::new(&st.dev), path, offset, data).map_err(err)?;
+        if let Some(reached) = st.logical.get_mut(&id) {
+            *reached = size.max(end);
+        }
+        Ok(())
+    }
+
+    /// Make the file `n` bytes long, with zeros for what it did not have.
+    fn set_size(&self, st: &mut State, id: u64, path: &str, n: u64) -> Result<(), nfsstat3> {
+        let real = st.fs.stat(path).map_err(err)?.size;
+        let size = st.logical.get(&id).copied().unwrap_or(real);
+        // Give back any space reserved ahead first, so sizes are exact.
+        let keep = n.min(size);
+        if keep < real {
+            st.fs.truncate(path, keep).map_err(err)?;
+        }
+        st.logical.remove(&id);
+        if n > keep && n <= Self::WHOLE {
+            self.write_data(st, id, path, keep, &vec![0u8; (n - keep) as usize])?;
+        } else if n > keep {
+            st.logical.insert(id, keep);
+            Self::grow(st, path, n)?;
+            st.logical.remove(&id);
+        }
         Ok(())
     }
 
@@ -502,20 +544,7 @@ impl NFSFileSystem for NtfsNfs {
             self.rw()?;
         }
         if let set_size3::size(n) = setattr.size {
-            // Give back any space reserved ahead first, so sizes are exact.
-            if let Some(l) = st.logical.remove(&id) {
-                st.fs.truncate(&path, l).map_err(err)?;
-            }
-            let size = st.fs.stat(&path).map_err(err)?.size;
-            if n < size {
-                st.fs.truncate(&path, n).map_err(err)?;
-            } else if n > size {
-                if n <= Self::WHOLE {
-                    self.write_data(&mut st, id, &path, size, &vec![0u8; (n - size) as usize])?;
-                } else {
-                    Self::grow(&st, &path, n)?;
-                }
-            }
+            self.set_size(&mut st, id, &path, n)?;
         }
         if let set_mtime::SET_TO_CLIENT_TIME(t) = setattr.mtime {
             let nt = (i64::from(t.seconds) + 11_644_473_600) as u64 * 10_000_000 + u64::from(t.nseconds) / 100;
@@ -545,10 +574,7 @@ impl NFSFileSystem for NtfsNfs {
             match st.fs.read_file(&path, offset + got as u64, &mut buf[got..]) {
                 Ok(0) => break,
                 Ok(n) => got += n,
-                Err(e) => {
-                    self.broken.store(true, Ordering::Relaxed);
-                    return Err(err(e));
-                }
+                Err(e) => return Err(err(e)),
             }
         }
         buf.truncate(got);
@@ -569,16 +595,11 @@ impl NFSFileSystem for NtfsNfs {
         }
         self.rw()?;
         let path = Self::path(&st, id)?;
-        if let Err(e) = self.write_data(&mut st, id, &path, offset, data) {
-            if matches!(e, nfsstat3::NFS3ERR_IO) {
-                self.broken.store(true, Ordering::Relaxed);
-            }
-            return Err(e);
-        }
+        self.write_data(&mut st, id, &path, offset, data)?;
         Ok(self.stat(&mut st, &path)?.1)
     }
 
-    async fn create(&self, dirid: fileid3, filename: &filename3, _attr: sattr3) -> Result<(fileid3, fattr3), nfsstat3> {
+    async fn create(&self, dirid: fileid3, filename: &filename3, attr: sattr3) -> Result<(fileid3, fattr3), nfsstat3> {
         let name = name_of(filename)?;
         let mut st = self.st.lock().unwrap();
         if is_mac_clutter(&name) || dirid >= VIRTUAL {
@@ -595,14 +616,17 @@ impl NFSFileSystem for NtfsNfs {
         self.rw()?;
         let dir = Self::path(&st, dirid)?;
         let path = join(&dir, &name);
-        match st.fs.stat(&path) {
-            // NFS CREATE (unchecked) on an existing file truncates it.
-            Ok(a) if a.file_type != FileType::Directory => {
-                st.logical.remove(&a.file_record_number);
-                st.fs.truncate(&path, 0).map_err(err)?;
+        match Self::look(&st, &path)? {
+            Some(a) if is_dir(&a) => return Err(nfsstat3::NFS3ERR_ISDIR),
+            // NFS CREATE (unchecked) opens an existing file. It is cut only
+            // when the call sets a size: a call sent again, after the file it
+            // made was written to, must not empty it.
+            Some(a) => {
+                if let set_size3::size(n) = attr.size {
+                    self.set_size(&mut st, a.file_record_number, &path, n)?;
+                }
             }
-            Ok(_) => return Err(nfsstat3::NFS3ERR_ISDIR),
-            Err(_) => {
+            None => {
                 windows_name(&name)?;
                 st.fs.create_file(&dir, &name).map_err(err)?;
             }
@@ -622,7 +646,7 @@ impl NFSFileSystem for NtfsNfs {
         self.rw()?;
         let dir = Self::path(&st, dirid)?;
         let path = join(&dir, &name);
-        if st.fs.stat(&path).is_ok() {
+        if Self::look(&st, &path)?.is_some() {
             return Err(nfsstat3::NFS3ERR_EXIST);
         }
         windows_name(&name)?;
@@ -643,7 +667,7 @@ impl NFSFileSystem for NtfsNfs {
         }
         self.rw()?;
         let dir = Self::path(&st, dirid)?;
-        if st.fs.stat(&join(&dir, &name)).is_err() {
+        if Self::look(&st, &join(&dir, &name))?.is_none() {
             windows_name(&name)?;
         }
         st.fs.mkdir(&dir, &name).map_err(err)?;
@@ -840,6 +864,7 @@ pub fn mount(dev: &str, mountpoint: Option<&str>, writable: bool) -> BoxResult<(
 /// Eject, `umount`, Ctrl-C) or the drive goes away.
 #[cfg(not(target_os = "linux"))]
 pub fn mount(dev: &str, mountpoint: Option<&str>, writable: bool) -> BoxResult<()> {
+    let pin = crate::rust_engine::pin(dev, None)?;
     let fs = if writable { Filesystem::mount_rw(dev)? } else { Filesystem::mount(dev)? };
     let label = {
         let l = fs.volume_info()?.volume_name;
@@ -859,9 +884,10 @@ pub fn mount(dev: &str, mountpoint: Option<&str>, writable: bool) -> BoxResult<(
         let _ = give_mount_point(&mountpoint, owner());
     }
 
+    let mut secret = [0u8; 8];
+    File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut secret))?;
     if writable {
-        let mut io = fs_ntfs::fsck::PathIo::open(Path::new(dev))?;
-        fs_ntfs::fsck::begin_write_session_io(&mut io)?;
+        crate::rust_engine::begin_write_session(dev, None)?;
     }
     let (uid, gid) = owner();
     let mut paths = HashMap::new();
@@ -875,41 +901,71 @@ pub fn mount(dev: &str, mountpoint: Option<&str>, writable: bool) -> BoxResult<(
         logical: HashMap::new(),
         last_write: std::time::Instant::now(),
     }));
+    let broken = Arc::new(AtomicBool::new(false));
     let server = NtfsNfs {
         st: state.clone(),
         writable,
         uid,
         gid,
-        broken: AtomicBool::new(false),
-        secret: {
-            let mut b = [0u8; 8];
-            File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b))?;
-            u64::from_le_bytes(b)
-        },
+        broken: broken.clone(),
+        secret: u64::from_le_bytes(secret),
     };
     nfsserve::ALLOWED_UID.store(uid, Ordering::Relaxed);
     let result = serve(server, state.clone(), &mountpoint, writable, &label, dev);
-    state.lock().unwrap().trim();
     if made_dir {
         let _ = as_invoker(&mountpoint, || std::fs::remove_dir(&mountpoint));
     }
     if writable {
-        let path = Path::new(dev);
-        let clean = fs_ntfs::block_io::PathIo::open_ro(path)
-            .ok()
-            .and_then(|mut ro| fs_ntfs::fsck::check_io(&mut ro).ok())
-            .is_some_and(|r| r.findings.is_empty());
-        if clean {
-            let mut io = fs_ntfs::fsck::PathIo::open(path)?;
-            fs_ntfs::fsck::end_write_session_io(&mut io)?;
-            out!("unmounted {label}; the drive checks clean and is safe to unplug");
-        } else {
-            eprintln!("ntfs-ai: the volume stays marked for a full check: run chkdsk on Windows before writing to it again");
+        let trouble = broken.load(Ordering::Relaxed) || state.is_poisoned();
+        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        match close_session(&mut st, &pin, trouble) {
+            Ok(()) if result.is_ok() => out!("unmounted {label}; the drive checks clean and is safe to unplug"),
+            Ok(()) => eprintln!("ntfs-ai: {label} is not mounted; the drive checks clean"),
+            Err(why) => {
+                for why in why {
+                    eprintln!("ntfs-ai: {why}");
+                }
+                eprintln!("ntfs-ai: the volume stays marked for a full check: run chkdsk on Windows before writing to it again");
+            }
         }
     } else {
         out!("unmounted {label}");
     }
     result
+}
+
+/// Finish what is left to write, flush and check the volume, and clear the mark
+/// the session set. If any of that fails, or the drive failed or `trouble`
+/// came up while it was mounted, the mark stays: the reasons are returned.
+fn close_session(st: &mut State, pin: &fs_ntfs::block_io::Pin, trouble: bool) -> Result<(), Vec<String>> {
+    let mut why = Vec::new();
+    st.trim();
+    if !st.logical.is_empty() {
+        let mut names: Vec<_> = st.logical.keys().map(|id| st.called(*id)).collect();
+        names.sort();
+        why.push(format!("these files may have extra zeros at the end: {}", names.join(", ")));
+    }
+    let checked = || -> Result<bool, fs_ntfs::error::Error> {
+        use fs_ntfs::block_io::BlockIo;
+        let mut io = fs_ntfs::fsck::PathIo::open(Path::new(&st.dev))?;
+        io.sync()?;
+        let sound = fs_ntfs::fsck::check_io(&mut io)?.findings.is_empty();
+        if sound && why.is_empty() && !trouble && !pin.failed() {
+            fs_ntfs::fsck::end_write_session_io(&mut io)?;
+        }
+        Ok(sound)
+    };
+    match checked() {
+        Ok(true) => {}
+        Ok(false) => why.push("the check of the drive found problems".into()),
+        Err(e) => why.push(format!("the drive could not be checked: {e}")),
+    }
+    if pin.failed() {
+        why.push("the drive had errors while it was mounted, or another one took its place".into());
+    } else if trouble {
+        why.push("a change made while it was mounted did not finish".into());
+    }
+    if why.is_empty() { Ok(()) } else { Err(why) }
 }
 
 fn serve(server: NtfsNfs, state: Arc<Mutex<State>>, mountpoint: &Path, writable: bool, label: &str, dev: &str) -> BoxResult<()> {
@@ -984,6 +1040,10 @@ fn serve(server: NtfsNfs, state: Arc<Mutex<State>>, mountpoint: &Path, writable:
                 break;
             }
             let mp = mountpoint.to_path_buf();
+            if task.is_finished() {
+                let _ = tokio::task::spawn_blocking(move || unmount(&mp, true)).await;
+                return Err("the server behind the mount stopped".into());
+            }
             if !tokio::task::spawn_blocking(move || is_mounted(&mp)).await.unwrap_or(true) {
                 break; // ejected in Finder or unmounted elsewhere
             }
@@ -1038,6 +1098,7 @@ mod tests {
     /// A server over a small volume of its own, called as the NFS client calls it.
     struct Vol {
         nfs: NtfsNfs,
+        pin: fs_ntfs::block_io::Pin,
         image: PathBuf,
         rt: tokio::runtime::Runtime,
     }
@@ -1067,8 +1128,8 @@ mod tests {
             logical: HashMap::new(),
             last_write: std::time::Instant::now(),
         };
-        let nfs = NtfsNfs { st: Arc::new(Mutex::new(state)), writable: true, uid: 0, gid: 0, broken: AtomicBool::new(false), secret: 0 };
-        Vol { nfs, image, rt: tokio::runtime::Builder::new_current_thread().build().unwrap() }
+        let nfs = NtfsNfs { st: Arc::new(Mutex::new(state)), writable: true, uid: 0, gid: 0, broken: Arc::default(), secret: 0 };
+        Vol { nfs, pin: fs_ntfs::block_io::Pin::new(&image).unwrap(), image, rt: tokio::runtime::Builder::new_current_thread().build().unwrap() }
     }
 
     fn f(name: &str) -> filename3 {
@@ -1116,7 +1177,26 @@ mod tests {
             assert!(r.findings.is_empty(), "{:?}", r.findings);
         }
         fn broken(&self) -> bool {
-            self.nfs.broken.load(Ordering::Relaxed)
+            self.nfs.broken.load(Ordering::Relaxed) || self.pin.failed()
+        }
+        fn write(&self, id: u64, at: u64, data: &[u8]) -> Nfs<()> {
+            self.rt.block_on(self.nfs.write(id, at, data)).map(drop)
+        }
+        fn set_size(&self, id: u64, n: u64) -> Nfs<()> {
+            let size = sattr3 { size: set_size3::size(n), ..Default::default() };
+            self.rt.block_on(self.nfs.setattr(id, size)).map(drop)
+        }
+        fn size(&self, id: u64) -> u64 {
+            self.rt.block_on(self.nfs.getattr(id)).unwrap().size
+        }
+        fn free(&self) -> u64 {
+            self.nfs.st.lock().unwrap().fs.volume_stats().unwrap().free_clusters
+        }
+        fn trim(&self) {
+            self.nfs.st.lock().unwrap().trim()
+        }
+        fn close(&self, trouble: bool) -> Result<(), Vec<String>> {
+            close_session(&mut self.nfs.st.lock().unwrap(), &self.pin, trouble)
         }
     }
 
@@ -1339,6 +1419,258 @@ mod tests {
                 v.rm(ROOT, name).unwrap();
             }
         }
+        v.clean();
+    }
+
+    #[test]
+    fn writes_in_any_order_and_far_out_land_where_they_belong() {
+        let v = vol("order");
+        let free = v.free();
+        let m = 1 << 20;
+        // The client may send the second megabyte first.
+        let a = v.file(ROOT, "a", b"");
+        v.write(a, m, &vec![2; m as usize]).unwrap();
+        v.write(a, 0, &vec![1; m as usize]).unwrap();
+        assert_eq!(v.size(a), 2 * m);
+        assert_eq!(v.read(a).unwrap(), vec![1; m as usize]);
+        assert_eq!(v.rt.block_on(v.nfs.read(a, m, 1 << 20)).unwrap().0, vec![2; m as usize]);
+        // The space reserved ahead of it is all this volume has.
+        v.trim();
+        // A small file, then past what is kept whole, then into its middle.
+        let b = v.file(ROOT, "b", b"start");
+        v.write(b, 100_000, b"end").unwrap();
+        v.write(b, 50, b"middle").unwrap();
+        let mut want = vec![0u8; 100_003];
+        want[..5].copy_from_slice(b"start");
+        want[50..56].copy_from_slice(b"middle");
+        want[100_000..].copy_from_slice(b"end");
+        assert_eq!(v.read(b).unwrap(), want);
+        // Too far for the volume, or for any file: refused, and quickly.
+        let c = v.file(ROOT, "c", b"");
+        for id in [b, c] {
+            let size = v.size(id);
+            assert!(matches!(v.write(id, 1 << 40, b"x"), Err(nfsstat3::NFS3ERR_NOSPC)));
+            assert!(matches!(v.write(id, u64::MAX, b"x"), Err(nfsstat3::NFS3ERR_FBIG)));
+            assert!(matches!(v.set_size(id, 1 << 40), Err(nfsstat3::NFS3ERR_NOSPC)));
+            assert_eq!(v.size(id), size);
+            v.trim();
+            assert_eq!(v.size(id), size);
+        }
+        assert_eq!(v.read(b).unwrap(), want);
+        assert!(!v.broken(), "a full volume is no fault of the drive");
+        for name in ["a", "b", "c"] {
+            v.rm(ROOT, name).unwrap();
+        }
+        assert_eq!(v.free(), free);
+        v.clean();
+    }
+
+    #[test]
+    fn a_size_set_ahead_or_back_is_exact() {
+        let v = vol("sizes");
+        let a = v.file(ROOT, "a", b"");
+        let mut want = vec![7u8; 300_000];
+        v.write(a, 0, &want).unwrap();
+        v.write(a, 300_000, &want).unwrap(); // space is now reserved ahead
+        want.extend(vec![7u8; 300_000]);
+        for n in [600_000, 500_000, 700_000, 70_000, 65_536, 65_000, 65_500, 10, 700, 0, 5, 900_000] {
+            v.set_size(a, n).unwrap();
+            want.resize(n as usize, 0);
+            assert_eq!(v.size(a), n);
+            assert!(v.read(a).unwrap() == want, "at {n}");
+            assert_eq!(v.nfs.st.lock().unwrap().fs.stat("/a").unwrap().size, n);
+        }
+        assert!(v.nfs.st.lock().unwrap().logical.is_empty());
+        v.clean();
+    }
+
+    #[test]
+    fn create_empties_an_existing_file_only_when_told_to() {
+        let v = vol("create");
+        let a = v.file(ROOT, "a", b"kept");
+        let create = |name: &str, size| v.rt.block_on(v.nfs.create(ROOT, &f(name), sattr3 { size, ..Default::default() })).map(|r| r.0);
+        assert_eq!(create("a", set_size3::Void).unwrap(), a);
+        assert_eq!(v.read(a).unwrap(), b"kept");
+        assert_eq!(create("A", set_size3::size(2)).unwrap(), a);
+        assert_eq!(v.read(a).unwrap(), b"ke");
+        create("a", set_size3::size(0)).unwrap();
+        assert_eq!(v.size(a), 0);
+        v.dir(ROOT, "d");
+        assert!(matches!(create("d", set_size3::size(0)), Err(nfsstat3::NFS3ERR_ISDIR)));
+        assert!(matches!(v.rt.block_on(v.nfs.create_exclusive(ROOT, &f("a"))), Err(nfsstat3::NFS3ERR_EXIST)));
+        assert!(matches!(v.rt.block_on(v.nfs.mkdir(ROOT, &f("a"))), Err(nfsstat3::NFS3ERR_EXIST)));
+        v.clean();
+    }
+
+    /// The drive's name leads to another one for a while, as after a swap.
+    #[test]
+    fn what_fails_on_the_drive_is_remembered_and_told_at_the_end() {
+        let _one = crate::rust_engine::ONE_SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        let v = vol("swap");
+        let other = vol("other");
+        // Another serial number than the fixed one of these volumes.
+        use std::os::unix::fs::FileExt;
+        File::options().write(true).open(&other.image).unwrap().write_all_at(&[9; 8], 0x48).unwrap();
+        let theirs = std::fs::read(&other.image).unwrap();
+        let dev = v.image.to_str().unwrap().to_string();
+        let away = v.image.with_extension("away");
+
+        // All well: the mark goes.
+        crate::rust_engine::begin_write_session(&dev, None).unwrap();
+        let a = v.file(ROOT, "a", b"");
+        for i in 0..4 {
+            v.write(a, i * 100_000, &vec![5; 100_000]).unwrap();
+        }
+        assert!(v.nfs.st.lock().unwrap().fs.stat("/a").unwrap().size > 400_000);
+        assert!(matches!(v.mv(ROOT, "nothing", ROOT, "b"), Err(nfsstat3::NFS3ERR_NOENT)));
+        assert_eq!(v.close(false), Ok(()));
+        assert!(!fs_ntfs::fsck::is_dirty(&dev).unwrap());
+
+        crate::rust_engine::begin_write_session(&dev, None).unwrap();
+        v.write(a, 400_000, &vec![6; 100_000]).unwrap();
+        let free = v.free();
+        std::fs::rename(&v.image, &away).unwrap();
+        std::fs::rename(&other.image, &v.image).unwrap();
+        for at in [500_000, 10] {
+            assert!(matches!(v.write(a, at, &vec![7; 100_000]), Err(nfsstat3::NFS3ERR_IO)));
+        }
+        assert!(matches!(v.rt.block_on(v.nfs.create_exclusive(ROOT, &f("a"))), Err(nfsstat3::NFS3ERR_IO)));
+        assert!(matches!(v.rt.block_on(v.nfs.mkdir(ROOT, &f("new"))), Err(nfsstat3::NFS3ERR_IO)));
+        v.trim();
+        assert_eq!(v.nfs.st.lock().unwrap().logical, HashMap::from([(a, 500_000)]));
+        assert!(v.nfs.st.lock().unwrap().last_write.elapsed().is_zero(), "tried again at once");
+        let why = v.close(false).unwrap_err();
+        assert!(why[0].ends_with("extra zeros at the end: /a") && why[1].contains("it is now another drive"), "{why:?}");
+        assert_eq!(std::fs::read(&v.image).unwrap(), theirs);
+
+        // Back again: the trim works, but the mark stays.
+        std::fs::rename(&away, &v.image).unwrap();
+        let why = v.close(false).unwrap_err();
+        assert!(matches!(&why[..], [one] if one.contains("the drive had errors")), "{why:?}");
+        assert!(v.free() > free);
+        assert_eq!(v.size(a), 500_000);
+        assert!(fs_ntfs::fsck::is_dirty(&dev).unwrap());
+        v.clean();
+    }
+
+    #[test]
+    fn a_rename_left_half_done_keeps_the_mark() {
+        let _one = crate::rust_engine::ONE_SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        let v = vol("half");
+        let dev = v.image.to_str().unwrap().to_string();
+        crate::rust_engine::begin_write_session(&dev, None).unwrap();
+        assert!(v.close(true).unwrap_err()[0].contains("did not finish"));
+        assert!(fs_ntfs::fsck::is_dirty(&dev).unwrap());
+        assert_eq!(v.close(false), Ok(()));
+        assert!(!fs_ntfs::fsck::is_dirty(&dev).unwrap());
+        v.clean();
+    }
+
+    /// The drive is full: a small file that can't grow keeps what it had.
+    #[test]
+    fn a_small_file_that_cannot_be_saved_keeps_its_content() {
+        let v = vol("full");
+        let (a, b) = (v.file(ROOT, "a", b"in the record"), v.file(ROOT, "b", &[7; 20_000]));
+        let mut left = 16 << 20;
+        for i in 0.. {
+            let fill = v.file(ROOT, &format!("fill{i}"), b"");
+            while left > 4096 && v.set_size(fill, left).is_err() {
+                left /= 2;
+            }
+            if left <= 4096 {
+                break;
+            }
+        }
+        for i in 0.. {
+            let one = v.file(ROOT, &format!("one{i}"), b"");
+            if v.write(one, 0, &[1; 4096]).is_err() {
+                break;
+            }
+        }
+        assert!(matches!(v.write(a, 5, &[1; 9000]), Err(nfsstat3::NFS3ERR_NOSPC)));
+        assert!(matches!(v.write(b, 19_000, &[1; 30_000]), Err(nfsstat3::NFS3ERR_NOSPC)));
+        assert_eq!(v.read(a).unwrap(), b"in the record");
+        assert_eq!(v.read(b).unwrap(), [7; 20_000]);
+        assert!(!v.broken());
+        v.clean();
+    }
+
+    /// Space is still reserved ahead of a file that is removed, replaced or
+    /// moved: nothing is left to trim, or it is trimmed where it is now.
+    #[test]
+    fn files_gone_or_moved_before_the_trim_close_clean() {
+        let _one = crate::rust_engine::ONE_SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        let v = vol("gone");
+        let dev = v.image.to_str().unwrap().to_string();
+        crate::rust_engine::begin_write_session(&dev, None).unwrap();
+        let free = v.free();
+        let ahead = |dir, name: &str| {
+            let id = v.file(dir, name, b"");
+            v.write(id, 0, &vec![1; 100_000]).unwrap();
+            v.write(id, 100_000, &vec![2; 100_000]).unwrap();
+            assert!(v.nfs.st.lock().unwrap().logical.contains_key(&id));
+            id
+        };
+        ahead(ROOT, "removed");
+        v.rm(ROOT, "removed").unwrap();
+        ahead(ROOT, "replaced");
+        v.file(ROOT, "new", b"new");
+        v.mv(ROOT, "new", ROOT, "replaced").unwrap();
+        v.trim();
+        assert_eq!(free - v.free(), 0);
+        let d = v.dir(ROOT, "d");
+        let a = ahead(d, "a");
+        v.mv(d, "a", d, "b").unwrap();
+        v.mv(ROOT, "d", ROOT, "e").unwrap();
+        assert_eq!(v.close(false), Ok(()));
+        assert_eq!(v.nfs.st.lock().unwrap().fs.stat("/e/b").unwrap().size, 200_000);
+        assert_eq!(v.size(a), 200_000);
+        assert!(!fs_ntfs::fsck::is_dirty(&dev).unwrap());
+        v.clean();
+    }
+
+    /// A SETATTR whose guard names another time changes nothing, and is
+    /// answered once. Sent as the bytes a client sends.
+    #[test]
+    fn a_size_guarded_by_an_old_time_is_left_alone() {
+        use std::io::Write;
+        let v = vol("guard");
+        let a = v.file(ROOT, "a", b"kept");
+        let (st, fh) = (v.nfs.st.clone(), v.nfs.id_to_fh(a).data);
+        let time = v.rt.block_on(v.nfs.getattr(a)).unwrap().ctime;
+        let nfs = NtfsNfs { st, writable: true, uid: 0, gid: 0, broken: Arc::default(), secret: 0 };
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let listener = rt.block_on(NFSTcpListener::bind("127.0.0.1:0", nfs)).unwrap();
+        let mut c = std::net::TcpStream::connect(("127.0.0.1", listener.get_listen_port())).unwrap();
+        c.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        std::thread::spawn(move || rt.block_on(listener.handle_forever()));
+        let mut call = |xid: u32, procedure: u32, args: &[u32]| -> Vec<u32> {
+            let mut words = vec![xid, 0, 2, 100_003, 3, procedure, 0, 0, 0, 0];
+            words.extend(args);
+            let mut bytes = (0x8000_0000 | (words.len() as u32 * 4)).to_be_bytes().to_vec();
+            bytes.extend(words.iter().flat_map(|w| w.to_be_bytes()));
+            c.write_all(&bytes).unwrap();
+            let mut head = [0u8; 4];
+            c.read_exact(&mut head).unwrap();
+            let mut body = vec![0u8; (u32::from_be_bytes(head) & 0x7FFF_FFFF) as usize];
+            c.read_exact(&mut body).unwrap();
+            body.chunks(4).map(|w| u32::from_be_bytes(w.try_into().unwrap())).collect()
+        };
+        let mut setattr = |xid: u32, seconds: u32| {
+            let mut args = vec![fh.len() as u32];
+            args.extend(fh.chunks(4).map(|w| u32::from_be_bytes(w.try_into().unwrap())));
+            // No mode, uid or gid; size 0; no times; the guard.
+            args.extend([0, 0, 0, 1, 0, 0, 0, 0, 1, seconds, time.nseconds]);
+            call(xid, 2, &args)
+        };
+        const NOT_SYNC: u32 = 10_002;
+        let stale = setattr(1, time.seconds + 1);
+        // Replied, accepted, no verifier, success; the status; no attributes.
+        assert_eq!(stale, [1, 1, 0, 0, 0, 0, NOT_SYNC, 0, 0]);
+        assert_eq!(v.read(a).unwrap(), b"kept");
+        let now = setattr(2, time.seconds);
+        assert_eq!((now[0], now[6]), (2, 0));
+        assert_eq!(v.read(a).unwrap(), b"");
         v.clean();
     }
 

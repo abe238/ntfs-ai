@@ -249,6 +249,73 @@ fn a_refusal_keeps_the_alias() {
     }
 }
 
+/// An unlink that is refused, by a list of clusters it cannot read or by an
+/// index under $Extend, leaves both names; one that works takes both; and a
+/// hard link elsewhere keeps the file. [MacOS-NTFS-Writer patch 17]
+#[test]
+fn a_refused_unlink_keeps_the_alias() {
+    for fill in [0, 60] {
+        for linked in [false, true] {
+            let mut dev = volume();
+            folder(&mut dev, "d", fill);
+            let rec = make(&mut dev, "/d", "long name.txt", Some("LONGNA~1.TXT"), false);
+            write_file_contents_io(&mut dev, "/d/long name.txt", &vec![7; 20_000]).unwrap();
+            if linked {
+                link_io(&mut dev, "/d/long name.txt", "/", "link").unwrap();
+            }
+            let before = names(&mut dev, "/d/long name.txt");
+            let good = dev.clone();
+            update_mft_record_io(&mut dev, rec, |record| {
+                let data = attr_io::find_attribute(record, AttrType::Data, None).unwrap();
+                let pairs = data.attr_offset + data.non_resident_mapping_pairs_offset.unwrap() as usize;
+                record[pairs] = 0xFF;
+                Ok(())
+            })
+            .unwrap();
+            let res = unlink_io(&mut dev, "/d/long name.txt");
+            assert_eq!(res.is_ok(), linked, "{res:?}");
+            if !linked {
+                assert_eq!(names(&mut dev, "/d/long name.txt"), before);
+                assert_eq!(at(&mut dev, "/d/LONGNA~1.TXT"), Some(rec));
+            }
+
+            for by in ["long name.txt", "LONGNA~1.TXT"] {
+                let mut dev = good.clone();
+                unlink_io(&mut dev, &format!("/d/{by}")).unwrap();
+                for gone in ["long name.txt", "LONGNA~1.TXT"] {
+                    assert_eq!(at(&mut dev, &format!("/d/{gone}")), None, "by {by}");
+                }
+                assert_eq!(at(&mut dev, "/link"), linked.then_some(rec));
+                assert_clean(&mut dev, "after the unlink");
+            }
+            // Each write fails in turn: the file keeps a name or is gone, and
+            // a name that is left is never only the alias.
+            let run = |dev: &ScratchVolume, fail_at, for_good| {
+                let mut dev = Faults {
+                    inner: dev.clone(),
+                    writes: 0,
+                    fail_at,
+                    for_good,
+                };
+                let _ = unlink_io(&mut dev, "/d/long name.txt");
+                (dev.writes, dev.inner)
+            };
+            let total = run(&good, usize::MAX, false).0;
+            for for_good in [false, true] {
+                for fail_at in 1..=total {
+                    let (_, mut left) = run(&good, fail_at, for_good);
+                    let found = ["long name.txt", "LONGNA~1.TXT"].map(|n| at(&mut left, &format!("/d/{n}")) == Some(rec));
+                    assert_ne!(found, [false, true], "write {fail_at}, for good {for_good}");
+                    if linked {
+                        let held = crate::read::read_attribute_value(&mut left, rec, AttrType::Data, None);
+                        assert_eq!(held.unwrap(), vec![7; 20_000], "write {fail_at}, for good {for_good}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Renames that name the alias, or that take its name, or that differ from
 /// the old name only as Windows folds case.
 #[test]

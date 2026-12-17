@@ -24,9 +24,9 @@ pub use crate::unix_metadata::UnixMetadata;
 use crate::{fsck, read, write};
 
 /// Generic facade error. Wraps the underlying string error from the
-/// lower-level APIs.
+/// lower-level APIs, and its kind. [MacOS-NTFS-Writer patch 18: the kind]
 #[derive(Debug, Clone)]
-pub struct Error(pub String);
+pub struct Error(pub String, pub crate::error::Kind);
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -38,20 +38,20 @@ impl std::error::Error for Error {}
 
 impl From<String> for Error {
     fn from(s: String) -> Self {
-        Error(s)
+        crate::error::Error::from(s).into()
     }
 }
 
-/// The kind is dropped: the facade reports a message only.
 impl From<crate::error::Error> for Error {
     fn from(e: crate::error::Error) -> Self {
-        Error(e.into())
+        let kind = e.kind();
+        Error(e.into(), kind)
     }
 }
 
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
-        Error(e.to_string())
+        crate::error::Error::from(e.to_string()).into()
     }
 }
 
@@ -170,7 +170,7 @@ impl Filesystem {
 
     fn mount_rw_as(path: impl AsRef<Path>, replay: bool) -> Result<Self, Error> {
         let fs = Self::mount(path)?;
-        crate::prepare_rw_mount_path(&fs.image, replay).map_err(|e| Error(e.to_string()))?;
+        crate::prepare_rw_mount_path(&fs.image, replay).map_err(Error::from)?;
         match fs.upgrade_volume_version() {
             Ok(true) => log::info!(
                 target: "fs_ntfs::facade",

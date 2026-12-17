@@ -960,11 +960,11 @@ where
     apply_fixup_on_write(&mut record, params.bytes_per_sector).map_err(E::from)?;
 
     io.write_all_at(offset, &record)
-        .map_err(|e| E::from(Error::io(format!("write record {record_number}: {e}"))))?;
-    io.sync().map_err(|e| E::from(Error::from(e)))?;
+        .map_err(|e| E::from(Error::io(format!("write record {record_number}: {e}")).after_write()))?;
+    io.sync().map_err(|e| E::from(Error::from(e).after_write()))?;
     // A record `$MFTMirr` holds is copied there too, or the two disagree
     // from this write on (#145, #481).
-    sync_mftmirr_record_with_io(io, &params, record_number).map_err(E::from)?;
+    sync_mftmirr_record_with_io(io, &params, record_number).map_err(|e| E::from(e.after_write()))?;
     Ok(())
 }
 

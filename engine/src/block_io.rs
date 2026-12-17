@@ -26,7 +26,9 @@ use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::raw::c_int;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Positioned block-device-style I/O.
 ///
@@ -144,6 +146,107 @@ pub(crate) fn file_or_device_size(file: &File, path: &Path) -> Result<u64, Strin
     }
 }
 
+/// A volume this process works on, by the path it opens it with. While this
+/// lives, every open of that path reads the serial number through the new
+/// handle and is refused if it is another volume's: the engine opens the path
+/// again for every step, and a drive's name can pass to the next one plugged
+/// in. Volumes with the same serial number (copies) are not told apart.
+/// [MacOS-NTFS-Writer patch 18]
+pub struct Pin(Arc<Held>);
+
+pub(crate) struct Held {
+    path: PathBuf,
+    serial: u64,
+    failed: AtomicBool,
+}
+
+static PINS: Mutex<Vec<Arc<Held>>> = Mutex::new(Vec::new());
+
+impl Pin {
+    /// Hold on to the volume `path` leads to now.
+    pub fn new(path: &Path) -> Result<Self, String> {
+        let mut file = File::open(path).map_err(|e| format!("open ro '{}': {e}", path.display()))?;
+        let held = Arc::new(Held {
+            path: path.to_path_buf(),
+            serial: serial_of(&mut file).map_err(|e| format!("read volume serial: {e}"))?,
+            failed: AtomicBool::new(false),
+        });
+        PINS.lock().unwrap_or_else(|p| p.into_inner()).push(held.clone());
+        Ok(Pin(held))
+    }
+
+    /// The volume serial number, as in the boot sector.
+    pub fn serial(&self) -> u64 {
+        self.0.serial
+    }
+
+    /// Whether the drive failed an open, read, write or flush since, or its
+    /// path led to another one. What the engine itself refuses is not counted.
+    pub fn failed(&self) -> bool {
+        self.0.failed.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Pin {
+    fn drop(&mut self) {
+        PINS.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|held| !Arc::ptr_eq(held, &self.0));
+    }
+}
+
+fn serial_of(file: &mut File) -> std::io::Result<u64> {
+    let mut b = [0u8; 8];
+    file.seek(SeekFrom::Start(0x48))?;
+    file.read_exact(&mut b)?;
+    Ok(u64::from_le_bytes(b))
+}
+
+impl Held {
+    /// Remember an error the operating system gave for the drive.
+    pub(crate) fn note(held: &Option<Arc<Held>>, e: &std::io::Error) {
+        if let (Some(held), Some(_)) = (held, e.raw_os_error()) {
+            held.failed.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Open `path` with `options`, and see that it is the volume pinned there,
+    /// if one is.
+    pub(crate) fn open(path: &Path, options: &OpenOptions) -> std::io::Result<(File, Option<Arc<Held>>)> {
+        let held = PINS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .find(|held| held.path == path)
+            .cloned();
+        let opened = options.open(path).and_then(|mut file| {
+            if let Some(held) = &held {
+                if serial_of(&mut file)? != held.serial {
+                    held.failed.store(true, Ordering::Relaxed);
+                    return Err(std::io::Error::other("it is now another drive"));
+                }
+            }
+            Ok(file)
+        });
+        match opened {
+            Ok(file) => Ok((file, held)),
+            Err(e) => {
+                Held::note(&held, &e);
+                Err(e)
+            }
+        }
+    }
+
+    /// [`sync_file_or_device`], remembering a failure.
+    pub(crate) fn sync(held: &Option<Arc<Held>>, file: &File) -> Result<(), String> {
+        sync_file_or_device(file).inspect_err(|_| {
+            if let Some(held) = held {
+                held.failed.store(true, Ordering::Relaxed);
+            }
+        })
+    }
+}
+
 /// `BlockIo` backed by a real filesystem path. Holds a single RW
 /// `File` open for the duration so the existing path-based mutator
 /// API doesn't pay the open-then-close cost on every record write the
@@ -153,20 +256,19 @@ pub struct PathIo {
     size: u64,
     /// [`PathIo::open_exclusive`] locked `file`, so dropping unlocks it.
     locked: bool,
+    held: Option<Arc<Held>>,
 }
 
 impl PathIo {
     pub fn open_rw(path: &Path) -> Result<Self, String> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
+        let (file, held) = Held::open(path, OpenOptions::new().read(true).write(true))
             .map_err(|e| format!("open rw '{}': {e}", path.display()))?;
         let size = file_or_device_size(&file, path)?;
         Ok(Self {
             file,
             size,
             locked: false,
+            held,
         })
     }
 
@@ -204,7 +306,7 @@ impl PathIo {
                 options.custom_flags(libc::O_EXCL);
             }
         }
-        let file = options.open(path).map_err(|e| {
+        let (file, pinned) = Held::open(path, &options).map_err(|e| {
             if cfg!(target_os = "linux") && e.raw_os_error() == Some(libc::EBUSY) {
                 held()
             } else {
@@ -223,6 +325,7 @@ impl PathIo {
             file,
             size: 0,
             locked: true,
+            held: pinned,
         };
         io.size = file_or_device_size(&io.file, path)?;
         Ok(io)
@@ -232,12 +335,14 @@ impl PathIo {
     /// only read but go through the same trait surface (e.g. resolve
     /// path → MFT record number).
     pub fn open_ro(path: &Path) -> Result<Self, String> {
-        let file = File::open(path).map_err(|e| format!("open ro '{}': {e}", path.display()))?;
+        let (file, held) = Held::open(path, OpenOptions::new().read(true))
+            .map_err(|e| format!("open ro '{}': {e}", path.display()))?;
         let size = file_or_device_size(&file, path)?;
         Ok(Self {
             file,
             size,
             locked: false,
+            held,
         })
     }
 }
@@ -297,9 +402,11 @@ impl BlockIo for PathIo {
     fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), String> {
         self.file
             .seek(SeekFrom::Start(offset))
+            .inspect_err(|e| Held::note(&self.held, e))
             .map_err(|e| format!("seek {offset}: {e}"))?;
         self.file
             .read_exact(buf)
+            .inspect_err(|e| Held::note(&self.held, e))
             .map_err(|e| format!("read_exact @{offset} len {}: {e}", buf.len()))
     }
 
@@ -308,9 +415,11 @@ impl BlockIo for PathIo {
         crash_gate(&mut self.file, offset, buf);
         self.file
             .seek(SeekFrom::Start(offset))
+            .inspect_err(|e| Held::note(&self.held, e))
             .map_err(|e| format!("seek {offset}: {e}"))?;
         self.file
             .write_all(buf)
+            .inspect_err(|e| Held::note(&self.held, e))
             .map_err(|e| format!("write_all @{offset} len {}: {e}", buf.len()))
     }
 
@@ -321,7 +430,7 @@ impl BlockIo for PathIo {
     fn sync(&mut self) -> Result<(), String> {
         #[cfg(feature = "crash-test")]
         crash_log_sync();
-        sync_file_or_device(&self.file)
+        Held::sync(&self.held, &self.file)
     }
 }
 
@@ -678,6 +787,46 @@ mod tests {
         let mut dev = MemDev::with_bytes(b"abc" as &[u8]);
         let r: &mut dyn BlockIo = &mut dev;
         assert_eq!(r.size(), 3);
+    }
+
+    /// [MacOS-NTFS-Writer patch 18]
+    #[test]
+    fn a_pinned_path_opens_only_the_volume_it_had() {
+        let dir = std::env::temp_dir().join(format!("fs-ntfs-pin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        for (p, serial) in [(&a, 1u8), (&b, 2)] {
+            let mut bytes = vec![0u8; 4096];
+            bytes[0x48] = serial;
+            std::fs::write(p, bytes).unwrap();
+        }
+        let refused = |p: &Path| {
+            [
+                PathIo::open_rw(p).err(),
+                PathIo::open_ro(p).err(),
+                PathIo::open_exclusive(p).err(),
+                crate::fsck::PathIo::open(p).err().map(|e| e.to_string()),
+            ]
+            .map(|e| e.is_some_and(|e| e.contains("another drive")))
+        };
+        let pin = Pin::new(&a).unwrap();
+        assert_eq!((pin.serial(), refused(&a), refused(&b)), (1, [false; 4], [false; 4]));
+        // Past the end is the caller's mistake, not the drive's.
+        let mut io = PathIo::open_rw(&a).unwrap();
+        assert!(io.read_exact_at(4090, &mut [0; 8]).is_err() && !pin.failed());
+        // A handle opened before goes on; a new one is refused.
+        std::fs::rename(&b, &a).unwrap();
+        io.write_all_at(0, b"old one").unwrap();
+        assert!(!pin.failed());
+        assert_eq!(refused(&a), [true; 4]);
+        assert!(pin.failed() && !std::fs::read(&a).unwrap().starts_with(b"old"));
+        // A write the system refuses is the drive's failure.
+        let other = Pin::new(&a).unwrap();
+        drop(pin);
+        assert!(PathIo::open_ro(&a).unwrap().write_all_at(0, b"x").is_err() && other.failed());
+        drop(other);
+        assert_eq!(refused(&a), [false; 4]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // --- PathIo::sync --------------------------------------------------------

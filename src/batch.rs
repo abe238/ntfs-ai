@@ -87,7 +87,7 @@ fn words(line: &str) -> Result<Vec<String>, String> {
 }
 
 fn local_file(p: &str) -> Result<(), String> {
-    match std::fs::metadata(p) {
+    match as_invoker(Path::new(p), || std::fs::metadata(p)).map_err(|e| e.to_string())? {
         Ok(m) if m.is_file() => Ok(()),
         Ok(_) => Err(format!("{p}: not a regular file")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!("{p}: No such file or directory")),
@@ -174,7 +174,7 @@ pub fn run(dev: &str, rest: &[String], dry_run: bool, serial: &str) -> BoxResult
     let text = match rest {
         [] => read_stdin()?,
         [f] if f == "-" => read_stdin()?,
-        [f] => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?,
+        [f] => as_invoker(Path::new(f), || std::fs::read_to_string(f))?.map_err(|e| format!("{f}: {e}"))?,
         _ => return Err(coded("invalid_args", "batch takes one file (or - for stdin) after the volume; see --help".into())),
     };
     let lines = match parse_script(&text) {
@@ -201,10 +201,7 @@ pub fn run(dev: &str, rest: &[String], dry_run: bool, serial: &str) -> BoxResult
     }
     let log = UndoLog::new(serial, dev);
     log.check_writable()?;
-    rust_engine::probe_device_flush(dev)?;
-    let mut io = fs_ntfs::fsck::PathIo::open(Path::new(dev))?;
-    fs_ntfs::fsck::begin_write_session_io(&mut io)?;
-    drop(io);
+    let _pin = rust_engine::begin_write_session(dev, Some(serial))?;
     let result = run_lines(dev, &lines, log);
     if let Err(e) = rust_engine::end_write_session(dev, result.is_ok()) {
         if result.is_ok() {
@@ -476,7 +473,7 @@ fn plan(fs: &Filesystem, dev: &str, sim: &mut Sim, l: &Line, put_bytes: &mut u64
         }
         "put" => {
             let p = nfc(&a[1]);
-            let len = std::fs::metadata(&a[0]).map_err(|e| format!("{}: {e}", a[0]))?.len();
+            let len = as_invoker(Path::new(&a[0]), || std::fs::metadata(&a[0]))?.map_err(|e| format!("{}: {e}", a[0]))?.len();
             sim.absent(&p)?;
             *put_bytes += len;
             rust_engine::check_space(fs, dev, *put_bytes, &p)?;
@@ -836,10 +833,7 @@ pub fn undo(dev: &str, rest: &[String], dry_run: bool, serial: &str) -> BoxResul
         out!("nothing written");
         return Ok(());
     }
-    rust_engine::probe_device_flush(dev)?;
-    let mut io = fs_ntfs::fsck::PathIo::open(Path::new(dev))?;
-    fs_ntfs::fsck::begin_write_session_io(&mut io)?;
-    drop(io);
+    let _pin = rust_engine::begin_write_session(dev, Some(serial))?;
     let mut left = Vec::new();
     let result = (|| -> BoxResult<()> {
         let fs = Filesystem::mount_rw(dev)?;
@@ -891,6 +885,7 @@ mod tests {
     /// A batch and its undo as root for a user: every touch of the undo folder is made as them.
     #[test]
     fn root_keeps_the_undo_log_as_the_user() {
+        let _one = rust_engine::ONE_SESSION.lock().unwrap_or_else(|p| p.into_inner());
         let root = crate::invoker::sys::PretendRoot::new("undo");
         let img = root.0.with_extension("img");
         let vol = img.to_str().unwrap();
@@ -900,11 +895,12 @@ mod tests {
             let serial = crate::boot_serial(vol)?;
             let log = UndoLog::path(&serial);
             assert_eq!(ux::error_code(UndoLog::load(&serial).err().unwrap().as_ref()), "not_found");
-            let script = root.0.with_extension("txt");
-            std::fs::write(&script, "mkdir /A\nmkdir /A/B\n")?;
-            let ran = run(vol, &[script.to_string_lossy().into_owned()], false, &serial);
-            std::fs::remove_file(&script)?;
-            ran?;
+            // The batch file and a file it copies in are the user's too.
+            let (script, data) = (root.0.join("batch.txt"), root.0.join("data"));
+            root.open(|| std::fs::write(&data, "x").and_then(|()| std::fs::write(&script, format!("mkdir /A\nput '{}' /A/B\n", data.display()))))?;
+            let script = [script.to_string_lossy().into_owned()];
+            run(vol, &script, true, &serial)?;
+            run(vol, &script, false, &serial)?;
             assert_eq!(root.open(|| std::fs::read_dir(log.parent().unwrap()).unwrap().count()), 1, "the probe or a half-written log is left");
             assert_eq!(UndoLog::load(&serial)?.steps.len(), 2);
             undo(vol, &[], false, &serial)?;

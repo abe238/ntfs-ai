@@ -8,7 +8,7 @@
 //! no volume yet, so it makes its own checks (see [`format`]).
 
 use crate::invoker::as_invoker;
-use crate::rust_engine::{end_write_session, probe_device_flush, split};
+use crate::rust_engine::{begin_write_session, end_write_session, probe_device_flush, split};
 use fs_ntfs::block_io::{BlockIo, PathIo};
 use fs_ntfs::facade::Filesystem;
 use fs_ntfs::write::{self, file_attr, FileAttributesChange, FileTimes};
@@ -198,10 +198,7 @@ pub fn run(cmd: &str, dev: &str, rest: &[String], dry_run: bool) -> BoxResult<()
     }
     // The same write session rust_engine::run opens: the volume is marked
     // dirty before the first write and cleared only after a clean finish.
-    probe_device_flush(dev)?;
-    let mut io = fs_ntfs::fsck::PathIo::open(Path::new(dev))?;
-    fs_ntfs::fsck::begin_write_session_io(&mut io)?;
-    drop(io);
+    let _pin = begin_write_session(dev, None)?;
     let result = Filesystem::mount_rw(dev).map_err(Into::into).and_then(|fs| apply(&fs, dev, &op)).map_err(no_such);
     if let Err(e) = end_write_session(dev, result.is_ok()) {
         if result.is_ok() {

@@ -1313,10 +1313,26 @@ impl ListedFile {
             .map(|s| s.number)
             .collect();
         if let Err(e) = self.write_list_value(io) {
-            return Err(self.abandon(io, e));
+            // Written over the old list, it may name the new records already.
+            // [MacOS-NTFS-Writer patch 17]
+            let in_place = matches!(&self.list, List::NonResident { runs, .. }
+                if !runs.iter().all(|run| self.new_clusters.contains(run)));
+            return Err(if in_place {
+                e.after_write()
+            } else {
+                self.abandon(io, e)
+            });
         }
+        // From here on the records may name what the change is for: a caller
+        // does not free it. [MacOS-NTFS-Writer patch 17]
+        self.write_records(io, &emptied).map_err(Error::after_write)
+    }
+
+    /// Write the changed records, the base record last, then free the records
+    /// and clusters they no longer name.
+    fn write_records<T: BlockIo + ?Sized>(&self, io: &mut T, emptied: &[u64]) -> Result<(), Error> {
         let params = self.params;
-        for segment in self.segments[1..].iter_mut().filter(|s| s.dirty) {
+        for segment in self.segments[1..].iter().filter(|s| s.dirty) {
             if emptied.contains(&segment.number) {
                 continue;
             }

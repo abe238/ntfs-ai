@@ -3,9 +3,11 @@
 //! The safety checks in main.rs (mount, device identity, protected list,
 //! Windows state) run before anything here writes.
 
+use crate::invoker::as_invoker;
+use fs_ntfs::block_io::Pin;
 use fs_ntfs::facade::{FileType, Filesystem};
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use unicode_normalization::UnicodeNormalization;
 
 type BoxResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -37,6 +39,35 @@ pub(crate) fn probe_device_flush(dev: &str) -> BoxResult<()> {
             .map_err(|e| format!("{dev}: the disk refused a flush ({e}); nothing written"))?;
     }
     Ok(())
+}
+
+/// Hold on to the volume `dev` leads to, for as long as the pin lives: each
+/// later open of `dev` must find the same serial number. Refused if it is not
+/// the volume `--expect-serial` names, or not `serial`, read earlier.
+pub(crate) fn pin(dev: &str, serial: Option<&str>) -> BoxResult<Pin> {
+    let args: Vec<String> = std::env::args().collect();
+    let named = args.iter().position(|a| a == "--expect-serial").and_then(|i| args.get(i + 1));
+    let pin = Pin::new(std::path::Path::new(dev))?;
+    let now = format!("{:016X}", pin.serial());
+    if named.map(String::as_str).into_iter().chain(serial).any(|s| !s.eq_ignore_ascii_case(&now)) {
+        return Err(Box::new(crate::ux::Coded { code: "serial_mismatch", message: format!("{dev} changed to another drive; nothing done") }));
+    }
+    Ok(pin)
+}
+
+/// The engine keeps one write session a process, so tests take turns.
+#[cfg(test)]
+pub(crate) static ONE_SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Start a write session: the volume is pinned, and marked dirty before the
+/// first write, so a write cut off part way (a pulled cable, a crash, Ctrl-C)
+/// leaves it asking Windows for a full check instead of passing as clean.
+pub(crate) fn begin_write_session(dev: &str, serial: Option<&str>) -> BoxResult<Pin> {
+    let pin = pin(dev, serial)?;
+    probe_device_flush(dev)?;
+    let mut io = fs_ntfs::fsck::PathIo::open(std::path::Path::new(dev))?;
+    fs_ntfs::fsck::begin_write_session_io(&mut io)?;
+    Ok(pin)
 }
 
 fn nfc_args(cmd: &str, rest: &[String]) -> Vec<String> {
@@ -89,7 +120,7 @@ pub fn dry_run(cmd: &str, dev: &str, rest: &[String]) -> BoxResult<()> {
     };
     match cmd {
         "put" => {
-            let meta = std::fs::metadata(&rest[0]).map_err(|e| format!("{}: {e}", rest[0]))?;
+            let meta = as_invoker(rest[0].as_ref(), || std::fs::metadata(&rest[0]))?.map_err(|e| format!("{}: {e}", rest[0]))?;
             absent(&rest[1])?;
             check_space(&fs, dev, meta.len(), &rest[1])?;
             out!("would copy {} ({} bytes) to {}", rest[0], meta.len(), rest[1]);
@@ -261,19 +292,18 @@ fn put_streamed(fs: &Filesystem, dev: &str, mut src: &File, len: u64, target: &s
 /// source's modification time, and read the copy back against the source.
 /// On failure, says whether the partial copy is worth keeping: only a copy
 /// that was fully written but reads back different is kept, to look at.
-fn put_copy(fs: &Filesystem, dev: &str, local: &str, len: u64, part: &str) -> Result<(), (bool, Box<dyn std::error::Error>)> {
+fn put_copy(fs: &Filesystem, dev: &str, local: &str, mut src: &File, len: u64, part: &str) -> Result<(), (bool, Box<dyn std::error::Error>)> {
     let lose = |e: Box<dyn std::error::Error>| (false, e);
-    let src = File::open(local).map_err(|e| lose(format!("{local}: {e}").into()))?;
-    put_streamed(fs, dev, &src, len, part).map_err(lose)?;
+    put_streamed(fs, dev, src, len, part).map_err(lose)?;
     // keep the source's modification time
-    let mtime = std::fs::metadata(local).and_then(|m| m.modified()).map_err(|e| lose(e.into()))?;
+    let mtime = src.metadata().and_then(|m| m.modified()).map_err(|e| lose(e.into()))?;
     if let Ok(d) = mtime.duration_since(std::time::UNIX_EPOCH) {
         let nt = (d.as_secs() + 11_644_473_600) * 10_000_000 + u64::from(d.subsec_nanos() / 100);
         let times = fs_ntfs::write::FileTimes { modification: Some(nt), ..Default::default() };
         fs_ntfs::write::set_times(std::path::Path::new(dev), part, times).map_err(|e| lose(e.into()))?;
     }
     // read back and compare, a chunk at a time against the source
-    let mut src = File::open(local).map_err(|e| lose(format!("{local}: {e}").into()))?;
+    src.seek(SeekFrom::Start(0)).map_err(|e| lose(format!("{local}: {e}").into()))?;
     let (mut want, mut got) = (vec![0u8; PUT_CHUNK], vec![0u8; PUT_CHUNK]);
     let mut off = 0u64;
     loop {
@@ -305,14 +335,7 @@ fn put_copy(fs: &Filesystem, dev: &str, local: &str, len: u64, part: &str) -> Re
 
 pub fn run(cmd: &str, dev: &str, rest: &[String], long: bool) -> BoxResult<()> {
     let writes = matches!(cmd, "put" | "mkdir" | "rm" | "mv");
-    if writes {
-        probe_device_flush(dev)?;
-        // Mark the volume dirty before the first write, so a write cut off
-        // part way (a pulled cable, a crash, Ctrl-C) leaves it asking Windows
-        // for a full check instead of passing as clean.
-        let mut io = fs_ntfs::fsck::PathIo::open(std::path::Path::new(dev))?;
-        fs_ntfs::fsck::begin_write_session_io(&mut io)?;
-    }
+    let _pin = if writes { Some(begin_write_session(dev, None)?) } else { None };
     // "No such file or directory" for a missing name, as elsewhere on macOS.
     let result = run_inner(cmd, dev, rest, long).map_err(|e| {
         let m = e.to_string();
@@ -396,7 +419,8 @@ pub(crate) fn exec(fs: &Filesystem, cmd: &str, dev: &str, rest: &[String], long:
         "get" => {
             // Look the file up first: a missing one leaves no empty local file behind.
             let size = fs.stat(&rest[0])?.size;
-            let mut out = File::options().write(true).create_new(true).open(&rest[1])
+            let local = std::path::Path::new(&rest[1]);
+            let mut out = as_invoker(local, || File::options().write(true).create_new(true).open(local))?
                 .map_err(|e| format!("{}: {e}", rest[1]))?;
             let copied = (|| -> BoxResult<()> {
                 // 8 MB a read: each read looks the path up again.
@@ -415,7 +439,7 @@ pub(crate) fn exec(fs: &Filesystem, cmd: &str, dev: &str, rest: &[String], long:
             })();
             if let Err(e) = copied {
                 // This command made the file; a partial copy must not pass for the file.
-                let _ = std::fs::remove_file(&rest[1]);
+                let _ = as_invoker(local, || std::fs::remove_file(local));
                 return Err(e);
             }
         }
@@ -424,12 +448,11 @@ pub(crate) fn exec(fs: &Filesystem, cmd: &str, dev: &str, rest: &[String], long:
             if exists(&fs, target) {
                 return Err(format!("{target}: already exists").into());
             }
-            let src = File::open(local).map_err(|e| format!("{local}: {e}"))?;
+            let src = as_invoker(local.as_ref(), || File::open(local))?.map_err(|e| format!("{local}: {e}"))?;
             if !src.metadata()?.is_file() {
                 return Err(format!("{local}: not a regular file").into());
             }
             let len = src.metadata()?.len();
-            drop(src);
             check_space(&fs, dev, len, target)?;
             // The copy is made under a temporary name and gets its real name
             // only once it reads back identical, so a copy cut off part way
@@ -447,7 +470,7 @@ pub(crate) fn exec(fs: &Filesystem, cmd: &str, dev: &str, rest: &[String], long:
                 let _ = fs.unlink(target);
                 return Err(e.into());
             }
-            if let Err((keep, e)) = put_copy(&fs, dev, local, len, &part) {
+            if let Err((keep, e)) = put_copy(&fs, dev, local, &src, len, &part) {
                 if !keep {
                     let _ = fs.unlink(&part); // do not leave a partial file
                 }
@@ -525,6 +548,7 @@ pub fn check(dev: &str) -> BoxResult<bool> {
 /// and checks that the volume holds exactly what the plan said.
 pub fn replay_log(dev: &str, dry_run: bool, serial: &str, undo: Option<&str>) -> BoxResult<()> {
     let path = std::path::Path::new(dev);
+    let _pin = pin(dev, Some(serial))?;
     let mut io = fs_ntfs::block_io::PathIo::open_ro(path)?;
     let state = fs_ntfs::fsck::logfile_state_io(&mut io)?;
     out!("journal now: {}", state.describe());
@@ -623,6 +647,7 @@ pub fn undo_replay(dev: &str, serial: &str, file: &str) -> BoxResult<()> {
         writes.push((off, before, after));
     }
     let path = std::path::Path::new(dev);
+    let _pin = pin(dev, Some(serial))?;
     let mut io = fs_ntfs::block_io::PathIo::open_rw(path)?;
     let mut last = std::collections::BTreeMap::new();
     for (off, _, after) in &writes {
@@ -662,6 +687,72 @@ pub(crate) fn utc_minute(secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `put`, its dry run and `get` touch the local files as the user.
+    #[test]
+    fn root_copies_to_and_from_the_home_folder_as_the_user() {
+        let root = crate::invoker::sys::PretendRoot::new("copy");
+        let img = root.0.with_extension("img");
+        let vol = img.to_str().unwrap();
+        File::create(&img).unwrap().set_len(16 << 20).unwrap();
+        crate::extras_write::format(vol, &[], false, false, None).unwrap();
+        let fs = Filesystem::mount_rw(vol).unwrap();
+        let (a, b) = (root.0.join("a"), root.0.join("b"));
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i / 7) as u8).collect();
+        root.open(|| std::fs::write(&a, &data)).unwrap();
+        let s = |p: &std::path::Path| p.to_str().unwrap().to_string();
+        MIN_FREE_PCT.store(0, std::sync::atomic::Ordering::Relaxed);
+        dry_run("put", vol, &[s(&a), "/a".into()]).unwrap();
+        exec(&fs, "put", vol, &[s(&a), "/a".into()], false).unwrap();
+        assert!(root.calls().len() > 6, "the local file was not read as the user");
+        exec(&fs, "get", vol, &["/a".into(), s(&b)], false).unwrap();
+        assert_eq!(root.open(|| std::fs::read(&b)).unwrap(), data);
+        // An existing file is not replaced, and a link is not followed.
+        root.open(|| std::os::unix::fs::symlink("nothing-there", root.0.join("link"))).unwrap();
+        for p in [&b, &root.0.join("link")] {
+            assert!(exec(&fs, "get", vol, &["/a".into(), s(p)], false).is_err());
+        }
+        std::fs::remove_file(&img).unwrap();
+    }
+
+    /// The name of a volume passes to another one: refused before and during a
+    /// session, and nothing is written to the other.
+    #[test]
+    fn a_session_stays_on_the_volume_it_started_on() {
+        let _one = ONE_SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = std::env::temp_dir().join(format!("ntfs-ai-pin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str| {
+            let p = dir.join(name);
+            File::create(&p).unwrap().set_len(16 << 20).unwrap();
+            crate::extras_write::format(p.to_str().unwrap(), &[], false, false, None).unwrap();
+            p
+        };
+        let (a, b) = (make("a.img"), make("b.img"));
+        let (dev, other) = (a.to_str().unwrap(), std::fs::read(&b).unwrap());
+        let serial = crate::boot_serial(dev).unwrap();
+        let wrong = crate::boot_serial(b.to_str().unwrap()).unwrap();
+        let e = begin_write_session(dev, Some(&wrong)).err().unwrap();
+        assert_eq!(crate::ux::error_code(e.as_ref()), "serial_mismatch");
+
+        let pin = begin_write_session(dev, Some(&serial)).unwrap();
+        let fs = Filesystem::mount_rw(dev).unwrap();
+        fs.mkdir("/", "before").unwrap();
+        assert!(!pin.failed());
+        std::fs::rename(&b, &a).unwrap();
+        for cmd in [["mkdir", "/x"], ["rm", "/before"]] {
+            assert!(exec(&fs, cmd[0], dev, &[cmd[1].into()], false).is_err());
+        }
+        let e = fs.mkdir("/", "x").unwrap_err().to_string();
+        assert!(e.contains("it is now another drive") && pin.failed(), "{e}");
+        assert!(end_write_session(dev, true).is_err() && end_write_session(dev, false).is_err());
+        assert_eq!(std::fs::read(&a).unwrap(), other);
+        // Let go, the name is free again.
+        drop(pin);
+        drop(begin_write_session(dev, Some(&wrong)).unwrap());
+        end_write_session(dev, true).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn root_saves_and_reads_a_replay_undo_file_as_the_user() {

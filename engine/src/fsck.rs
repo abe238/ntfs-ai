@@ -62,7 +62,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use crate::attr_io::AttrType;
-use crate::block_io::BlockIo;
+use crate::block_io::{BlockIo, Held};
 pub use crate::logfile::LogfileState;
 
 /// `$Volume` / `$LogFile` MFT record numbers (fixed by the NTFS spec).
@@ -130,17 +130,15 @@ impl<T: BlockIo + ?Sized> FsckIo for T {}
 pub struct PathIo {
     file: File,
     size: u64,
+    held: Option<std::sync::Arc<Held>>,
 }
 
 impl PathIo {
     pub fn open(path: &Path) -> Result<Self, Error> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
+        let (file, held) = Held::open(path, OpenOptions::new().read(true).write(true))
             .map_err(|e| format!("open rw '{}': {e}", path.display()))?;
         let size = crate::block_io::file_or_device_size(&file, path)?;
-        Ok(Self { file, size })
+        Ok(Self { file, size, held })
     }
 }
 
@@ -148,9 +146,11 @@ impl BlockIo for PathIo {
     fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), String> {
         self.file
             .seek(SeekFrom::Start(offset))
+            .inspect_err(|e| Held::note(&self.held, e))
             .map_err(|e| format!("seek {offset}: {e}"))?;
         self.file
             .read_exact(buf)
+            .inspect_err(|e| Held::note(&self.held, e))
             .map_err(|e| format!("read_exact @{offset} len {}: {e}", buf.len()))
     }
 
@@ -159,9 +159,11 @@ impl BlockIo for PathIo {
         crate::block_io::crash_gate(&mut self.file, offset, buf);
         self.file
             .seek(SeekFrom::Start(offset))
+            .inspect_err(|e| Held::note(&self.held, e))
             .map_err(|e| format!("seek {offset}: {e}"))?;
         self.file
             .write_all(buf)
+            .inspect_err(|e| Held::note(&self.held, e))
             .map_err(|e| format!("write_all @{offset} len {}: {e}", buf.len()))
     }
 
@@ -172,7 +174,7 @@ impl BlockIo for PathIo {
     fn sync(&mut self) -> Result<(), String> {
         #[cfg(feature = "crash-test")]
         crate::block_io::crash_log_sync();
-        crate::block_io::sync_file_or_device(&self.file)
+        Held::sync(&self.held, &self.file)
     }
 }
 

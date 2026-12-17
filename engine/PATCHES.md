@@ -95,3 +95,18 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    (patch 2) goes only after every check that can refuse, and a move onto the same file's own name
    leaves it. Renaming a file by its alias renames the long name; it used to leave only a DOS name.
    A replacing rename that changes only capitals renames, where it did nothing.
+17. Saves that fail part way (src/write.rs, src/error.rs, src/mft_io.rs, src/idx_block.rs,
+   src/attr_list.rs, src/mft_bitmap.rs, tests in src/test_failed_writes.rs). Once the write of a
+   record, an index block or an attribute list was tried, an error carries that (`Error::after_write`),
+   and the clusters and the record slot it may name are left allocated: a write reported as failed
+   may have landed, and the next file was given the same clusters. Leaked space is safe, and chkdsk
+   takes it back. A refusal before that write gives everything back as before. `replace_file_contents_io`
+   no longer empties a file whose pieces its record can't name: the new content goes whole into one new
+   run, which takes the place of the old in one write of the record. `grow_nonresident_io` moves a
+   small file into clusters as it is, where it held the whole new length in memory and wrote it out.
+   `unlink` drops the 8.3 alias (patch 2) only after every check that can refuse.
+18. `Pin` (src/block_io.rs): while one is held on a path, each open of that path reads the serial
+   number through the new handle and refuses another volume, and errors the system gives for the
+   drive are remembered (`Pin::failed`), apart from what the engine refuses. A drive's name can pass
+   to the next one plugged in between two steps of one command. The facade's `Error` carries the
+   engine's `Kind`, so callers need not read the message.

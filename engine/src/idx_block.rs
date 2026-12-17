@@ -751,10 +751,10 @@ where
             let sync_failure = io.sync().err();
             return Err(match (rollback_failure, sync_failure) {
                 (None, None) => failure,
-                (Some(rollback), _) => failure.map_message(|m| {
+                (Some(rollback), _) => failure.after_write().map_message(|m| {
                     format!("{m}; and rolling the INDX block back failed too ({rollback}) — run chkdsk")
                 }),
-                (None, Some(sync)) => failure.map_message(|m| {
+                (None, Some(sync)) => failure.after_write().map_message(|m| {
                     format!(
                         "{m}; the INDX rollback was written but syncing it failed ({sync}) — run chkdsk"
                     )
@@ -762,7 +762,7 @@ where
             });
         }
     }
-    io.sync()?;
+    io.sync().map_err(|e| Error::from(e).after_write())?;
     Ok(())
 }
 

@@ -1373,9 +1373,28 @@ pub fn grow_nonresident_io<T: BlockIo + ?Sized>(
 ) -> Result<u64, Error> {
     let rec = resolve_path_to_record_number_io(io, file_path)?;
     refuse_metafile_io(io, rec, "grow")?;
-    // A resident value grows the way truncate grows it (#500).
-    if resident_data_value_io(io, rec)?.is_some() {
-        return truncate_io(io, file_path, new_size);
+    if let Some(value) = resident_data_value_io(io, rec)? {
+        let (params, record) = read_mft_record_io(io, rec)?;
+        let volume = params
+            .total_sectors
+            .saturating_mul(u64::from(params.bytes_per_sector));
+        if new_size > volume {
+            return Err(Error::no_space(format!(
+                "grow: no space for {new_size} bytes on a volume of {volume}"
+            )));
+        }
+        if new_size <= params.file_record_size
+            || attr_io::find_attribute(&record, AttrType::AttributeList, None).is_some()
+            || !holds_nonresident_data(&record)
+        {
+            // It grows the way truncate grows it (#500).
+            return truncate_io(io, file_path, new_size);
+        }
+        // Into clusters as it is, to grow there like any other. Truncate would
+        // hold the whole new length in memory and write it out as zeros.
+        // [MacOS-NTFS-Writer patch 17]
+        check_quota_recharge_io(io, rec)?;
+        promote_resident_data_to_nonresident_io(io, file_path, &value)?;
     }
     let size = grow_nonresident_by_record_number_io(io, rec, new_size)?;
     finish_data_write_io(io, rec)?;
@@ -1490,8 +1509,8 @@ pub fn grow_nonresident_by_record_number_io<T: BlockIo + ?Sized>(
 
 /// What a grow's error says when the new run fits on the volume but its
 /// mapping pairs do not fit in the attribute. [`replace_file_contents_io`]
-/// recognises that failure, and only that one, as worth emptying the file
-/// to retry as one run.
+/// recognises that failure, and only that one, as worth writing the file anew
+/// as one run.
 const MAPPING_CAPACITY_EXCEEDED: &str = "exceed attr capacity";
 
 /// The part of [`grow_nonresident_by_record_number_io`] that runs after
@@ -2663,12 +2682,20 @@ enum NewRecordState {
 /// prevent, and the caller heard only about the original error.
 /// `undo_new_record_io` above already argues this for the MFT record it
 /// retires; this is the same argument for the clusters.
+///
+/// Nothing is given back once the record that names the clusters may be on
+/// the drive ([`Error::after_write`]): a file written into them later would
+/// share them with this one. Space nothing owns is safe, and chkdsk finds it.
+/// [MacOS-NTFS-Writer patch 17]
 fn undo_cluster_allocation_io<T: BlockIo + ?Sized>(
     io: &mut T,
     bm: &crate::bitmap::BitmapLocation,
     allocated: &[(u64, u64)],
     cause: Error,
 ) -> Error {
+    if cause.wrote() {
+        return cause.map_message(|m| format!("{m}; {LEFT_ALLOCATED}"));
+    }
     let mut failures: Vec<String> = Vec::new();
     for &(lcn, n_clusters) in allocated {
         if let Err(e) = crate::bitmap::free_io(io, bm, lcn, n_clusters) {
@@ -2687,6 +2714,10 @@ fn undo_cluster_allocation_io<T: BlockIo + ?Sized>(
     }
 }
 
+/// What an error adds when the space it took is not given back, because the
+/// write that names that space may have landed.
+const LEFT_ALLOCATED: &str = "the space it took stays allocated for safety";
+
 fn undo_new_record_io<T: BlockIo + ?Sized>(
     io: &mut T,
     mbm: &mft_bitmap::MftBitmap,
@@ -2694,6 +2725,11 @@ fn undo_new_record_io<T: BlockIo + ?Sized>(
     state: NewRecordState,
     cause: Error,
 ) -> Error {
+    // The record, or an entry that names it, may be on the drive: its slot is
+    // not handed out again. [MacOS-NTFS-Writer patch 17]
+    if cause.wrote() {
+        return cause.map_message(|m| format!("{m}; {LEFT_ALLOCATED}"));
+    }
     let mut failures: Vec<String> = Vec::new();
     let mut in_use_cleared = state != NewRecordState::RecordWritten;
     if state == NewRecordState::RecordWritten {
@@ -2863,7 +2899,7 @@ fn create_file_unstamped_io<T: BlockIo + ?Sized>(
             &mbm,
             new_rec,
             NewRecordState::BitmapOnly,
-            Error::io(format!("write new record: {e}")),
+            Error::io(format!("write new record: {e}")).after_write(),
         ));
     }
     // A new record inside the range `$MFTMirr` holds is mirrored too
@@ -2875,7 +2911,7 @@ fn create_file_unstamped_io<T: BlockIo + ?Sized>(
             &mbm,
             new_rec,
             NewRecordState::BitmapOnly,
-            Error::io(format!("fsync new record: {e}")),
+            Error::io(format!("fsync new record: {e}")).after_write(),
         ));
     }
 
@@ -3683,9 +3719,12 @@ fn commit_index_split_io<T: BlockIo + ?Sized>(
         })
         .and_then(|()| crate::mft_io::restore_mft_record_io(io, parent_rec, &old_record))
         .and_then(|()| Ok(io.sync()?));
-    if rollback.is_ok() {
+    let e = if rollback.is_ok() {
         allocator.release(io)?;
-    }
+        e.undone()
+    } else {
+        e.after_write()
+    };
     Err(e.map_message(|m| {
         format!(
             "commit index split: {m}; {}",
@@ -3983,7 +4022,7 @@ fn mkdir_unstamped_io<T: BlockIo + ?Sized>(
             &mbm,
             new_rec,
             NewRecordState::BitmapOnly,
-            Error::io(format!("write new dir record: {e}")),
+            Error::io(format!("write new dir record: {e}")).after_write(),
         ));
     }
     // A new record inside the range `$MFTMirr` holds is mirrored too
@@ -3995,7 +4034,7 @@ fn mkdir_unstamped_io<T: BlockIo + ?Sized>(
             &mbm,
             new_rec,
             NewRecordState::BitmapOnly,
-            Error::io(format!("fsync new dir record: {e}")),
+            Error::io(format!("fsync new dir record: {e}")).after_write(),
         ));
     }
 
@@ -7992,11 +8031,9 @@ fn write_sparse_file_inner<T: BlockIo + ?Sized>(
 /// length first, and the bytes are then written over it from offset 0
 /// ([`write_at_io`], which moves `initialized_length` up to what it
 /// wrote). The resize comes first so that a failed grow leaves the old
-/// content in place rather than half of the new -- except where the new run
-/// fits on the volume but its mapping pairs do not fit in the attribute,
-/// and the file is emptied to grow as one run; if THAT fails too, the file
-/// is left empty and the error says so. Any other failed grow (no room on
-/// the volume, above all) keeps the old content.
+/// content in place rather than half of the new. Where the new run fits on the
+/// volume but its mapping pairs do not fit in the attribute, the new content
+/// goes whole into one new run, and takes the place of the old in one write.
 pub fn replace_file_contents_io<T: BlockIo + ?Sized>(
     io: &mut T,
     file_path: &str,
@@ -8028,28 +8065,57 @@ pub fn replace_file_contents_io<T: BlockIo + ?Sized>(
     } else if new > old {
         // In place first, which keeps the old content if it fails. A grow
         // that has to append a second run can outgrow the room the
-        // attribute has for its mapping pairs; emptied first, the file
-        // grows as ONE run, which needs no more room than it had. Only
-        // that failure is retried: emptying the file for any other one
-        // (a volume with no room, above all) would lose its content for a
-        // retry that fails the same way.
+        // attribute has for its mapping pairs; ONE run needs no more room
+        // than it had. The file was emptied first to make that run, and
+        // stayed empty when it failed. [MacOS-NTFS-Writer patch 17]
         if let Err(in_place) = grow_nonresident_io(io, file_path, new) {
             if !in_place.contains(MAPPING_CAPACITY_EXCEEDED) {
                 return Err(in_place.context(format!("grow to {new} bytes")));
             }
-            truncate_io(io, file_path, 0)?;
-            grow_nonresident_io(io, file_path, new).map_err(|e| {
+            replace_data_with_one_run_io(io, rec, new_data).map_err(|e| {
                 e.map_message(|m| {
-                    format!(
-                        "grow to {new} bytes: {in_place}; and emptied to grow as one run: {m} \
-                         (the file is now empty)"
-                    )
+                    format!("grow to {new} bytes: {in_place}; and written anew as one run: {m}")
                 })
             })?;
+            return Ok(new);
         }
     }
     write_at_io(io, file_path, 0, new_data)?;
     Ok(new)
+}
+
+/// Write `data` into one run of free clusters, then make it the non-resident
+/// unnamed `$DATA` of record `rec` with one write of the record, then free the
+/// clusters it had. [MacOS-NTFS-Writer patch 17]
+fn replace_data_with_one_run_io<T: BlockIo + ?Sized>(
+    io: &mut T,
+    rec: u64,
+    data: &[u8],
+) -> Result<(), Error> {
+    let (params, record) = read_mft_record_io(io, rec)?;
+    let loc = attr_io::find_attribute(&record, AttrType::Data, None)
+        .ok_or_else(|| Error::not_found("unnamed $DATA attribute not found"))?;
+    let pairs = loc
+        .non_resident_mapping_pairs_offset
+        .and_then(|at| record.get(loc.attr_offset + at as usize..loc.attr_offset + loc.attr_length))
+        .ok_or(Error::io("mapping_pairs range out of record"))?;
+    let old = data_runs::decode_runs(pairs)?
+        .iter()
+        .filter_map(|r| r.lcn.map(|lcn| (lcn, r.length)))
+        .collect();
+
+    let clusters = (data.len() as u64).div_ceil(params.cluster_size).max(1);
+    let bm = bitmap::locate_bitmap_io(io)?;
+    let lcn = bitmap::find_free_run_io(io, &bm, clusters, params.mft_lcn)?
+        .ok_or_else(|| Error::no_space(format!("no contiguous free run of {clusters} clusters")))?;
+    bitmap::allocate_io(io, &bm, lcn, clusters)?;
+    let run = [(lcn, clusters)];
+    let length = clusters * params.cluster_size;
+    if let Err(e) = promote_data_commit_io(io, &params, rec, data, &run, length, loc.attribute_id) {
+        return Err(undo_cluster_allocation_io(io, &bm, &run, e));
+    }
+    finish_data_write_io(io, rec)?;
+    free_old_runs_io(io, "the unnamed $DATA", "rewritten", old)
 }
 
 /// High-level: write `new_data` as the entire content of the file.
@@ -10339,8 +10405,9 @@ fn unlink_unstamped_io<T: BlockIo + ?Sized>(io: &mut T, file_path: &str) -> Resu
         )));
     }
 
-    drop_name_partner_io(io, parent_rec, file_rec, &basename)?;
-    remove_file_record_io(io, parent_rec, file_rec, &basename)
+    // The 8.3 alias goes with the long name. [MacOS-NTFS-Writer patch 2]
+    let alias = name_partner_io(io, parent_rec, file_rec, &basename)?;
+    remove_file_names_io(io, parent_rec, file_rec, &basename, alias.as_deref())
 }
 
 /// The `$Bitmap` clusters backing **every** non-resident attribute in
@@ -10452,10 +10519,74 @@ fn remove_file_record_io<T: BlockIo + ?Sized>(
     file_rec: u64,
     basename: &str,
 ) -> Result<(), Error> {
-    let (_, file_record_bytes) = read_mft_record_io(io, file_rec)?;
+    remove_file_names_io(io, parent_rec, file_rec, basename, None)
+}
+
+/// What removing a name works out before it writes: the file's list without
+/// the name, when it keeps other names and has a list, or else its extension
+/// records and every cluster it maps, when the name is its last.
+type FileRemoval = (
+    Option<crate::attr_list::ListedFile>,
+    Vec<(u64, Vec<u8>)>,
+    Vec<(u64, u64)>,
+);
+
+/// Work that out, refusing a name, a list or a mapping this cannot follow.
+/// Writes nothing.
+fn plan_file_removal_io<T: BlockIo + ?Sized>(
+    io: &mut T,
+    file_rec: u64,
+    file_record_bytes: &[u8],
+    parent_reference: u64,
+    basename: &str,
+    last: bool,
+) -> Result<FileRemoval, Error> {
+    // The last name takes the whole file with it: its extension records
+    // and every cluster any of its records maps (#565). All of them are
+    // read and decoded now, before the parent's index entry goes, so a
+    // list or a mapping this cannot follow refuses the unlink with
+    // nothing written.
+    if last {
+        let extensions = extension_records_io(io, file_rec, file_record_bytes)?;
+        let mut runs = nonresident_runs(file_record_bytes)?;
+        for (_, record) in &extensions {
+            runs.extend(nonresident_runs(record)?);
+        }
+        return Ok((None, extensions, runs));
+    }
+    // Dropping one of several names of a file that carries an
+    // $ATTRIBUTE_LIST takes the $FILE_NAME out of whichever record holds
+    // it, with its list entry (#778). It is planned in memory now, so a
+    // name or a list this cannot follow refuses the unlink before the
+    // parent's index entry goes.
+    if attr_io::find_attribute(file_record_bytes, AttrType::AttributeList, None).is_some() {
+        let mut listed = crate::attr_list::ListedFile::open(io, file_rec)?;
+        listed.remove_file_name(parent_reference, basename)?;
+        return Ok((Some(listed), Vec::new(), Vec::new()));
+    }
+    if find_file_name_attr(file_record_bytes, parent_reference, basename).is_none() {
+        return Err(Error::io(format!(
+            "unlink: no $FILE_NAME for '{basename}' under parent {}",
+            parent_reference & 0x0000_FFFF_FFFF_FFFF
+        )));
+    }
+    Ok((None, Vec::new(), Vec::new()))
+}
+
+/// [`remove_file_record_io`], and `alias`, the other half of the WIN32 + DOS
+/// pair `basename` is half of, with it: after every check that can refuse, and
+/// before `basename`. [MacOS-NTFS-Writer patch 17]
+fn remove_file_names_io<T: BlockIo + ?Sized>(
+    io: &mut T,
+    parent_rec: u64,
+    file_rec: u64,
+    basename: &str,
+    alias: Option<&str>,
+) -> Result<(), Error> {
+    let (_, mut file_record_bytes) = read_mft_record_io(io, file_rec)?;
 
     // 1) Remove the parent's index entry. Dispatch on IR flags.
-    let (_, parent_record_bytes) = read_mft_record_io(io, parent_rec)?;
+    let (_, mut parent_record_bytes) = read_mft_record_io(io, parent_rec)?;
 
     // Pre-flight for the multi-link path (step 1b below): the file-record
     // mutation there must be able to locate the matching $FILE_NAME. Verify
@@ -10464,56 +10595,35 @@ fn remove_file_record_io<T: BlockIo + ?Sized>(
     // record still holds the name and an unchanged hard_link_count (an
     // orphaned, chkdsk-flagged inconsistency). On the happy path this is a
     // pure read; on-disk behaviour is unchanged.
-    let hard_link_count = u16::from_le_bytes([file_record_bytes[0x12], file_record_bytes[0x13]]);
+    let mut hard_link_count =
+        u16::from_le_bytes([file_record_bytes[0x12], file_record_bytes[0x13]]);
+    let last = hard_link_count <= 1 + u16::from(alias.is_some());
     let parent_seq = crate::mft_io::record_sequence(&parent_record_bytes);
     let parent_reference = crate::record_build::encode_file_reference(parent_rec, parent_seq);
-    // Dropping one of several names of a file that carries an
-    // $ATTRIBUTE_LIST takes the $FILE_NAME out of whichever record holds
-    // it, with its list entry (#778). It is planned in memory now, so a
-    // name or a list this cannot follow refuses the unlink before the
-    // parent's index entry goes.
-    let listed = if hard_link_count > 1
-        && attr_io::find_attribute(&file_record_bytes, AttrType::AttributeList, None).is_some()
-    {
-        let mut listed = crate::attr_list::ListedFile::open(io, file_rec)?;
-        listed.remove_file_name(parent_reference, basename)?;
-        Some(listed)
-    } else {
-        None
+    let plan = |io: &mut T, record: &[u8]| {
+        plan_file_removal_io(io, file_rec, record, parent_reference, basename, last)
     };
-    if hard_link_count > 1
-        && listed.is_none()
-        && find_file_name_attr(&file_record_bytes, parent_reference, basename).is_none()
-    {
-        return Err(Error::io(format!(
-            "unlink: no $FILE_NAME for '{basename}' under parent {parent_rec}"
-        )));
-    }
-
-    // The last name takes the whole file with it: its extension records
-    // and every cluster any of its records maps (#565). All of them are
-    // read and decoded now, before the parent's index entry goes, so a
-    // list or a mapping this cannot follow refuses the unlink with
-    // nothing written.
-    let (extensions, runs) = if hard_link_count > 1 {
-        (Vec::new(), Vec::new())
-    } else {
-        let extensions = extension_records_io(io, file_rec, &file_record_bytes)?;
-        let mut runs = nonresident_runs(&file_record_bytes)?;
-        for (_, record) in &extensions {
-            runs.extend(nonresident_runs(record)?);
-        }
-        (extensions, runs)
-    };
+    let (mut listed, mut extensions, mut runs) = plan(io, &file_record_bytes)?;
 
     // The last name takes the file's entries in the $Extend view indexes
     // with it (#478), and its quota charge off its owner (#674). Tried
     // before anything is written, so an index this cannot change refuses
     // the unlink with nothing written.
-    if hard_link_count <= 1 {
+    if last {
         let refund = quota_refund_io(io, &file_record_bytes)?;
         drop_view_index_entries_io(io, file_rec, &file_record_bytes)?;
         give_back_quota_io(io, refund)?;
+    }
+
+    // The alias, now that nothing is left that can refuse. It changes both
+    // records, and may have held an extension record.
+    if let Some(alias) = alias {
+        remove_file_record_io(io, parent_rec, file_rec, alias)
+            .map_err(|e| e.context(format!("drop the other name '{alias}' of '{basename}'")))?;
+        (_, file_record_bytes) = read_mft_record_io(io, file_rec)?;
+        (_, parent_record_bytes) = read_mft_record_io(io, parent_rec)?;
+        hard_link_count = u16::from_le_bytes([file_record_bytes[0x12], file_record_bytes[0x13]]);
+        (listed, extensions, runs) = plan(io, &file_record_bytes)?;
     }
 
     // One of several names keeps its entry at hand, to put back if the record
@@ -12112,28 +12222,41 @@ mod tests {
     /// that is allocated and marked in use but that no directory names,
     /// which is the "orphan file record" chkdsk reports.
     ///
-    /// Failing the parent's write is the only way to reach that path
-    /// without failing earlier: the new record's own write has already
-    /// succeeded by then. Record 5 is the root directory.
-    #[test]
-    fn a_failed_directory_insert_gives_the_mft_record_back() {
+    /// The folder here has no room in its record for another entry, and the
+    /// volume no free cluster for an index block, so the insert is refused with
+    /// nothing of it written. A write that failed is another matter; see
+    /// `a_create_whose_entry_may_be_written_keeps_its_record`.
+    /// [MacOS-NTFS-Writer patch 17]
+    fn refused_insert() -> (ScratchVolume, u64) {
         let mut vol = fresh_vol();
-        // Where the next create would land, before anything is taken.
+        mkdir_io(&mut vol, "/", "d").unwrap();
+        let bm = crate::bitmap::locate_bitmap_io(&mut vol).unwrap();
+        while let Some(lcn) = crate::bitmap::find_free_run_io(&mut vol, &bm, 1, 0).unwrap() {
+            crate::bitmap::allocate_io(&mut vol, &bm, lcn, 1).unwrap();
+        }
         let mbm = crate::mft_bitmap::locate_io(&mut vol).unwrap();
-        let expected = crate::mft_bitmap::find_free_record_io(&mut vol, &mbm, 24)
-            .unwrap()
-            .expect("a fresh volume has free MFT records");
+        for i in 0..20 {
+            // Where this create would land, before anything is taken.
+            let expected = crate::mft_bitmap::find_free_record_io(&mut vol, &mbm, 24)
+                .unwrap()
+                .expect("a fresh volume has free MFT records");
+            if let Err(err) = create_file_io(&mut vol, "/d", &format!("{i:0200}.txt")) {
+                assert!(
+                    err.contains("insert index entry"),
+                    "the failure should name the step that failed, got: {err}"
+                );
+                return (vol, expected);
+            }
+        }
+        panic!("the folder never filled its record");
+    }
 
-        let mut dev = FailsWritesToRecord::new(vol, 5);
-        let err = create_file_io(&mut dev, "/", "orphan.txt")
-            .expect_err("the create must fail when the directory insert does");
+    #[test]
+    fn a_refused_directory_insert_gives_the_mft_record_back() {
+        let (mut vol, expected) = refused_insert();
+        let mbm = crate::mft_bitmap::locate_io(&mut vol).unwrap();
         assert!(
-            err.contains("insert index entry"),
-            "the failure should name the step that failed, got: {err}"
-        );
-
-        assert!(
-            !crate::mft_bitmap::is_allocated_io(&mut dev, &mbm, expected).unwrap(),
+            !crate::mft_bitmap::is_allocated_io(&mut vol, &mbm, expected).unwrap(),
             "the MFT record must be freed — a record left allocated but \
              named by no directory is an orphan chkdsk has to find"
         );
@@ -12144,52 +12267,51 @@ mod tests {
     /// Checking the bitmap bit says the byte changed; this says the
     /// allocator agrees, which is the property that actually matters.
     #[test]
-    fn the_record_a_failed_create_gave_back_is_used_by_the_next_one() {
-        let mut vol = fresh_vol();
-        let mbm = crate::mft_bitmap::locate_io(&mut vol).unwrap();
-        let expected = crate::mft_bitmap::find_free_record_io(&mut vol, &mbm, 24)
-            .unwrap()
-            .unwrap();
-
-        let mut dev = FailsWritesToRecord::new(vol, 5);
-        assert!(create_file_io(&mut dev, "/", "orphan.txt").is_err());
-
-        // The same volume, carried forward, without the injected
-        // failure — so the next create sees exactly what the failed one
-        // left behind.
-        let mut vol = dev.into_inner();
+    fn the_record_a_refused_create_gave_back_is_used_by_the_next_one() {
+        let (mut vol, expected) = refused_insert();
         let got = create_file_io(&mut vol, "/", "real.txt").unwrap();
         assert_eq!(
             got, expected,
-            "the next create should land on the record the failed one released"
+            "the next create should land on the record the refused one released"
         );
     }
 
-    /// `IN_USE` is cleared on the record the failed create wrote.
+    /// `IN_USE` is cleared on the record the refused create wrote.
     ///
     /// Read raw rather than through `read_mft_record_io`, which refuses
     /// a record whose `IN_USE` is clear — the exact state being checked.
     #[test]
-    fn a_failed_create_clears_in_use_on_the_record_it_wrote() {
-        let mut vol = fresh_vol();
-        let mbm = crate::mft_bitmap::locate_io(&mut vol).unwrap();
-        let rec = crate::mft_bitmap::find_free_record_io(&mut vol, &mbm, 24)
-            .unwrap()
-            .unwrap();
+    fn a_refused_create_clears_in_use_on_the_record_it_wrote() {
+        let (mut vol, rec) = refused_insert();
         let params = crate::mft_io::read_boot_params_io(&mut vol).unwrap();
         let at = crate::mft_io::mft_record_offset(&params, rec);
-
-        let mut dev = FailsWritesToRecord::new(vol, 5);
-        assert!(create_file_io(&mut dev, "/", "orphan.txt").is_err());
-
         let mut raw = vec![0u8; params.file_record_size as usize];
-        dev.read_exact_at(at, &mut raw).unwrap();
+        vol.read_exact_at(at, &mut raw).unwrap();
         let flags = u16::from_le_bytes([raw[0x16], raw[0x17]]);
         assert_eq!(
             flags & crate::mft_io::MFT_FLAG_IN_USE,
             0,
             "IN_USE must be clear on a record whose create was rolled back"
         );
+    }
+
+    /// Once the write of the directory's entry was tried, it may be on the
+    /// drive: the record it names is not given to the next file.
+    /// [MacOS-NTFS-Writer patch 17]
+    #[test]
+    fn a_create_whose_entry_may_be_written_keeps_its_record() {
+        let mut vol = fresh_vol();
+        let mbm = crate::mft_bitmap::locate_io(&mut vol).unwrap();
+        let taken = crate::mft_bitmap::find_free_record_io(&mut vol, &mbm, 24)
+            .unwrap()
+            .unwrap();
+        // Record 5 is the root directory.
+        let mut dev = FailsWritesToRecord::new(vol, 5);
+        let err = create_file_io(&mut dev, "/", "orphan.txt").unwrap_err();
+        assert!(err.contains("insert index entry") && err.contains("stays allocated"), "{err}");
+        let mut vol = dev.into_inner();
+        assert!(crate::mft_bitmap::is_allocated_io(&mut vol, &mbm, taken).unwrap());
+        assert_ne!(create_file_io(&mut vol, "/", "real.txt").unwrap(), taken);
     }
 
     /// The directory is not left naming a file that does not exist.
@@ -13771,6 +13893,10 @@ mod tests {
 #[cfg(test)]
 #[path = "test_rename_names.rs"]
 mod rename_names_tests;
+
+#[cfg(test)]
+#[path = "test_failed_writes.rs"]
+mod failed_writes_tests;
 
 #[cfg(test)]
 mod basename_validation_tests {

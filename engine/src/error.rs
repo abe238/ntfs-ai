@@ -78,6 +78,8 @@ impl Kind {
 pub struct Error {
     kind: Kind,
     message: String,
+    /// See [`Error::after_write`].
+    wrote: bool,
 }
 
 impl Error {
@@ -85,7 +87,26 @@ impl Error {
         Error {
             kind,
             message: message.into(),
+            wrote: false,
         }
+    }
+
+    /// The same error, of a step that had begun to write a record or an index
+    /// block. The write may be on the drive although it was reported as
+    /// failed, so the clusters and the record it names must not be freed.
+    /// [MacOS-NTFS-Writer patch 17]
+    pub(crate) fn after_write(self) -> Self {
+        Error { wrote: true, ..self }
+    }
+
+    /// The same error, once what had been written is put back on the drive.
+    pub(crate) fn undone(self) -> Self {
+        Error { wrote: false, ..self }
+    }
+
+    /// Whether [`Error::after_write`] holds.
+    pub(crate) fn wrote(&self) -> bool {
+        self.wrote
     }
 
     /// [`Kind::Io`].
@@ -160,10 +181,7 @@ impl Error {
     /// does not fit [`Error::context`]'s `context: message` shape.
     pub fn map_message(self, f: impl FnOnce(&str) -> String) -> Self {
         let message = f(&self.message);
-        Error {
-            kind: self.kind,
-            message,
-        }
+        Error { message, ..self }
     }
 
     /// The same message under a different kind, for a caller that knows

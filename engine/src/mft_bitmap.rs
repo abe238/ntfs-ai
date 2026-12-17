@@ -487,6 +487,11 @@ fn grow_io<T: BlockIo + ?Sized>(io: &mut T, old: &MftBitmap) -> Result<(), Error
     })();
 
     if let Err(error) = result {
+        // Record zero may name the extent already. [MacOS-NTFS-Writer patch 17]
+        if error.wrote() {
+            return Err(error
+                .map_message(|m| format!("{m}; the space for $MFT stays allocated for safety")));
+        }
         if let Err(rollback) = crate::bitmap::free_io(io, &volume_bitmap, lcn, clusters) {
             return Err(error
                 .map_message(|m| format!("{m}; also failed to release $MFT growth: {rollback}")));
