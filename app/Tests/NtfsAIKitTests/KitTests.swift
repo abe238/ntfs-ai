@@ -53,9 +53,10 @@ final class KitTests: XCTestCase {
         Card.make(DriveEntry(device: "/dev/disk4s1", label: "OLD PC", size: "500.1 GB", openedAt: open == nil ? nil : "/Volumes/OLD PC", openedWritable: open),
                   Mind(talk: t, details: details, health: health))
     }
+    static let tooOld = "Writing in Finder needs macOS 13.3 or later, because earlier versions can lose data this way. The update is free. Opening the drive to read still works."
     static let talks: [Talk] = [.askChange, .askFinish, .finishLater, .askUndo(1), .askUndo(12), .trouble(.asleep), .trouble(.needsWindows),
         .trouble(.unfinished), .trouble(.locked), .trouble(.damaged), .inUse(nil, .eject), .inUse("Photos", .eject), .inUse(nil, .open), .inUse(nil, .finish), .pulledBefore, .cutOff, .notConfirmed, .changeAfterReplug, .finished,
-        .undone(nil), .undone(1), .undoPartly, .wrongDrive, .cannotTellDrive, .listUnclear, .maybeFinished] + Step.allCases.map { .failed($0) }
+        .undone(nil), .undone(1), .undoPartly, .wrongDrive, .cannotTellDrive, .listUnclear, .maybeFinished, .macOSTooOld(tooOld)] + Step.allCases.map { .failed($0) }
 
     func testAReadyDriveHasOneObviousStep() throws {
         let c = Card.make(try drives(Self.drivesJSON)[0], Mind())
@@ -123,6 +124,21 @@ final class KitTests: XCTestCase {
             }
         }
         XCTAssertNil(Talk.from(CLIFailure(code: "cancelled", message: ""), during: .open))
+    }
+
+    /// The command's own words, and no advice that cannot help.
+    func testAMacTooOldForChangesIsToldSo() {
+        let c = card(Talk.from(CLIFailure(code: "macos_too_old", message: Self.tooOld), during: .change))
+        XCTAssertEqual(c.text, Self.tooOld)
+        XCTAssertEqual(acts(c), [.open, .eject])
+    }
+
+    func testOnlyMountsOfOurOwnAreOurs() {
+        let hex = "0123456789abcdef", user = "/private/var/folders/ab/cdefgh0000gn"
+        for ours in ["localhost:/", "</private/var/run/ntfs-ai-mount.\(hex)/nfs>:/", "<\(user)/C/ntfs-ai-mount.\(hex)/nfs>:/"] { XCTAssertTrue(isOurMount(ours), ours) }
+        for other in ["", "<>:/", "</tmp/s>:/", "server:/", "localhost:/x", "</private/var/run/ntfs-ai-mount.\(hex)/nfs>:/x", "</private/var/run/ntfs-ai-mount.\(hex)/nfs>:/\n",
+                      "</private/var/run/ntfs-ai-mount.\(hex)0/nfs>:/", "</private/var/run/ntfs-ai-mount.\(hex.uppercased())/nfs>:/", "<\(user)/T/ntfs-ai-mount.\(hex)/nfs>:/",
+                      "</private/tmp/ntfs-ai-mount.\(hex)/nfs>:/"] { XCTAssertFalse(isOurMount(other), other) }
     }
 
     func testEveryHealthStateHasACard() {

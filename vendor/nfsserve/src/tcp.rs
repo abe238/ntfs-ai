@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow;
 use async_trait::async_trait;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
@@ -29,9 +29,10 @@ pub fn generate_host_ip(hostnum: u16) -> String {
 }
 
 /// processes an established socket
-async fn process_socket(mut socket: tokio::net::TcpStream, context: RPCContext) -> Result<(), anyhow::Error> {
+// ntfsw: of any kind.
+async fn process_socket<S: AsyncRead + AsyncWrite + Unpin>(mut socket: S, context: RPCContext) -> Result<(), anyhow::Error> {
     let (mut message_handler, mut socksend, mut msgrecvchan) = SocketMessageHandler::new(&context);
-    let _ = socket.set_nodelay(true);
+    let mut buf = vec![0; 128000];
 
     tokio::spawn(async move {
         loop {
@@ -43,18 +44,13 @@ async fn process_socket(mut socket: tokio::net::TcpStream, context: RPCContext) 
     });
     loop {
         tokio::select! {
-            _ = socket.readable() => {
-                let mut buf = [0; 128000];
-
-                match socket.try_read(&mut buf) {
+            read = socket.read(&mut buf) => {
+                match read {
                     Ok(0) => {
                         return Ok(());
                     }
                     Ok(n) => {
                         let _ = socksend.write_all(&buf[..n]).await;
-                    }
-                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        continue;
                     }
                     Err(e) => {
                         debug!("Message handling closed : {:?}", e);
@@ -81,6 +77,25 @@ async fn process_socket(mut socket: tokio::net::TcpStream, context: RPCContext) 
             }
         }
     }
+}
+
+/// ntfsw: serve one client on a stream of any kind until it ends. Who may connect is for the
+/// caller to say, before this.
+pub async fn serve_stream<S, T>(socket: S, fs: Arc<T>)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    T: NFSFileSystem + Send + Sync + 'static,
+{
+    let context = RPCContext {
+        local_port: 0,
+        client_addr: "stream".to_string(),
+        auth: crate::rpc::auth_unix::default(),
+        vfs: fs,
+        mount_signal: None,
+        export_name: Arc::from("/".to_string()),
+        transaction_tracker: Arc::new(TransactionTracker::new(Duration::from_secs(60))),
+    };
+    let _ = process_socket(socket, context).await;
 }
 
 #[async_trait]
@@ -219,6 +234,7 @@ impl<T: NFSFileSystem + Send + Sync + 'static> NFSTcp for NFSTcpListener<T> {
                 // sends again what it had no answer to, and that was dropped as a repeat.
                 transaction_tracker: Arc::new(TransactionTracker::new(Duration::from_secs(60))),
             };
+            let _ = socket.set_nodelay(true);
             info!("Accepting connection from {}", context.client_addr);
             debug!("Accepting socket {:?} {:?}", socket, context);
             tokio::spawn(async move {

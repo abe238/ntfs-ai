@@ -1392,6 +1392,13 @@ impl Mounted {
         let dev = |p: &Path| fs::symlink_metadata(p).map(|m| m.dev()).ok();
         dev(&self.mp).is_some_and(|d| Some(d) != dev(self.mp.parent().unwrap()))
     }
+    /// The socket behind it, as the system's mount table has it.
+    fn socket(&self) -> PathBuf {
+        let table = Command::new("/sbin/mount").output().unwrap().stdout;
+        let ours = format!(">:/ on {} (", self.mp.display());
+        let table = String::from_utf8_lossy(&table);
+        table.lines().find_map(|l| l.split_once(&ours)).and_then(|(s, _)| s.strip_prefix('<')).expect("not a mount behind a socket").into()
+    }
     fn signal(&self, signal: i32) {
         assert_eq!(unsafe { libc::kill(self.child.id() as i32, signal) }, 0);
     }
@@ -1451,6 +1458,89 @@ fn a_busy_mount_can_be_asked_to_stop_again() {
         m.signal(signal);
         assert!(m.ends(), "signal {signal} was not heard the second time");
         ntfsfix_clean(&img);
+    }
+}
+
+/// On no network port; the socket is in a closed folder and is gone afterwards, however it ends.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mount_is_served_behind_a_door_of_its_own() {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+    let s = Scratch::new("mount-door");
+    let img = make_image(&s, 32, 4096);
+    let mp = s.0.canonicalize().unwrap().join("mp");
+    let eject = |how: &[&str]| assert!(Command::new(how[0]).args(&how[1..]).arg(&mp).output().unwrap().status.success(), "{how:?}");
+    for end in ["diskutil", "umount", "SIGTERM", "SIGINT"] {
+        let mut m = Mounted::start(&s, &[img.to_str().unwrap(), mp.to_str().unwrap()], mp.clone());
+        let socket = m.socket();
+        let dir = socket.parent().unwrap();
+        let there = fs::symlink_metadata(dir).unwrap();
+        assert!(there.is_dir() && there.permissions().mode() & 0o7777 == 0o700 && there.uid() == unsafe { libc::getuid() });
+        assert!(fs::symlink_metadata(&socket).unwrap().file_type().is_socket());
+
+        let open = |kind: &str| {
+            let out = Command::new("/usr/sbin/lsof").args(["-nPw", "-a", "-p", &m.child.id().to_string(), kind]).output().unwrap().stdout;
+            String::from_utf8_lossy(&out).into_owned()
+        };
+        assert!(open("-U").contains(socket.to_str().unwrap()), "lsof does not see what is there");
+        assert_eq!(open("-i"), "", "a network socket is open");
+
+        // This program is this user's own, and is told nothing.
+        let mut c = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        c.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        assert_eq!(c.read(&mut [0; 64]).unwrap(), 0);
+        fs::write(mp.join("still"), end).unwrap();
+
+        match end {
+            "diskutil" => eject(&["/usr/sbin/diskutil", "unmount"]),
+            "umount" => eject(&["/sbin/umount"]),
+            "SIGTERM" => m.signal(libc::SIGTERM),
+            _ => m.signal(libc::SIGINT),
+        }
+        assert!(m.ends(), "{end}");
+        assert!(!dir.exists() && !mp.exists(), "{end} left something behind");
+        ntfsfix_clean(&img);
+    }
+}
+
+/// Asked to stop while the system is still mounting. `alone`: not the system's own program too,
+/// as with Ctrl-C in a terminal.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mount_stopped_half_way_cleans_up() {
+    let s = Scratch::new("mount-half");
+    let img = make_image(&s, 32, 4096);
+    let mp = s.0.canonicalize().unwrap().join("mp");
+    for alone in [true, false] {
+        let caught = (0..20).any(|_| {
+            let child = Command::new(env!("CARGO_BIN_EXE_ntfs-ai")).args(["mount", "--write"]).args([&img, &mp]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+            let mut m = Mounted { child, mp: mp.clone() };
+            // Its first child is mount_nfs: held there, nothing is mounted yet.
+            let mut kid = 0i32;
+            while kid == 0 && m.child.try_wait().unwrap().is_none() {
+                unsafe { libc::proc_listchildpids(m.child.id() as i32, (&raw mut kid).cast(), 4) };
+            }
+            unsafe { libc::kill(kid, libc::SIGSTOP) };
+            let args = Command::new("/bin/ps").args(["-ww", "-o", "args=", "-p", &kid.to_string()]).output().unwrap().stdout;
+            let args = String::from_utf8_lossy(&args).into_owned();
+            let early = args.contains("mount_nfs") && !m.is_mounted();
+            let door = args.split_once('<').and_then(|(_, a)| a.split_once("/nfs>:/")).map(|(d, _)| PathBuf::from(d));
+            assert!(!early || door.as_ref().is_some_and(|d| d.exists()), "{args}");
+            m.signal(libc::SIGINT);
+            if !alone {
+                unsafe { libc::kill(kid, libc::SIGINT) };
+            }
+            unsafe { libc::kill(kid, libc::SIGCONT) };
+            let well = m.ends();
+            assert!(m.child.try_wait().unwrap().is_some(), "it goes on as if it was not asked");
+            if early {
+                assert_eq!(well, alone, "it says the mount went well only if it did");
+                assert!(!m.is_mounted() && !mp.exists() && !door.unwrap().exists(), "something is left behind");
+                ntfsfix_clean(&img);
+            }
+            early
+        });
+        assert!(caught, "never caught it half way");
     }
 }
 

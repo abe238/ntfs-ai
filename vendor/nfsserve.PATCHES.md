@@ -28,3 +28,6 @@ BSD-3-Clause (see vendor/nfsserve/LICENSE).
    again dropped, and waited.
 7. FSSTAT tells the size and free space that the file system gives (`space`, src/vfs.rs),
    where it always said 1 TiB.
+8. `serve_stream` (src/tcp.rs): serves one client on a stream of any kind that the caller
+   has let in. ntfs-ai listens on a Unix socket on a Mac. `process_socket` and
+   `write_fragment` (src/rpcwire.rs) take any stream in place of a TCP one.

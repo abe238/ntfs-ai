@@ -11,13 +11,15 @@
 //! Finder's own bookkeeping files (`._*`, `.DS_Store`, `.Trashes`, ...) are
 //! kept in memory and never written to the drive.
 //!
-//! The server listens on 127.0.0.1 only and answers only calls made as the
-//! user who mounted it (or root), with file handles that carry a random
-//! per-mount secret. NFS's AUTH_UNIX identity is the client's own claim, so
-//! this keeps out other accounts' ordinary programs only. The gap that is left:
-//! while a drive is mounted, a program of another account on this Mac that
-//! forges its uid can still connect, and read and change what is on the drive.
-//! A port below 1024 would prove nothing: any account on a Mac can use one.
+//! On a Mac the server listens on a Unix socket and on no network port. The
+//! socket is in a folder of mode 0700 made for this mount alone. A connection
+//! is closed before a byte is read unless macOS itself says that root made it,
+//! which the system's NFS client runs as (seen on macOS 27.2, mounted by a
+//! normal user). So no program of this or another account reaches the server
+//! unless it runs as root. Behind that, calls are still answered only for the
+//! user who mounted the drive (or root), with file handles that carry a random
+//! per-mount secret. Once mounted, the drive is a folder like any other: this
+//! account's programs can read and change it there.
 //!
 //! Ceilings, on purpose for a first version: one volume per process, every
 //! request served one at a time under one lock (the engine allows a single
@@ -38,6 +40,7 @@ use fs_ntfs::error::Kind;
 use fs_ntfs::facade::{Attr, Error, FileType, Filesystem};
 use crate::invoker::as_invoker;
 use nfsserve::nfs::{fattr3, fileid3, filename3, ftype3, nfspath3, nfsstat3, nfstime3, sattr3, set_size3, set_mtime, specdata3};
+#[cfg(any(test, not(target_os = "macos")))]
 use nfsserve::tcp::{NFSTcp, NFSTcpListener};
 use nfsserve::vfs::{DirEntry, NFSFileSystem, ReadDirResult, VFSCapabilities};
 use unicode_normalization::UnicodeNormalization;
@@ -1093,11 +1096,121 @@ fn close_session(st: &mut State, pin: &fs_ntfs::block_io::Pin, trouble: bool) ->
     if why.is_empty() { Ok(()) } else { Err(why) }
 }
 
+/// The first macOS that mounts for writing here. Its NFS client waits when a Unix socket is
+/// full. The one in 13.0 to 13.2 gives up on that write, after the program that wrote was told
+/// it went well, and throws the data away (Apple's NFS-209.40.5, `nfs_send` and
+/// `nfs_buf_write_finish`; NFS-232.100.3 waits).
+const WRITES_FROM: (u32, u32) = (13, 3);
+
+/// Whether macOS `version` is new enough for that, or `None` if it is not a version.
+fn writes_safely(version: &str) -> Option<bool> {
+    let parts = version.trim().split('.').map(|p| p.parse().ok()).collect::<Option<Vec<u32>>>()?;
+    Some((parts[0], parts.get(1).copied().unwrap_or(0)) >= WRITES_FROM)
+}
+
+/// Refuse a mount for writing where it could lose data. Asked before the drive is opened.
+pub fn may_write() -> BoxResult<()> {
+    #[cfg(target_os = "macos")]
+    let version = unsafe {
+        let mut buf = [0u8; 64];
+        let mut len = buf.len();
+        let failed = libc::sysctlbyname(c"kern.osproductversion".as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) != 0;
+        if failed { String::new() } else { String::from_utf8_lossy(&buf[..len]).trim_end_matches('\0').to_string() }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let version = format!("{}.{}", WRITES_FROM.0, WRITES_FROM.1);
+    let (unread, free) = match writes_safely(&version) {
+        Some(true) => return Ok(()),
+        Some(false) => ("", " The update is free."),
+        None => (", and this Mac's version could not be read", ""),
+    };
+    let message = format!("Writing in Finder needs macOS {}.{} or later, because earlier versions can lose data this way{unread}.{free} Opening the drive to read still works.", WRITES_FROM.0, WRITES_FROM.1);
+    Err(Box::new(crate::ux::Coded { code: "macos_too_old", message }))
+}
+
+/// The socket behind a mount, in a folder made for it alone. Both go when this does. After a
+/// crash or `kill -9` they stay: nothing answers there, and the next mount makes its own.
+#[cfg(target_os = "macos")]
+struct Door(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Door {
+    fn open() -> BoxResult<(Door, tokio::net::UnixListener)> {
+        let mut random = [0u8; 8];
+        File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random))?;
+        Door::make(&Door::place()?, &format!("{}{:016x}", crate::drives::DOOR, u64::from_le_bytes(random)))
+    }
+
+    /// Where the folder goes. Not up to $TMPDIR or $HOME, and not in /tmp, which macOS cleans
+    /// out while a mount may still need the socket to connect again.
+    fn place() -> BoxResult<PathBuf> {
+        if unsafe { libc::geteuid() } == 0 {
+            // The group `daemon` may rename things here, so a program of that group could put a
+            // server of its own in the socket's place. The system would turn to that one when it
+            // connects again: it could show false files and keep what is written. It could not
+            // reach the drive: ours still lets in nobody but root.
+            return Ok("/private/var/run".into());
+        }
+        let mut buf = [0u8; 1024];
+        let len = unsafe { libc::confstr(libc::_CS_DARWIN_USER_CACHE_DIR, buf.as_mut_ptr().cast(), buf.len()) };
+        match buf.get(..len).and_then(|b| b.strip_suffix(b"\0")).filter(|b| !b.is_empty()) {
+            Some(dir) => Ok(PathBuf::from(String::from_utf8_lossy(dir).into_owned()).canonicalize()?),
+            None => Err("macOS did not name this account's cache folder, where the mount's socket goes".into()),
+        }
+    }
+
+    /// Only ever in a folder this makes: one that is there, or a link, is an error.
+    fn make(place: &Path, name: &str) -> BoxResult<(Door, tokio::net::UnixListener)> {
+        use std::os::unix::{ffi::OsStrExt, fs::DirBuilderExt};
+        let dir = place.join(name);
+        let socket = dir.join("nfs");
+        let len = socket.as_os_str().as_bytes().len();
+        if len > 103 {
+            return Err(format!("{} is too long a path for the mount's socket ({len} bytes; macOS takes 103)", socket.display()).into());
+        }
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
+        let door = Door(socket);
+        let listener = tokio::net::UnixListener::bind(&door.0).map_err(|e| format!("could not make {}: {e}", door.0.display()))?;
+        Ok((door, listener))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Door {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = self.0.parent().map(std::fs::remove_dir);
+    }
+}
+
+/// Serve whoever macOS says runs as `only`. The rest are closed before anything is read.
+///
+/// The listener stays open for as long as the drive is mounted, and a connection ends by a plain
+/// close, never by `shutdown`. A test that called `shutdown` on them while the system's client
+/// wrote left the kernel of macOS 27.2.1 stuck once, until a restart.
+#[cfg(target_os = "macos")]
+async fn answer(door: tokio::net::UnixListener, server: Arc<NtfsNfs>, only: u32) {
+    loop {
+        match door.accept().await {
+            Ok((client, _)) if client.peer_cred().is_ok_and(|p| p.uid() == only) => {
+                tokio::spawn(nfsserve::tcp::serve_stream(client, server.clone()));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("ntfs-ai: could not accept a connection: {e}");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
 /// What to ask of the system's NFS client. Nothing on the drive runs with someone else's
 /// rights or acts as a device, even when root does the mounting. nofollow: nor does a link
-/// that took the mount point's place since lead root to mount elsewhere.
-fn options(port: u16, writable: bool) -> String {
-    let mut opts = format!("nosuid,nodev,vers=3,tcp,port={port},mountport={port},rsize=1048576,wsize=1048576,soft,intr,timeo=600,retrans=2");
+/// that took the mount point's place since lead root to mount elsewhere. `at` is the server's
+/// socket on a Mac, where `ticotsord` stands for a Unix socket, and its port elsewhere.
+fn options(at: &str, writable: bool) -> String {
+    let proto = if cfg!(target_os = "macos") { "proto=ticotsord" } else { "tcp" };
+    let mut opts = format!("nosuid,nodev,vers=3,{proto},port={at},mountport={at},rsize=1048576,wsize=1048576,soft,intr,timeo=600,retrans=2");
     opts.push_str(if cfg!(target_os = "macos") { ",nolocks,locallocks,nofollow" } else { ",nolock" });
     if !writable {
         opts.push_str(",ro");
@@ -1108,20 +1221,44 @@ fn options(port: u16, writable: bool) -> String {
 fn serve(server: NtfsNfs, state: Arc<Mutex<State>>, mountpoint: &Path, writable: bool, label: &str, dev: &str) -> BoxResult<()> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     rt.block_on(async {
-        let listener = NFSTcpListener::bind("127.0.0.1:0", server).await?;
-        let port = listener.get_listen_port();
-        let task = tokio::spawn(async move { listener.handle_forever().await });
+        // Heard from before the mount is there, so that one asked to stop meanwhile cleans up.
+        let stop = Arc::new(AtomicU64::new(0));
+        use tokio::signal::unix::{signal, SignalKind};
+        let (mut int, mut term) = (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?);
+        let stop2 = stop.clone();
+        tokio::spawn(async move {
+            while tokio::select! { s = int.recv() => s, s = term.recv() => s }.is_some() {
+                stop2.store(1, Ordering::Relaxed);
+            }
+        });
 
-        let opts = options(port, writable);
+        #[cfg(target_os = "macos")]
+        let (task, at, source, _door) = {
+            let (door, listener) = Door::open()?;
+            let at = door.0.to_str().ok_or("the path of the mount's socket is not UTF-8")?.to_string();
+            // Root: the system's NFS client connects as that, whoever mounts.
+            (tokio::spawn(answer(listener, Arc::new(server), 0)), at.clone(), format!("<{at}>:/"), door)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (task, at, source) = {
+            let listener = NFSTcpListener::bind("127.0.0.1:0", server).await?;
+            let port = listener.get_listen_port();
+            (tokio::spawn(async move { listener.handle_forever().await }), port.to_string(), "localhost:/".to_string())
+        };
+
+        let opts = options(&at, writable);
         let status = tokio::task::spawn_blocking({
             let mp = mountpoint.to_path_buf();
             move || {
                 let (prog, extra): (&str, &[&str]) = if cfg!(target_os = "macos") { ("/sbin/mount_nfs", &[]) } else { (MOUNT, &["-t", "nfs"]) };
-                std::process::Command::new(prog).args(extra).args(["-o", &opts, "localhost:/"]).arg(&mp).status()
+                std::process::Command::new(prog).args(extra).args(["-o", &opts, &source]).arg(&mp).status()
             }
         })
         .await??;
         if !status.success() {
+            // Stopped with us by a Ctrl-C, it may have got as far as mounting.
+            let mp = mountpoint.to_path_buf();
+            let _ = tokio::task::spawn_blocking(move || is_mounted(&mp) && unmount(&mp, true)).await;
             task.abort();
             return Err::<(), Box<dyn std::error::Error>>(format!("mounting at {} failed", mountpoint.display()).into());
         }
@@ -1129,24 +1266,6 @@ fn serve(server: NtfsNfs, state: Arc<Mutex<State>>, mountpoint: &Path, writable:
         out!("{label} is mounted {how} at {}", mountpoint.display());
         out!("eject it in Finder, or press Ctrl-C, before unplugging the drive");
 
-        let stop = Arc::new(AtomicU64::new(0));
-        let stop2 = stop.clone();
-        tokio::spawn(async move {
-            while tokio::signal::ctrl_c().await.is_ok() {
-                stop2.store(1, Ordering::Relaxed);
-            }
-        });
-        #[cfg(unix)]
-        {
-            let stop3 = stop.clone();
-            tokio::spawn(async move {
-                if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                    while s.recv().await.is_some() {
-                        stop3.store(1, Ordering::Relaxed);
-                    }
-                }
-            });
-        }
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             {
@@ -1243,11 +1362,14 @@ mod tests {
     type Nfs<T> = Result<T, nfsstat3>;
 
     fn vol(name: &str) -> Vol {
-        const SIZE: u64 = 16 << 20;
+        vol_of(name, 16 << 20)
+    }
+
+    fn vol_of(name: &str, size: u64) -> Vol {
         let image = std::env::temp_dir().join(format!("ntfs-ai-mount-{}-{name}.img", std::process::id()));
-        File::create(&image).unwrap().set_len(SIZE).unwrap();
+        File::create(&image).unwrap().set_len(size).unwrap();
         let mut io = fs_ntfs::fsck::PathIo::open(&image).unwrap();
-        fs_ntfs::mkfs::format_filesystem(&mut io, SIZE, 4096, 1024, Some("T"), Some(1)).unwrap();
+        fs_ntfs::mkfs::format_filesystem(&mut io, size, 4096, 1024, Some("T"), Some(1)).unwrap();
         drop(io);
         let dev = image.to_str().unwrap().to_string();
         let state = State {
@@ -1800,7 +1922,7 @@ mod tests {
     }
 
     /// The NFS client's side of a connection, sending the bytes a client sends.
-    struct Wire(std::net::TcpStream);
+    struct Wire(File);
 
     fn words(bytes: &[u8]) -> Vec<u32> {
         bytes.chunks(4).map(|w| u32::from_be_bytes(w.try_into().unwrap())).collect()
@@ -1809,6 +1931,12 @@ mod tests {
     impl Wire {
         fn connect(port: u16) -> Wire {
             Wire::over(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap())
+        }
+        #[cfg(target_os = "macos")]
+        fn enter(door: &Door) -> Wire {
+            let c = std::os::unix::net::UnixStream::connect(&door.0).unwrap();
+            c.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+            Wire(std::os::fd::OwnedFd::from(c).into())
         }
         /// From the port `from`.
         fn from_port(from: u16, port: u16) -> Wire {
@@ -1827,7 +1955,7 @@ mod tests {
         }
         fn over(c: std::net::TcpStream) -> Wire {
             c.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
-            Wire(c)
+            Wire(std::os::fd::OwnedFd::from(c).into())
         }
         fn call(&mut self, xid: u32, procedure: u32, args: &[u32]) -> std::io::Result<Vec<u32>> {
             use std::io::Write;
@@ -1912,24 +2040,75 @@ mod tests {
         }
         /// The same at `port`, until what this returns is called.
         fn serve_at(&self, port: u16) -> (u16, impl FnOnce()) {
-            let nfs = NtfsNfs { st: self.nfs.st.clone(), writable: true, uid: 0, gid: 0, broken: Arc::default(), changed: AtomicBool::new(false), secret: 0 };
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            let listener = rt.block_on(NFSTcpListener::bind(&format!("127.0.0.1:{port}"), nfs)).unwrap();
+            let listener = rt.block_on(NFSTcpListener::bind(&format!("127.0.0.1:{port}"), self.server())).unwrap();
             let port = listener.get_listen_port();
+            (port, Vol::run(rt, async move { drop(listener.handle_forever().await) }))
+        }
+        /// The same behind `door`, for clients that run as `only`.
+        #[cfg(target_os = "macos")]
+        fn serve_behind(&self, door: &Door, only: u32) -> impl FnOnce() + use<> {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let _ = std::fs::remove_file(&door.0);
+            let listener = rt.block_on(async { tokio::net::UnixListener::bind(&door.0) }).unwrap();
+            Vol::run(rt, answer(listener, Arc::new(self.server()), only))
+        }
+        fn server(&self) -> NtfsNfs {
+            NtfsNfs { st: self.nfs.st.clone(), writable: true, uid: 0, gid: 0, broken: self.nfs.broken.clone(), changed: AtomicBool::new(false), secret: 0 }
+        }
+        /// As `serve_behind`, for the system's client. The second closure closes every connection,
+        /// whatever it is in the middle of, and says how many there were. The socket itself stays
+        /// open, as it does for as long as a drive is mounted.
+        #[cfg(target_os = "macos")]
+        fn serve_and_cut(&self, door: &Door) -> (impl FnOnce() + use<>, impl Fn() -> u64 + use<>) {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let _ = std::fs::remove_file(&door.0);
+            let listener = rt.block_on(async { tokio::net::UnixListener::bind(&door.0) }).unwrap();
+            let (server, asked, cut) = (Arc::new(self.server()), Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
+            let (asked2, cut2) = (asked.clone(), cut.clone());
+            let stop = Vol::run(rt, async move {
+                let mut on = tokio::task::JoinSet::new();
+                loop {
+                    tokio::select! {
+                        Ok((client, _)) = listener.accept() => {
+                            if client.peer_cred().is_ok_and(|p| p.uid() == 0) {
+                                on.spawn(nfsserve::tcp::serve_stream(client, server.clone()));
+                            }
+                        }
+                        () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
+                    }
+                    while on.try_join_next().is_some() {}
+                    if asked.load(Ordering::Relaxed) {
+                        cut.store(on.len() as u64, Ordering::Relaxed);
+                        on.shutdown().await;
+                        asked.store(false, Ordering::Release);
+                    }
+                }
+            });
+            (stop, move || {
+                asked2.store(true, Ordering::Relaxed);
+                while asked2.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                cut2.load(Ordering::Relaxed)
+            })
+        }
+        /// `work` on a thread of its own, until what this returns is called.
+        fn run(rt: tokio::runtime::Runtime, work: impl std::future::Future<Output = ()> + Send + 'static) -> impl FnOnce() {
             let stop = Arc::new(AtomicBool::new(false));
             let stopped = stop.clone();
             let server = std::thread::spawn(move || {
                 rt.block_on(async {
-                    tokio::spawn(async move { listener.handle_forever().await });
+                    tokio::spawn(work);
                     while !stopped.load(Ordering::Relaxed) {
                         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                     }
                 })
             });
-            (port, move || {
+            move || {
                 stop.store(true, Ordering::Relaxed);
                 server.join().unwrap();
-            })
+            }
         }
         /// A file handle as it goes over the wire, its length first.
         fn handle(&self, id: u64) -> Vec<u32> {
@@ -2065,21 +2244,32 @@ mod tests {
 
     #[test]
     fn a_bad_connection_is_closed_and_the_others_go_on() {
-        use std::io::Write;
         let v = vol("wire");
         let port = v.serve();
-        let mut good = Wire::connect(port);
+        bad_connections(&v, || Wire::connect(port));
+        #[cfg(target_os = "macos")]
+        {
+            let door = door("bad");
+            let stop = v.serve_behind(&door, unsafe { libc::getuid() });
+            bad_connections(&v, || Wire::enter(&door));
+            stop();
+        }
+    }
+
+    fn bad_connections(v: &Vol, connect: impl Fn() -> Wire) {
+        use std::io::Write;
+        let mut good = connect();
         let root = v.handle(ROOT);
         assert_eq!(good.call(1, 1, &root).unwrap()[6], 0);
         let closed = |bytes: &[u8]| {
-            let mut bad = Wire::connect(port);
+            let mut bad = connect();
             bad.0.write_all(bytes).unwrap();
             matches!(bad.0.read(&mut [0]), Ok(0)) || bad.0.read(&mut [0]).is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset)
         };
         // One part of a call that says it is 2 GB, then parts of 1 MB that never end.
         assert!(closed(&[0xFF; 4]), "2 GB was waited for");
         let part = [&(1u32 << 20).to_be_bytes()[..], &vec![0; 1 << 20]].concat();
-        let mut bad = Wire::connect(port);
+        let mut bad = connect();
         assert!((0..64).any(|_| bad.0.write_all(&part).is_err()), "parts are added up without end");
         // Lists inside a short call that say they are 4 GB: a handle, and a credential.
         for args in [vec![0x8000_0028 + 4, 2, 0, 2, 100_003, 3, 1, 0, 0, 0, 0, u32::MAX], vec![0x8000_0020, 3, 0, 2, 100_003, 3, 1, 1, u32::MAX]] {
@@ -2088,10 +2278,10 @@ mod tests {
         }
         // Gone before it was let in.
         for _ in 0..50 {
-            drop(Wire::connect(port));
+            drop(connect());
         }
         assert_eq!(good.call(4, 1, &root).unwrap()[6], 0);
-        assert_eq!(Wire::connect(port).call(5, 1, &root).unwrap()[6], 0);
+        assert_eq!(connect().call(5, 1, &root).unwrap()[6], 0);
     }
 
     /// A client that connects again from the same port sends again what it had no answer to.
@@ -2102,6 +2292,16 @@ mod tests {
         for _ in 0..2 {
             let mut c = Wire::from_port(40_113, port);
             assert_eq!(c.call(7, 1, &root).unwrap()[6], 0);
+        }
+        // Behind a door all clients look the same.
+        #[cfg(target_os = "macos")]
+        {
+            let door = door("again");
+            let stop = v.serve_behind(&door, unsafe { libc::getuid() });
+            for _ in 0..2 {
+                assert_eq!(Wire::enter(&door).call(7, 1, &root).unwrap()[6], 0);
+            }
+            stop();
         }
     }
 
@@ -2128,32 +2328,205 @@ mod tests {
         std::fs::remove_dir_all(&top).unwrap();
     }
 
+    #[test]
+    fn writing_needs_macos_13_3() {
+        for (version, safe) in [
+            ("12.6", Some(false)),
+            ("13", Some(false)),
+            ("13.0", Some(false)),
+            ("13.2.1", Some(false)),
+            ("13.3", Some(true)),
+            ("13.3.1", Some(true)),
+            ("13.10", Some(true)),
+            ("14.0", Some(true)),
+            ("26", Some(true)),
+            ("27.2.1", Some(true)),
+            ("", None),
+            ("garbage", None),
+            ("13.x", None),
+            ("27.", None),
+            ("-14.0", None),
+        ] {
+            assert_eq!(writes_safely(version), safe, "{version:?}");
+        }
+        // This one was read from the system.
+        assert!(may_write().is_ok());
+    }
+
+    /// A door in the temp folder.
+    #[cfg(target_os = "macos")]
+    fn door(name: &str) -> Door {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async { Door::make(&std::env::temp_dir(), &format!("door-{}-{name}", std::process::id())) }).unwrap().0
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_door_is_only_ever_in_a_folder_of_its_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _in = rt.enter();
+        let top = std::env::temp_dir().canonicalize().unwrap().join(format!("ntfs-ai-door-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(top.join("folder")).unwrap();
+        std::fs::write(top.join("file"), "mine").unwrap();
+        std::os::unix::fs::symlink(top.join("folder"), top.join("link")).unwrap();
+        std::os::unix::fs::symlink(top.join("nowhere"), top.join("dead")).unwrap();
+        for planted in ["folder", "file", "link", "dead"] {
+            assert!(Door::make(&top, planted).is_err(), "{planted}");
+            assert!(top.join(planted).symlink_metadata().is_ok(), "{planted} was taken away");
+        }
+        assert!(!top.join("nowhere").exists() && std::fs::read_dir(top.join("folder")).unwrap().next().is_none());
+
+        // 103 bytes with "/x/nfs" is as long as it gets.
+        let long = top.join("l".repeat(103 - 6 - 1 - top.as_os_str().len()));
+        std::fs::create_dir(&long).unwrap();
+        assert!(Door::make(&long, "x").is_ok());
+        let e = Door::make(&long, "xy").err().unwrap().to_string();
+        assert!(e.contains("too long a path") && !long.join("xy").exists(), "{e}");
+
+        let (door, _listener) = Door::make(&top, "new").unwrap();
+        let mode = |p: &Path| p.symlink_metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&top.join("new")), 0o700);
+        assert_eq!(door.0, top.join("new/nfs"));
+        drop(door);
+        assert!(!top.join("new").exists());
+        std::fs::remove_dir_all(&top).unwrap();
+
+        // The real one, which the rest of ntfs-ai must know for its own.
+        let (door, _listener) = Door::open().unwrap();
+        assert!(crate::drives::is_our_mount(&format!("<{}>:/", door.0.display())), "{}", door.0.display());
+    }
+
+    /// Closed with nothing said, before it has sent anything, and no bother to the others.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_program_that_is_not_root_is_turned_away() {
+        let v = vol("door");
+        let door = door("door");
+        let stop = v.serve_behind(&door, 0);
+        for _ in 0..20 {
+            assert_eq!(Wire::enter(&door).0.read(&mut [0; 64]).unwrap(), 0);
+            assert!(Wire::enter(&door).call(1, 1, &v.handle(ROOT)).is_err());
+        }
+        stop();
+    }
+
+    #[cfg(target_os = "macos")]
+    struct Unmount(PathBuf);
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Unmount {
+        fn drop(&mut self) {
+            if is_mounted(&self.0) {
+                unmount(&self.0, true);
+            }
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mount_behind(door: &Door, mp: &Path) {
+        let at = door.0.to_str().unwrap();
+        let mounted = std::process::Command::new("/sbin/mount_nfs").args(["-o", &options(at, true), &format!("<{at}>:/")]).arg(mp).status().unwrap();
+        assert!(mounted.success() && is_mounted(mp));
+    }
+
+    /// 200 MB through the system's own client, with every connection cut again and again and a
+    /// server that is slow to take it. No call of the program that writes may fail. Each cut waits
+    /// until writes arrive again.
+    ///
+    /// It FAILS on macOS 27.2.1, over TCP too: after it connects again the system's client sends
+    /// all the writes that had no answer but one, and waits for that one for good. The server
+    /// answered every call it got. A server that does not answer for 12 s has the same effect.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "fails: the system's NFS client loses a write when it connects again"]
+    fn a_big_write_over_cut_connections_is_all_there() {
+        use std::io::Write;
+        use std::os::fd::IntoRawFd;
+        let mb = |n: u32| -> Vec<u8> { (0..1u32 << 18).flat_map(|w| (w.wrapping_mul(2_654_435_761) ^ n.wrapping_mul(40_503)).to_le_bytes()).collect() };
+        let v = vol_of("big", 300 << 20);
+        let mp = make_mount_point(&v.image.with_extension("mp")).unwrap().1;
+        let door = door("big");
+        let (stop, cut) = v.serve_and_cut(&door);
+        let _gone = Unmount(mp.clone());
+        mount_behind(&door, &mp);
+        let done = AtomicBool::new(false);
+        let (cuts, slow) = std::thread::scope(|s| {
+            let cutter = s.spawn(|| {
+                let mut cuts = 0;
+                while !done.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    let idle = v.nfs.st.lock().unwrap().last_write.elapsed();
+                    if idle.as_millis() < 400 {
+                        cuts += cut();
+                    }
+                    if idle.as_secs() > 120 {
+                        // It never came back. This ends the calls that wait, with an error.
+                        let _ = std::process::Command::new("/sbin/umount").arg("-f").arg(&mp).status();
+                    }
+                }
+                cuts
+            });
+            // Whoever holds the volume keeps the server from its work.
+            let slower = s.spawn(|| {
+                let mut slow = 0;
+                while !done.load(Ordering::Relaxed) {
+                    let held = v.nfs.st.lock().unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    drop(held);
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    slow += 1;
+                }
+                slow
+            });
+            let began = std::time::Instant::now();
+            let wrote = (|| -> std::io::Result<()> {
+                let mut f = File::create(mp.join("big"))?;
+                for n in 0..200 {
+                    f.write_all(&mb(n))?;
+                }
+                f.sync_all()?;
+                // The last word on what was written comes with close.
+                if unsafe { libc::close(f.into_raw_fd()) } != 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+            })();
+            done.store(true, Ordering::Relaxed);
+            let (cuts, slow) = (cutter.join().unwrap(), slower.join().unwrap());
+            println!("200 MB in {:?}, {cuts} cuts, held up {slow} times", began.elapsed());
+            let unmounted = unmount(&mp, false);
+            stop();
+            wrote.unwrap();
+            assert!(unmounted);
+            (cuts, slow)
+        });
+        assert!(cuts > 5 && slow > 5);
+        let big = v.id(ROOT, "big").unwrap();
+        assert_eq!(v.size(big), 200 << 20);
+        for n in 0..200 {
+            let got = v.rt.block_on(v.nfs.read(big, u64::from(n) << 20, 1 << 20)).unwrap().0;
+            assert!(got == mb(n), "MB {n} is not what was written");
+        }
+        assert!(!v.broken());
+        v.clean();
+    }
+
     /// The system's own client, when every connection is cut and the server comes back.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_system_client_connects_again() {
-        struct Unmount(PathBuf);
-        impl Drop for Unmount {
-            fn drop(&mut self) {
-                if is_mounted(&self.0) {
-                    unmount(&self.0, true);
-                }
-                let _ = std::fs::remove_dir(&self.0);
-            }
-        }
         let v = vol("reconnect");
         for n in ["a", "b", "c"] {
             v.file(ROOT, n, n.as_bytes());
         }
         let mp = make_mount_point(&v.image.with_extension("mp")).unwrap().1;
-        let (port, mut stop) = v.serve_at(0);
+        let door = door("reconnect");
+        let (stop, cut) = v.serve_and_cut(&door);
         let _gone = Unmount(mp.clone());
-        let mounted = std::process::Command::new("/sbin/mount_nfs").args(["-o", &options(port, true), "localhost:/"]).arg(&mp).status().unwrap();
-        assert!(mounted.success() && is_mounted(&mp));
+        mount_behind(&door, &mp);
         for n in ["a", "b", "c"] {
             assert_eq!(std::fs::read_to_string(mp.join(n)).unwrap(), n);
-            stop();
-            stop = v.serve_at(port).1;
+            assert_eq!(cut(), 1);
         }
         std::fs::write(mp.join("d"), "d").unwrap();
         assert!(unmount(&mp, false));

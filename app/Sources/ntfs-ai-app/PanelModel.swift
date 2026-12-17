@@ -368,7 +368,7 @@ enum Access {
         let n = getmntinfo(&list, MNT_NOWAIT)
         guard n > 0, let list else { return false }
         return (0..<Int(n)).contains { i in
-            withUnsafeBytes(of: list[i].f_mntfromname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) } == "localhost:/"
+            isOurMount(withUnsafeBytes(of: list[i].f_mntfromname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) })
         }
     }
 }

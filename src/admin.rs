@@ -65,7 +65,7 @@ pub fn answer(result: BoxResult<Answer>) {
 /// The codes a root-side step can send back.
 fn known_code(code: &str) -> &'static str {
     const CODES: &[&str] = &[
-        "bitlocker", "busy", "dirty", "full_disk_access", "hibernated", "invalid_args", "journal_pending", "mounted", "no_space", "not_found",
+        "bitlocker", "busy", "dirty", "full_disk_access", "hibernated", "invalid_args", "journal_pending", "macos_too_old", "mounted", "no_space", "not_found",
         "protected", "serial_mismatch", "undo_incomplete", "unsupported_state",
     ];
     CODES.iter().find(|c| **c == code).copied().unwrap_or("other")
@@ -175,7 +175,7 @@ fn exe_of(_pid: i32) -> Option<String> {
 /// Every other live ntfs-ai, run by this user or root, that names a partition.
 ///
 /// The link from a device to ntfs-ai's mount is the process that serves it: the mount table
-/// only says `localhost:/`. The process cannot go stale as a saved note could. When it ends,
+/// only says that it is one of ntfs-ai's. The process cannot go stale as a saved note could. When it ends,
 /// by an eject or a crash, the link is gone, even if a dead mount is left behind.
 pub fn running() -> Vec<Proc> {
     if !cfg!(target_os = "macos") {
@@ -207,7 +207,7 @@ fn mount_of(p: &Proc, label: Option<&str>) -> Option<Mnt> {
         let real = path.parent().and_then(|d| d.canonicalize().ok()).zip(path.file_name()).map(|(d, n)| d.join(n).to_string_lossy().into_owned());
         real.into_iter().chain([typed.clone()]).collect()
     };
-    mounts().into_iter().find(|m| m.nfs && m.from == "localhost:/" && m.owner == p.uid && wanted.iter().any(|w| same_path(w, &m.on)))
+    mounts().into_iter().find(|m| m.nfs && is_our_mount(&m.from) && m.owner == p.uid && wanted.iter().any(|w| same_path(w, &m.on)))
 }
 
 /// Where ntfs-ai has `dev` mounted, and whether read-write.

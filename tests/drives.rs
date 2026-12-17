@@ -88,11 +88,41 @@ fn osascript_text_survives_hostile_paths_and_labels() {
 fn helper_output_and_mount_table() {
     assert_eq!(parse_helper_output("noise\nMOUNTED /Volumes/Test & Backup\n").as_deref(), Some("/Volumes/Test & Backup"));
     assert_eq!(parse_helper_output("nothing here"), None);
-    let table = "localhost:/ on /Volumes/Data (nfs, nodev, nosuid)\n/dev/disk3s1 on / (apfs, local)\n";
+    let table = "</private/var/run/ntfs-ai-mount.0123456789abcdef/nfs>:/ on /Volumes/Data (nfs, nodev, nosuid)\n/dev/disk3s1 on / (apfs, local)\n";
     assert!(mount_table_has(table, "/Volumes/Data"));
     assert!(!mount_table_has(table, "/Volumes/Dat"));
     assert_eq!(volume_dir_name("a/b"), "ab");
     assert_eq!(volume_dir_name("  "), "NTFS");
+}
+
+#[test]
+fn only_mounts_of_our_own_are_ours() {
+    let hex = "0123456789abcdef";
+    for ours in [
+        "localhost:/".to_string(), // before the socket
+        format!("</private/var/run/ntfs-ai-mount.{hex}/nfs>:/"),
+        format!("</private/var/folders/ab/cdefgh0000gn/C/ntfs-ai-mount.{hex}/nfs>:/"),
+    ] {
+        assert!(is_our_mount(&ours), "{ours}");
+    }
+    for other in [
+        "".to_string(),
+        "<>:/".into(),
+        "</tmp/s>:/".into(),
+        "server:/".into(),
+        "localhost:/x".into(),
+        format!("/private/var/run/ntfs-ai-mount.{hex}/nfs"),
+        format!("</private/var/run/ntfs-ai-mount.{hex}/nfs>:/x"),
+        format!("</private/var/run/ntfs-ai-mount.{hex}/other>:/"),
+        format!("</private/var/run/ntfs-ai-mount.{hex}0/nfs>:/"),
+        format!("</private/var/run/ntfs-ai-mount.{}/nfs>:/", hex.to_uppercase()),
+        format!("</private/var/run/x/ntfs-ai-mount.{hex}/nfs>:/"),
+        format!("</private/tmp/ntfs-ai-mount.{hex}/nfs>:/"),
+        format!("</private/var/folders/ab/cdefgh0000gn/T/ntfs-ai-mount.{hex}/nfs>:/"),
+        format!("</private/var/folders/ab/../../x/C/ntfs-ai-mount.{hex}/nfs>:/"),
+    ] {
+        assert!(!is_our_mount(&other), "{other}");
+    }
 }
 
 #[test]
