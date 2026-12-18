@@ -28,6 +28,8 @@ final class PanelModel: ObservableObject {
     private var asked = 0, answered = 0
     private var accessTimer: Timer?
     private var skippedAccess = false
+    /// A drive that keeps dropping out and coming back must not keep opening the panel.
+    private var popUps = Breaker(limit: 5, window: 300, rest: 600)
     var updated: Bool { store.bool(forKey: "hadAccess") }
 
     init(cli: CLIClient, store: UserDefaults = .standard) {
@@ -54,8 +56,17 @@ final class PanelModel: ObservableObject {
     private func askForAccess() {
         guard !skippedAccess else { return }
         needsAccess = true
+        watchAccess()
+    }
+
+    /// Looks for the switch for ten minutes. Opening the panel looks again.
+    func watchAccess() {
+        guard needsAccess else { return }
         accessTimer?.invalidate()
-        accessTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        var left = 400
+        accessTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] t in
+            left -= 1
+            if left <= 0 { t.invalidate() }
             MainActor.assumeIsolated { if Access.state == .on { self?.accessDone() } }
         }
     }
@@ -133,7 +144,7 @@ final class PanelModel: ObservableObject {
             if d.openedWritable == true && !leavesWithAnEject(d.device, ejecting: minds.filter { $0.value.step == .eject }.map(\.key)) { Task { await confirmPulled(d) } }
         }
         let fresh = tracker.update(now)
-        if !fresh.isEmpty && looked && showOnPlugIn { announce() }
+        if !fresh.isEmpty && looked && showOnPlugIn && popUps.wait(ProcessInfo.processInfo.systemUptime) == 0 { announce() }
     }
 
     /// Looks a second time before saying something worrying.

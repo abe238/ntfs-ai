@@ -40,6 +40,35 @@ final class KitTests: XCTestCase {
         XCTAssertEqual(t.update(a).count, 1, "replug")
     }
 
+    func testAThingThatKeepsHappeningIsStoppedAndGetsAnotherChance() {
+        var b = Breaker(limit: 3, window: 10, rest: 60)
+        XCTAssertEqual([0, 1, 2].map { b.wait($0) }, [0, 0, 0])
+        XCTAssertEqual(b.wait(3), 60, "one too many")
+        XCTAssertEqual(b.wait(43), 20, "asking during the rest does not make it longer")
+        XCTAssertEqual([63, 64, 65].map { b.wait($0) }, [0, 0, 0], "a fresh start after it")
+        XCTAssertEqual(b.wait(66), 60)
+        var slow = Breaker(limit: 3, window: 10, rest: 60)
+        XCTAssertTrue(stride(from: 0.0, to: 1000, by: 5).allSatisfy { slow.wait($0) == 0 }, "ordinary use never meets it")
+        // A drive that drops out every second for an hour.
+        var looks = Breaker(limit: 20, window: 60, rest: 60), n = 0
+        for s in 0..<3600 where looks.wait(Double(s)) == 0 { n += 1 }
+        XCTAssertLessThanOrEqual(n, 20 * 46)
+    }
+
+    func testAfterThreeStartsThatDidNotLastALoginWaitsForAPerson() {
+        let name = "ntfs-ai-test-\(UUID().uuidString)", store = UserDefaults(suiteName: name)!
+        defer { store.removePersistentDomain(forName: name) }
+        let g = StartGuard(store)
+        XCTAssertEqual((0..<3).map { _ in g.begin(atLogin: true) }, [false, false, false])
+        XCTAssertTrue(g.begin(atLogin: true))
+        XCTAssertTrue(g.begin(atLogin: true), "it stays that way")
+        XCTAssertFalse(g.begin(atLogin: false), "a person who opens the app always gets it")
+        g.wentWell()
+        XCTAssertFalse(g.begin(atLogin: true))
+        store.set(-5, forKey: StartGuard.key)
+        XCTAssertFalse(g.begin(atLogin: true))
+    }
+
     func testNoNoticeForProtectedOrAlreadyOpen() throws {
         var t = NoticeTracker()
         XCTAssertEqual(t.update([DriveEntry(device: "/dev/disk0s2", isProtected: true)]).count, 0)

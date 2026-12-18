@@ -16,12 +16,27 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var bag = Set<AnyCancellable>()
     private var autoHide: DispatchWorkItem?
     private var openedByPerson = false
+    private let starts = StartGuard(.standard)
+    private var holdingBack = false
+    // Far above what plugging in a few drives takes; a drive that keeps dropping out reaches it.
+    private var looks = Breaker(limit: 20, window: 60, rest: 60)
 
     init(cli: CLIClient) { model = PanelModel(cli: cli); super.init() }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        // Someone who opens the app wants to see it. A login is not that.
+        let atLogin = NSAppleEventManager.shared().currentAppleEvent?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+        holdingBack = starts.begin(atLogin: atLogin)
         setUp()
         NSApp.servicesProvider = self
+        if holdingBack { model.log("the last starts did not last, so this one waits for a click on the icon") } else { begin() }
+        if !atLogin { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.show(activate: true) } }
+    }
+
+    /// Everything the app does by itself starts here.
+    private func begin() {
+        holdingBack = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + StartGuard.seconds) { [starts] in starts.wentWell() }
         let ws = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
             ws.addObserver(self, selector: #selector(volumesChanged), name: name, object: nil)
@@ -30,10 +45,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         watchDisks()
         model.start()
         Task { await model.cli.turnOffOldAutostart() }   // never two notices
-        // Someone who opens the app wants to see it. A login is not that.
-        let atLogin = NSAppleEventManager.shared().currentAppleEvent?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
-        if !atLogin { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.show(activate: true) } }
     }
+
+    func applicationWillTerminate(_ n: Notification) { if !holdingBack { starts.wentWell() } }
 
     func setUp() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -77,6 +91,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         // The panel can show while another app is in front; pointing at things must still explain them.
         popover.contentViewController?.view.window?.allowsToolTipsWhenApplicationIsInactive = true
         if activate {
+            if holdingBack { begin() }
+            model.watchAccess()
             NSApp.activate(ignoringOtherApps: true)
             popover.contentViewController?.view.window?.makeKey()
             model.refresh()
@@ -139,9 +155,18 @@ final class AppController: NSObject, NSApplicationDelegate {
     @objc func volumesChanged() {
         // Notices arrive in bursts: wait for the burst to end, then look once.
         debounce?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.model.refresh() }
+        // When they never end, the next look waits, and it is the last one asked for that happens.
+        let w = DispatchWorkItem { [weak self] in self?.lookByItself() }
         debounce = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: w)
+    }
+    private func lookByItself() {
+        let wait = looks.wait(ProcessInfo.processInfo.systemUptime)
+        if wait == 0 { model.refresh(); return }
+        if wait == looks.rest { model.log("drives came and went more than \(looks.limit) times in a minute, so the next look waits \(Int(wait)) seconds") }
+        let w = DispatchWorkItem { [weak self] in self?.lookByItself() }
+        debounce = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: w)
     }
 
     /// The password was for the person who typed it, not for whoever the Mac is switched to.
