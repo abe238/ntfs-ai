@@ -484,6 +484,32 @@ fn undo_keeps_a_file_that_was_changed_since() {
     clean(&s, &img);
 }
 
+/// The same when the batch gave the file a date or a second name, or when it took the first one away.
+#[test]
+fn undo_keeps_what_only_it_would_delete() {
+    let s = Scratch::new("undo-only-copy");
+    let img = make_image(&s, "vol.img");
+    let v = img.to_str().unwrap();
+    let src = local(&s, "f", 1000);
+    ok(&s, &["put", v, &src, "/old.txt"]);
+    let lines = format!("put {src} /dated.txt\ntouch /dated.txt --mtime 1600000000\nput {src} /two.txt\nln /two.txt /names.txt\nln /old.txt /new.txt\nrm /old.txt\n");
+    assert!(batch(&s, &[], v, &lines).ok);
+    for changed in ["/dated.txt", "/two.txt"] {
+        ok(&s, &["touch", v, changed, "--mtime", "1700000000"]);
+    }
+    let dry = run(&s, &["--dry-run", "undo", v], None);
+    let real = run(&s, &["undo", v], None);
+    for r in [&dry, &real] {
+        let all = format!("{}{}", r.stdout, r.stderr);
+        assert!(all.contains("/new.txt is the only name its file has left"), "{all}");
+        assert!(all.contains("/dated.txt was changed since, so it keeps its date"), "{all}");
+        assert!(all.contains("/dated.txt was changed since, so it stays"), "{all}");
+        assert!(all.contains("/two.txt was changed since, so it stays"), "{all}");
+    }
+    assert_eq!(tree(&s, v), ["/dated.txt\t1000", "/new.txt\t1000", "/two.txt\t1000"]);
+    clean(&s, &img);
+}
+
 /// A log of version 0.2 does not say what the file held.
 #[test]
 fn undo_with_an_old_log_deletes_no_file() {

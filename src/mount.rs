@@ -1002,6 +1002,42 @@ fn unmount(mountpoint: &Path, force: bool) -> bool {
     cmd.arg(mountpoint).stdout(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
+/// Takes a mount away when the process that serves it dies. macOS does not by itself: a program
+/// that was saving waited 20 minutes, and would have waited on, until somebody forced the unmount.
+/// It is a shell that reads from a pipe only this process holds, so it wakes however this one ends.
+#[cfg(target_os = "macos")]
+struct Watch(std::process::Child);
+
+#[cfg(target_os = "macos")]
+impl Watch {
+    /// `source` is what the mount table calls the mount. It holds random digits, so nobody else's
+    /// mount at the same place is ever taken for it.
+    fn over(source: &str, mountpoint: &Path) -> std::io::Result<Watch> {
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        let script = r#"trap '' INT TERM HUP; read -r _
+for i in 1 2 3 4 5; do /sbin/mount | /usr/bin/grep -qF "$1 on " || exit 0; /sbin/umount -f "$2"; /bin/sleep 1; done"#;
+        std::process::Command::new("/bin/sh")
+            .args(["-c", script, "sh", source])
+            .arg(mountpoint)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .current_dir("/")
+            .process_group(0) // a Ctrl-C is for the mount, which unmounts by itself
+            .spawn()
+            .map(Watch)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Linux has NTFS read-write in the kernel (ntfs3 since 5.15), so there the
 /// system mounts the volume itself and ntfs-ai does not serve it.
 #[cfg(target_os = "linux")]
@@ -1287,7 +1323,7 @@ fn serve(server: NtfsNfs, state: Arc<Mutex<State>>, mountpoint: &Path, writable:
 
         let opts = options(&at, writable);
         let status = tokio::task::spawn_blocking({
-            let mp = mountpoint.to_path_buf();
+            let (mp, source) = (mountpoint.to_path_buf(), source.clone());
             move || {
                 let (prog, extra): (&str, &[&str]) = if cfg!(target_os = "macos") { ("/sbin/mount_nfs", &[]) } else { (MOUNT, &["-t", "nfs"]) };
                 std::process::Command::new(prog).args(extra).args(["-o", &opts, &source]).arg(&mp).status()
@@ -1301,6 +1337,9 @@ fn serve(server: NtfsNfs, state: Arc<Mutex<State>>, mountpoint: &Path, writable:
             task.abort();
             return Err::<(), Box<dyn std::error::Error>>(format!("mounting at {} failed", mountpoint.display()).into());
         }
+        #[cfg(target_os = "macos")]
+        let _watch = Watch::over(&source, mountpoint)
+            .map_err(|e| eprintln!("ntfs-ai: could not start what takes the mount away after a crash: {e}"));
         let how = if writable { "read-write" } else { "read-only" };
         out!("{label} is mounted {how} at {}", mountpoint.display());
         out!("eject it in Finder, or press Ctrl-C, before unplugging the drive");

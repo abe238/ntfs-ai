@@ -29,26 +29,13 @@ fn tools() -> PathBuf {
     p
 }
 
-/// A test's private temp folder, deleted when the test ends. Every test holds
-/// the disk lock shared while its folder exists; the corpus test holds it alone.
-struct Scratch(PathBuf, DiskTurn);
-
-/// Restoring a corpus image while other tests write to the same disk can make
-/// macOS fill the restore's sparse holes with real blocks (seen: over 30 GB for
-/// one 500 GB volume, against under 1 GB when it runs alone). So the corpus
-/// test waits for the other tests and they wait for it.
-static DISK: std::sync::RwLock<()> = std::sync::RwLock::new(());
-
-#[allow(dead_code)] // held only for its lifetime
-enum DiskTurn {
-    Shared(std::sync::RwLockReadGuard<'static, ()>),
-    Alone(std::sync::RwLockWriteGuard<'static, ()>),
-}
+/// A test's private temp folder, deleted when the test ends.
+struct Scratch(PathBuf);
 
 /// Free space the tests always leave on the disk that holds their scratch
 /// folder: 5% of that disk, or `NTFSW_TEST_FREE_PCT` percent (0 turns the
 /// floor off). A full system disk can stall macOS until its watchdog panics,
-/// so no test starts below this and the corpus restores stop if they reach it.
+/// so no test starts below this.
 fn free_floor(p: &Path) -> u64 {
     let pct = std::env::var("NTFSW_TEST_FREE_PCT").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(5);
     disk_bytes(p).1 / 100 * pct.min(100)
@@ -66,12 +53,6 @@ fn disk_bytes(p: &Path) -> (u64, u64) {
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        Scratch::make(name, DiskTurn::Shared(DISK.read().unwrap_or_else(|e| e.into_inner())))
-    }
-    fn alone(name: &str) -> Scratch {
-        Scratch::make(name, DiskTurn::Alone(DISK.write().unwrap_or_else(|e| e.into_inner())))
-    }
-    fn make(name: &str, turn: DiskTurn) -> Scratch {
         let p = std::env::temp_dir().join(format!("ntfs-ai-test-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
@@ -81,7 +62,7 @@ impl Scratch {
             "only {} GB free under {}: the tests keep {} GB free (NTFSW_TEST_FREE_PCT, default 5%)",
             free >> 30, p.display(), floor >> 30
         );
-        Scratch(p, turn)
+        Scratch(p)
     }
     fn path(&self, n: &str) -> PathBuf {
         self.0.join(n)
@@ -1052,36 +1033,6 @@ fn set_dos_name(img: &Path, path: &str, dos: &str) {
     assert!(out.status.success(), "ntfs-set-dosname {path} {dos}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// Runs `cmd` while watching the disk: if `file` takes more than `cap` bytes
-/// of real disk space, or free space falls under the floor, the command is
-/// killed, `file` is deleted and the test fails. The command's output goes to
-/// `file` + ".log". Returns whether `cmd` succeeded.
-/// Polls every 200 ms, so a writer can overshoot by one poll's worth of
-/// writing (about 2 GB at full SSD speed), far inside the free-space floor.
-fn guarded(mut cmd: Command, file: &Path, cap: u64) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let dir = file.parent().unwrap();
-    let log = File::create(file.with_extension("log")).unwrap();
-    let mut child = cmd.stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap();
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            return status.success();
-        }
-        let used = fs::metadata(file).map(|m| m.blocks() * 512).unwrap_or(0);
-        let (free, floor) = (disk_bytes(dir).0, free_floor(dir));
-        if used > cap || free < floor {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = fs::remove_file(file);
-            panic!(
-                "stopped {:?}: {} took {} MB on disk (limit {} MB), {} GB free (floor {} GB)",
-                cmd.get_program(), file.display(), used >> 20, cap >> 20, free >> 30, floor >> 30
-            );
-        }
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-}
-
 /// `put` streams: a file many times its copy buffer is copied and verified
 /// with memory use that does not grow with the file, and reads back intact
 /// across every chunk boundary.
@@ -1115,24 +1066,99 @@ fn put_streams_large_files() {
     check(&img, &m);
 }
 
-/// The guard stops a writer that outgrows its limit and deletes what it wrote.
-#[test]
-fn guarded_stops_a_runaway_writer() {
-    let s = Scratch::new("guard");
-    let file = s.path("runaway.bin");
-    let mut dd = Command::new("dd");
-    dd.arg("if=/dev/zero").arg(format!("of={}", file.display())).args(["bs=1048576", "count=1024"]);
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| guarded(dd, &file, 32 << 20)));
-    let msg = caught.expect_err("a 1 GB write under a 32 MB limit was not stopped");
-    let msg = msg.downcast_ref::<String>().cloned().unwrap_or_default();
-    assert!(msg.contains("stopped"), "{msg}");
-    assert!(!file.exists(), "the guard left the runaway file behind");
+/// The volume in an ntfsclone image, without restoring it. A restore to the startup disk can take
+/// many times the image's size, as APFS fills the holes between the clusters: 254 GB and a crash of
+/// the Mac once, 46 GB of 0.4 another time. Only what is written is held in memory.
+struct Cloned {
+    image: File,
+    cluster: u64,
+    size: u64,
+    /// Where in the image each cluster that it holds is.
+    at: std::collections::HashMap<u64, u64>,
+    written: std::collections::HashMap<u64, Vec<u8>>,
+}
+
+impl Cloned {
+    fn open(path: &Path) -> Cloned {
+        let image = File::open(path).unwrap();
+        let mut head = [0u8; 50];
+        std::os::unix::fs::FileExt::read_exact_at(&image, &mut head, 0).unwrap();
+        assert!(head[..17] == *b"\0ntfsclone-image\x0a", "not an ntfsclone image of version 10: {}", path.display());
+        let word = |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().unwrap()) as u64;
+        let long = |at: usize| u64::from_le_bytes(head[at..at + 8].try_into().unwrap());
+        let (cluster, size) = (word(18), long(22));
+        // A byte that is 0 and how many clusters are left out, or 1 and a cluster.
+        let (mut at, mut lcn, mut pos) = (std::collections::HashMap::new(), 0u64, word(46));
+        let mut r = std::io::BufReader::with_capacity(1 << 20, &image);
+        r.seek(SeekFrom::Start(pos)).unwrap();
+        // Not in order of place: some gaps go back, and the end of the volume is not the end of the image.
+        let end = image.metadata().unwrap().len();
+        while pos < end {
+            let mut kind = [0u8; 1];
+            r.read_exact(&mut kind).unwrap();
+            if kind[0] == 0 {
+                let mut gap = [0u8; 8];
+                r.read_exact(&mut gap).unwrap();
+                lcn = lcn.checked_add_signed(i64::from_le_bytes(gap)).unwrap();
+                pos += 9;
+            } else {
+                assert_eq!(kind[0], 1);
+                at.insert(lcn, pos + 1);
+                r.seek_relative(cluster as i64).unwrap();
+                lcn += 1;
+                pos += 1 + cluster;
+            }
+        }
+        Cloned { image, cluster, size, at, written: Default::default() }
+    }
+    fn cluster(&self, lcn: u64) -> Vec<u8> {
+        let mut data = vec![0; self.cluster as usize];
+        if let Some(w) = self.written.get(&lcn) {
+            data.copy_from_slice(w);
+        } else if let Some(at) = self.at.get(&lcn) {
+            std::os::unix::fs::FileExt::read_exact_at(&self.image, &mut data, *at).unwrap();
+        }
+        data
+    }
+}
+
+impl fs_ntfs::block_io::BlockIo for Cloned {
+    fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), String> {
+        let mut done = 0;
+        while done < buf.len() {
+            let pos = offset + done as u64;
+            let (data, from) = (self.cluster(pos / self.cluster), (pos % self.cluster) as usize);
+            let n = (data.len() - from).min(buf.len() - done);
+            buf[done..done + n].copy_from_slice(&data[from..from + n]);
+            done += n;
+        }
+        Ok(())
+    }
+    fn write_all_at(&mut self, offset: u64, buf: &[u8]) -> Result<(), String> {
+        let mut done = 0;
+        while done < buf.len() {
+            let pos = offset + done as u64;
+            let (lcn, from) = (pos / self.cluster, (pos % self.cluster) as usize);
+            let mut data = self.cluster(lcn);
+            let n = (data.len() - from).min(buf.len() - done);
+            data[from..from + n].copy_from_slice(&buf[done..done + n]);
+            self.written.insert(lcn, data);
+            done += n;
+        }
+        Ok(())
+    }
+    fn size(&self) -> u64 {
+        self.size
+    }
+    fn sync(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Real volumes that Windows chkdsk passed, kept as ntfsclone metadata images
 /// in a private folder outside the repository (`NTFSW_CORPUS`, by default
-/// `~/ntfsw-trials/corpus`): their file names are their owners' data. Each is
-/// restored to a sparse image and `ntfs-ai check` must find no problems, so a
+/// `~/ntfsw-trials/corpus`): their file names are their owners' data. The check
+/// behind `ntfs-ai check` must find no problems in any, so a
 /// check that ever disagreed with chkdsk on a real drive cannot again. The
 /// trial scripts save a candidate whenever the check stops them. With no
 /// corpus folder the test has nothing to do.
@@ -1157,32 +1183,15 @@ fn chkdsk_passed_corpus_checks_clean() {
         .filter(|p| p.extension().is_some_and(|x| x == "ntfsclone"))
         .collect();
     images.sort();
-    let s = Scratch::alone("corpus");
-    let prep = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/examples/prep_clone");
-    assert!(prep.exists(), "build the examples first: cargo build --release --examples");
     let mut failed = Vec::new();
     for image in &images {
-        let clone = s.path("clone.img");
-        let _ = fs::remove_file(&clone);
-        // A restore is sparse: only the image's own clusters take disk space
-        // (about twice the image file once done). While other tests load the
-        // disk, macOS can count several times that for a while, so allow 16
-        // times the image; the free-space floor is the hard limit.
-        let cap = 16 * fs::metadata(image).unwrap().len() + (2 << 30);
-        let mut restore = Command::new(tools().join("ntfsclone"));
-        restore.args(["--restore-image", "--overwrite"]).arg(&clone).arg(image);
-        assert!(guarded(restore, &clone, cap), "ntfsclone restore {} failed", image.display());
+        let mut volume = Cloned::open(image);
         // the metadata image does not keep $LogFile's contents
-        let mut reset = Command::new(&prep);
-        reset.arg(&clone);
-        assert!(guarded(reset, &clone, cap), "prep_clone {}", image.display());
-        let mut check = Command::new(env!("CARGO_BIN_EXE_ntfs-ai"));
-        check.arg("check").arg(&clone);
-        if !guarded(check, &clone, cap) {
-            let out = fs::read_to_string(clone.with_extension("log")).unwrap_or_default();
-            failed.push(format!("{}:\n{}", image.display(), out));
+        fs_ntfs::fsck::reset_logfile_io(&mut volume, None).unwrap();
+        let found = fs_ntfs::fsck::check_io(&mut volume).unwrap().findings;
+        if !found.is_empty() {
+            failed.push(format!("{}:\n{found:?}", image.display()));
         }
-        fs::remove_file(&clone).unwrap();
     }
     eprintln!("corpus: {} volumes checked", images.len());
     assert!(failed.is_empty(), "ntfs-ai check disagrees with chkdsk on:\n{}", failed.join("\n"));
@@ -1402,9 +1411,10 @@ impl Mounted {
     fn signal(&self, signal: i32) {
         assert_eq!(unsafe { libc::kill(self.child.id() as i32, signal) }, 0);
     }
-    /// Whether ntfs-ai finishes, and well, within ten seconds.
+    /// Whether ntfs-ai finishes, and well, within a minute: macOS itself can take over ten seconds
+    /// to unmount while it waits for another drive, one that is waking up or gone.
     fn ends(&mut self) -> bool {
-        for _ in 0..40 {
+        for _ in 0..240 {
             if let Some(st) = self.child.try_wait().unwrap() {
                 return st.success();
             }
@@ -1600,6 +1610,33 @@ fn a_mount_lists_hard_links_and_tells_the_free_space() {
     assert!(m.ends());
     ntfsfix_clean(&img);
     allocation_consistent(&img);
+}
+
+/// A program that is saving when ntfs-ai is killed gets an error and goes on, and no dead folder
+/// is left behind. macOS let it wait for more than 20 minutes.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_save_does_not_wait_for_good_when_ntfs_ai_is_killed() {
+    let s = Scratch::new("mount-killed");
+    let img = make_image(&s, 64, 4096);
+    let mp = s.0.canonicalize().unwrap().join("mp");
+    let mut m = Mounted::start(&s, &[img.to_str().unwrap(), mp.to_str().unwrap()], mp.clone());
+    let (at, (saving, saved)) = (mp.join("big"), std::sync::mpsc::channel());
+    std::thread::spawn(move || {
+        let mut f = File::create(at).unwrap();
+        // For as long as it works, over the same 8 MB.
+        while f.seek(SeekFrom::Start(0)).and_then(|_| f.write_all(&vec![7; 8 << 20])).and_then(|()| f.sync_all()).is_ok() {}
+        saving.send(()).unwrap();
+    });
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    m.signal(libc::SIGKILL);
+    assert!(!m.ends());
+    saved.recv_timeout(std::time::Duration::from_secs(30)).expect("the save still waits");
+    let gone = (0..40).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        !String::from_utf8_lossy(&Command::new("/sbin/mount").output().unwrap().stdout).contains(mp.to_str().unwrap())
+    });
+    assert!(gone, "the mount is still there");
 }
 
 /// After a crash, the next run offers a GitHub issue link once, with no

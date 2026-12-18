@@ -139,6 +139,7 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    file in use is not written over. The new file is refused instead.
 25. `refuse_large_listed_io` (src/write.rs): a change in place of a file with an `$ATTRIBUTE_LIST` of more
    than 1 GiB is refused. The file was read into memory whole for each write. Cutting one to nothing no
-   longer reads it.
+   longer reads it. Such a file is also made longer through its list: `grow` went by the runs in the base
+   record, which may be only the first of them.
 26. `find_or_grow_free_record_io` (src/mft_bitmap.rs): a `$MFT` with an `$ATTRIBUTE_LIST` is not made longer.
    Its length was worked out from the runs in record zero alone, which would have cut off the rest.

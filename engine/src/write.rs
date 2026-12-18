@@ -1442,6 +1442,18 @@ pub fn grow_nonresident_by_record_number_io<T: BlockIo + ?Sized>(
     new_size: u64,
 ) -> Result<u64, Error> {
     refuse_metafile_io(io, record_number, "grow")?;
+    // The runs in the base record can be the first of several parts, and growing from those alone
+    // would put the new clusters in the middle of the file. [MacOS-NTFS-Writer patch 25]
+    if listed_regular_file_io(io, record_number)? {
+        let current_len = crate::read::read_stat(io, record_number)?.size;
+        if new_size <= current_len {
+            return Err(Error::io(format!(
+                "grow: new_size {new_size} not greater than current {current_len}"
+            )));
+        }
+        truncate_listed_unnamed_data_io(io, record_number, new_size)?;
+        return Ok(new_size);
+    }
     let (params, record) = read_mft_record_io(io, record_number)?;
     let cluster_size = params.cluster_size;
 

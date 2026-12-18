@@ -426,3 +426,31 @@ fn a_huge_file_in_many_pieces_is_not_read_into_memory() {
     let error = refuse_large_listed_io(&mut dev, rec, MAX_LISTED + 1).unwrap_err();
     assert!(error.contains("too many pieces"), "{error}");
 }
+
+/// Growing went by the runs in the base record, which may be the first of several parts. And what
+/// is too long to be written to is not made that long either. [MacOS-NTFS-Writer patch 25]
+#[test]
+fn a_file_with_a_list_grows_through_it_or_not_at_all() {
+    let mut dev = volume();
+    create_file_io(&mut dev, "/", "f").unwrap();
+    let mut want = pattern(8, 100_000);
+    write_file_contents_io(&mut dev, "/f", &want).unwrap();
+    for i in 0..12 {
+        write_named_stream_io(&mut dev, "/f", &format!("stream number {i}"), &pattern(i, 100)).unwrap();
+    }
+    let rec = resolve_path_to_record_number_io(&mut dev, "/f").unwrap();
+    assert!(listed_regular_file_io(&mut dev, rec).unwrap());
+    for more in [1, 5000, 300_000] {
+        want.resize(want.len() + more, 0);
+        grow_nonresident_io(&mut dev, "/f", want.len() as u64).unwrap();
+        assert!(content(&mut dev, "/f").unwrap() == want, "{more} more bytes");
+        write_at_io(&mut dev, "/f", want.len() as u64 - 1, b"x").unwrap();
+        *want.last_mut().unwrap() = b'x';
+        assert!(content(&mut dev, "/f").unwrap() == want);
+    }
+    let error = grow_nonresident_io(&mut dev, "/f", MAX_LISTED + 1).unwrap_err();
+    assert!(error.contains("too many pieces"), "{error}");
+    assert!(content(&mut dev, "/f").unwrap() == want);
+    let found = crate::fsck::check_io(&mut dev).unwrap().findings;
+    assert!(found.is_empty(), "{found:?}");
+}

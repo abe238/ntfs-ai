@@ -244,6 +244,7 @@ fn run_lines(dev: &str, lines: &[Line], mut log: UndoLog) -> BoxResult<()> {
             for st in &mut log.steps {
                 match &mut st.undo {
                     Undo::Unlink { rec, was: Some(w), .. } if rec.no == no && w.mtime == old.modified_nt => w.mtime = new.modified_nt,
+                    Undo::Times { rec, set: Some(t), .. } if rec.no == no && *t == old.modified_nt => *t = new.modified_nt,
                     _ => {}
                 }
             }
@@ -263,9 +264,9 @@ fn raw_stat(dev: &str, path: &str) -> BoxResult<(u64, fs_ntfs::read::Stat)> {
 }
 
 /// The undo of a line that made the file `path`.
-fn made(dev: &str, path: String) -> BoxResult<Undo> {
+fn made(dev: &str, path: String, link: bool) -> BoxResult<Undo> {
     let (no, st) = raw_stat(dev, &path)?;
-    Ok(Undo::Unlink { path, rec: Rec { no, seq: Some(st.sequence) }, was: Some(Was { size: st.size, mtime: st.modified_nt }) })
+    Ok(Undo::Unlink { path, rec: Rec { no, seq: Some(st.sequence) }, was: Some(Was { size: st.size, mtime: st.modified_nt }), link })
 }
 
 /// Run one line, reading first what its undo needs.
@@ -276,16 +277,16 @@ fn step(fs: &Filesystem, dev: &str, l: &Line) -> BoxResult<Undo> {
         rust_engine::exec(fs, &l.cmd, dev, a, false).map_err(extras_write::no_such)?;
         return Ok(match l.cmd.as_str() {
             "mkdir" => Undo::Rmdir { rec: rec(&nfc(&a[0]))?, path: nfc(&a[0]) },
-            "put" => made(dev, nfc(&a[1]))?,
+            "put" => made(dev, nfc(&a[1]), false)?,
             "mv" => Undo::Mv { rec: rec(&nfc(&a[1]))?, from: nfc(&a[1]), to: nfc(&a[0]) },
             _ => Undo::Never,
         });
     }
     let op = extras_write::parse(&l.cmd, a)?;
-    let before = match &op {
+    let mut before = match &op {
         Op::Touch { path, mtime, created } => {
             let (rec, st) = raw_stat(dev, path).map_err(extras_write::no_such)?;
-            Undo::Times { path: path.clone(), rec: Rec { no: rec, seq: Some(st.sequence) }, mtime: mtime.map(|_| st.modified_nt), created: created.map(|_| st.created_nt) }
+            Undo::Times { path: path.clone(), rec: Rec { no: rec, seq: Some(st.sequence) }, mtime: mtime.map(|_| st.modified_nt), created: created.map(|_| st.created_nt), set: None }
         }
         Op::Attrib { path, add, remove } => {
             let st = fs.stat(path).map_err(|e| extras_write::no_such(e.into()))?;
@@ -296,8 +297,12 @@ fn step(fs: &Filesystem, dev: &str, l: &Line) -> BoxResult<Undo> {
         _ => Undo::Never,
     };
     extras_write::apply(fs, dev, &op).map_err(extras_write::no_such)?;
+    if let Undo::Times { path, mtime: Some(_), set, .. } = &mut before {
+        *set = Some(raw_stat(dev, path)?.1.modified_nt);
+    }
     Ok(match &op {
-        Op::Link { new, .. } | Op::Symlink { new, .. } => made(dev, new.clone())?,
+        Op::Link { new, .. } => made(dev, new.clone(), true)?,
+        Op::Symlink { new, .. } => made(dev, new.clone(), false)?,
         _ => before,
     })
 }
@@ -605,10 +610,11 @@ struct Was {
 /// expects, so it never acts on a different file that took the name since.
 enum Undo {
     Rmdir { path: String, rec: Rec },
-    /// `was` is None in a log of 0.2 and before.
-    Unlink { path: String, rec: Rec, was: Option<Was> },
+    /// `was` is None in a log of 0.2 and before. `link`: another name for a file that was there.
+    Unlink { path: String, rec: Rec, was: Option<Was>, link: bool },
     Mv { from: String, to: String, rec: Rec },
-    Times { path: String, rec: Rec, mtime: Option<u64>, created: Option<u64> },
+    /// `set` is the changed-time the line gave it; None in a log of 0.2 and before.
+    Times { path: String, rec: Rec, mtime: Option<u64>, created: Option<u64>, set: Option<u64> },
     Attrib { path: String, rec: Rec, add: u32, remove: u32 },
     Label { label: String },
     Never,
@@ -625,14 +631,15 @@ impl Step {
         let s = json_str;
         let rest = match &self.undo {
             Undo::Rmdir { path, rec } => format!("\"undo\":\"rmdir\",\"path\":{},\"rec\":{rec}", s(path)),
-            Undo::Unlink { path, rec, was } => {
+            Undo::Unlink { path, rec, was, link } => {
+                let link = if *link { ",\"link\":1" } else { "" };
                 let was = was.map(|w| format!(",\"size\":{},\"mtime\":{}", w.size, w.mtime)).unwrap_or_default();
-                format!("\"undo\":\"unlink\",\"path\":{},\"rec\":{rec}{was}", s(path))
+                format!("\"undo\":\"unlink\",\"path\":{},\"rec\":{rec}{was}{link}", s(path))
             }
             Undo::Mv { from, to, rec } => format!("\"undo\":\"mv\",\"from\":{},\"to\":{},\"rec\":{rec}", s(from), s(to)),
-            Undo::Times { path, rec, mtime, created } => {
+            Undo::Times { path, rec, mtime, created, set } => {
                 let opt = |k: &str, v: &Option<u64>| v.map(|n| format!(",\"{k}\":{n}")).unwrap_or_default();
-                format!("\"undo\":\"times\",\"path\":{},\"rec\":{rec}{}{}", s(path), opt("mtime", mtime), opt("created", created))
+                format!("\"undo\":\"times\",\"path\":{},\"rec\":{rec}{}{}{}", s(path), opt("mtime", mtime), opt("created", created), opt("set", set))
             }
             Undo::Attrib { path, rec, add, remove } => format!("\"undo\":\"attrib\",\"path\":{},\"rec\":{rec},\"add\":{add},\"remove\":{remove}", s(path)),
             Undo::Label { label } => format!("\"undo\":\"label\",\"label\":{}", s(label)),
@@ -649,9 +656,9 @@ impl Step {
         let rec = || Some(Rec { no: num("rec")?, seq: num("seq").and_then(|s| s.try_into().ok()) });
         let undo = match get("undo")?.as_str() {
             "rmdir" => Undo::Rmdir { path: path()?, rec: rec()? },
-            "unlink" => Undo::Unlink { path: path()?, rec: rec()?, was: num("size").zip(num("mtime")).map(|(size, mtime)| Was { size, mtime }) },
+            "unlink" => Undo::Unlink { path: path()?, rec: rec()?, was: num("size").zip(num("mtime")).map(|(size, mtime)| Was { size, mtime }), link: num("link") == Some(1) },
             "mv" => Undo::Mv { from: get("from")?, to: get("to")?, rec: rec()? },
-            "times" => Undo::Times { path: path()?, rec: rec()?, mtime: num("mtime"), created: num("created") },
+            "times" => Undo::Times { path: path()?, rec: rec()?, mtime: num("mtime"), created: num("created"), set: num("set") },
             "attrib" => Undo::Attrib { path: path()?, rec: rec()?, add: u32::try_from(num("add")?).ok()?, remove: u32::try_from(num("remove")?).ok()? },
             "label" => Undo::Label { label: get("label")? },
             "none" => Undo::Never,
@@ -798,8 +805,28 @@ impl UndoLog {
 }
 
 /// Whether `u` can be reversed on the volume as `sim` sees it, and what reversing it does.
-/// `times` holds the changed-times that a dry run would have put back by now, by record.
-fn undo_check(sim: &Sim, dev: &str, times: &HashMap<u64, u64>, u: &Undo) -> Result<String, String> {
+/// What a dry run would have done to files by now, by record: the changed-times put back, and how
+/// many names taken away.
+#[derive(Default)]
+struct Done {
+    times: HashMap<u64, u64>,
+    names: HashMap<u64, usize>,
+}
+
+impl Done {
+    /// The file's size and changed-time, and how many names it has (8.3 aliases not counted).
+    fn now(&self, sim: &Sim, dev: &str, path: &str, rec: Rec) -> Result<(Was, usize), String> {
+        const DOS: u8 = 2;
+        let real = sim.real(path).unwrap_or_else(|| path.to_string());
+        let (_, st) = raw_stat(dev, &real).map_err(|e| e.to_string())?;
+        let names = write::read_file_names(Path::new(dev), &real).map_err(|e| e.to_string())?;
+        let names = names.iter().filter(|n| n.namespace != DOS).count();
+        let was = Was { size: st.size, mtime: self.times.get(&rec.no).copied().unwrap_or(st.modified_nt) };
+        Ok((was, names - self.names.get(&rec.no).copied().unwrap_or(0).min(names)))
+    }
+}
+
+fn undo_check(sim: &Sim, dev: &str, done: &Done, u: &Undo) -> Result<String, String> {
     let same = |path: &str, rec: Rec| -> Result<bool, String> {
         match sim.look(path) {
             At::Real(a) if rec.is(&a) => Ok(a.file_type == FileType::Directory),
@@ -817,18 +844,20 @@ fn undo_check(sim: &Sim, dev: &str, times: &HashMap<u64, u64>, u: &Undo) -> Resu
             }
             Ok(format!("remove directory {path}"))
         }
-        Undo::Unlink { path, rec, was } => {
+        Undo::Unlink { path, rec, was, link } => {
             if same(path, *rec)? {
                 return Err(format!("{path} is a directory now"));
             }
-            let real = sim.real(path).unwrap_or_else(|| path.clone());
-            let (_, now) = raw_stat(dev, &real).map_err(|e| e.to_string())?;
+            let (now, names) = done.now(sim, dev, path, *rec)?;
             // Taking away one name of several loses nothing.
-            if now.link_count < 2 {
+            if names < 2 {
+                if *link {
+                    return Err(format!("{path} is the only name its file has left, so it stays"));
+                }
                 let Some(was) = was else {
                     return Err(format!("{path} was made by an older ntfs-ai, which did not note what was in it; delete it yourself if you don't need it"));
                 };
-                if now.size != was.size || times.get(&rec.no).copied().unwrap_or(now.modified_nt) != was.mtime {
+                if now != *was {
                     return Err(format!("{path} was changed since, so it stays"));
                 }
             }
@@ -845,7 +874,14 @@ fn undo_check(sim: &Sim, dev: &str, times: &HashMap<u64, u64>, u: &Undo) -> Resu
             }
             Ok(format!("move {from} back to {to}"))
         }
-        Undo::Times { path, rec, .. } => same(path, *rec).map(|_| format!("restore the times of {path}")),
+        Undo::Times { path, rec, mtime, set, .. } => {
+            same(path, *rec)?;
+            // An older date on a file changed since would hide the change.
+            if mtime.is_some() && set.is_some_and(|set| done.now(sim, dev, path, *rec).is_ok_and(|(now, _)| now.mtime != set)) {
+                return Err(format!("{path} was changed since, so it keeps its date"));
+            }
+            Ok(format!("restore the times of {path}"))
+        }
         Undo::Attrib { path, rec, .. } => same(path, *rec).map(|_| format!("restore the attributes of {path}")),
         Undo::Label { label } => Ok(format!("set the label back to \"{label}\"")),
         Undo::Never => Err("can't be undone".into()),
@@ -886,7 +922,7 @@ pub fn undo(dev: &str, rest: &[String], dry_run: bool, serial: &str) -> BoxResul
     if dry_run {
         let fs = Filesystem::mount(dev)?;
         let mut sim = Sim::new(&fs);
-        let mut times = HashMap::new();
+        let mut did = Done::default();
         let mut blocked = 0;
         for st in log.steps.iter().rev() {
             if let Undo::Never = st.undo {
@@ -894,15 +930,19 @@ pub fn undo(dev: &str, rest: &[String], dry_run: bool, serial: &str) -> BoxResul
                 entry(st.line, &st.cmd, Some(("can't be undone", "irreversible")));
                 continue;
             }
-            match undo_check(&sim, dev, &times, &st.undo) {
+            match undo_check(&sim, dev, &did, &st.undo) {
                 Ok(what) => {
                     out!("line {}: would {what}", st.line);
                     entry(st.line, &st.cmd, None);
                     match &st.undo {
-                        Undo::Rmdir { path, .. } | Undo::Unlink { path, .. } => sim.gone(path),
+                        Undo::Rmdir { path, .. } => sim.gone(path),
+                        Undo::Unlink { path, rec, .. } => {
+                            sim.gone(path);
+                            *did.names.entry(rec.no).or_default() += 1;
+                        }
                         Undo::Mv { from, to, .. } => sim.moved(from, to),
                         Undo::Times { rec, mtime: Some(t), .. } => {
-                            times.insert(rec.no, *t);
+                            did.times.insert(rec.no, *t);
                         }
                         _ => {}
                     }
@@ -931,7 +971,7 @@ pub fn undo(dev: &str, rest: &[String], dry_run: bool, serial: &str) -> BoxResul
                 entry(st.line, &st.cmd, Some(("can't be undone", "irreversible")));
                 continue;
             }
-            match undo_check(&sim, dev, &HashMap::new(), &st.undo).map_err(Into::into).and_then(|what| undo_apply(&fs, dev, &st.undo).map(|()| what)) {
+            match undo_check(&sim, dev, &Done::default(), &st.undo).map_err(Into::into).and_then(|what| undo_apply(&fs, dev, &st.undo).map(|()| what)) {
                 Ok(what) => {
                     out!("line {}: undone ({what})", st.line);
                     entry(st.line, &st.cmd, None);
@@ -1066,11 +1106,14 @@ mod tests {
 
     #[test]
     fn flat_round_trips_a_step() {
-        let st = Step { line: 7, cmd: "mv \"/a b\" /c\\d\t".into(), undo: Undo::Times { path: "/Mamá's\n".into(), rec: Rec { no: 42, seq: Some(7) }, mtime: Some(1), created: None } };
+        let st = Step { line: 7, cmd: "mv \"/a b\" /c\\d\t".into(), undo: Undo::Times { path: "/Mamá's\n".into(), rec: Rec { no: 42, seq: Some(7) }, mtime: Some(1), created: None, set: Some(2) } };
         let back = Step::from_json(&st.to_json()).unwrap();
         assert_eq!((back.line, back.cmd.as_str()), (7, "mv \"/a b\" /c\\d\t"));
-        let Undo::Times { path, rec, mtime, created } = back.undo else { panic!() };
-        assert_eq!((path.as_str(), rec, mtime, created), ("/Mamá's\n", Rec { no: 42, seq: Some(7) }, Some(1), None));
+        let Undo::Times { path, rec, mtime, created, set } = back.undo else { panic!() };
+        assert_eq!((path.as_str(), rec, mtime, created, set), ("/Mamá's\n", Rec { no: 42, seq: Some(7) }, Some(1), None, Some(2)));
+        let st = Step { line: 1, cmd: "ln /a /b".into(), undo: Undo::Unlink { path: "/b".into(), rec: Rec { no: 42, seq: Some(7) }, was: Some(Was { size: 3, mtime: 4 }), link: true } };
+        let Undo::Unlink { was, link, .. } = Step::from_json(&st.to_json()).unwrap().undo else { panic!() };
+        assert_eq!((was, link), (Some(Was { size: 3, mtime: 4 }), true));
         let head = flat("{\"ntfs_ai_undo\":1,\"serial\":\"AB\",\"volume\":\"/x\",").unwrap();
         assert_eq!(head["serial"], "AB");
         assert_eq!(head["ntfs_ai_undo"], "1");

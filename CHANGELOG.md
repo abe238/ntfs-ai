@@ -44,6 +44,8 @@
   full drive whose file table lies in many pieces, a new file could cut the table short. Both are refused.
 - Fixed: changing part of a very large file in many pieces could use up the Mac's memory. Above 1 GB that is
   refused, with what to do instead.
+- Fixed: if ntfs-ai crashed while a program was saving to the drive, that program waited for good. It now gets an
+  error within seconds, and the dead folder goes away.
 - If the app keeps ending right after it starts, or a drive keeps coming and going, it stops trying by itself
   and waits for your click.
 
