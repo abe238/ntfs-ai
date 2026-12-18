@@ -1209,8 +1209,12 @@ async fn answer(door: tokio::net::UnixListener, server: Arc<NtfsNfs>, only: u32)
 /// that took the mount point's place since lead root to mount elsewhere. `at` is the server's
 /// socket on a Mac, where `ticotsord` stands for a Unix socket, and its port elsewhere.
 fn options(at: &str, writable: bool) -> String {
-    let proto = if cfg!(target_os = "macos") { "proto=ticotsord" } else { "tcp" };
-    let mut opts = format!("nosuid,nodev,vers=3,{proto},port={at},mountport={at},rsize=1048576,wsize=1048576,soft,intr,timeo=600,retrans=2");
+    // A soft mount on a Mac gives up on a connection after 5 s without room to send, and can then
+    // wait for good for a write it never sends again (NFS-343.100.5: `nfs_send` and
+    // `nfs_request_timer`). A hard one waits 60 s and sends it. The drive may be that slow to wake.
+    // deadtimeout: a server that is gone for good does not hold up programs for good.
+    let proto = if cfg!(target_os = "macos") { "proto=ticotsord,hard,deadtimeout=300" } else { "tcp,soft,timeo=600,retrans=2" };
+    let mut opts = format!("nosuid,nodev,vers=3,{proto},port={at},mountport={at},rsize=1048576,wsize=1048576,intr");
     opts.push_str(if cfg!(target_os = "macos") { ",nolocks,locallocks,nofollow" } else { ",nolock" });
     if !writable {
         opts.push_str(",ro");
@@ -2433,58 +2437,40 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn mount_behind(door: &Door, mp: &Path) {
         let at = door.0.to_str().unwrap();
-        let mounted = std::process::Command::new("/sbin/mount_nfs").args(["-o", &options(at, true), &format!("<{at}>:/")]).arg(mp).status().unwrap();
+        let mut opts = options(at, true);
+        if std::env::var_os("NTFS_AI_TEST_SOFT").is_some() {
+            // As it was before, to see it fail.
+            opts = opts.replace("hard,deadtimeout=300", "soft,timeo=600,retrans=2");
+        }
+        let mounted = std::process::Command::new("/sbin/mount_nfs").args(["-o", &opts, &format!("<{at}>:/")]).arg(mp).status().unwrap();
         assert!(mounted.success() && is_mounted(mp));
     }
 
-    /// 200 MB through the system's own client, with every connection cut again and again and a
-    /// server that is slow to take it. No call of the program that writes may fail. Each cut waits
-    /// until writes arrive again.
-    ///
-    /// It FAILS on macOS 27.2.1, over TCP too: after it connects again the system's client sends
-    /// all the writes that had no answer but one, and waits for that one for good. The server
-    /// answered every call it got. A server that does not answer for 12 s has the same effect.
+    /// 200 MB through the system's own client while `trouble` goes on, which gets the closure that
+    /// cuts every connection, and a flag that is set once all is written. No call of the program
+    /// that writes may fail, and every byte has to be there.
     #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "fails: the system's NFS client loses a write when it connects again"]
-    fn a_big_write_over_cut_connections_is_all_there() {
+    fn big_write(name: &str, trouble: impl FnOnce(&Vol, &dyn Fn() -> u64, &AtomicBool) + Send) {
         use std::io::Write;
         use std::os::fd::IntoRawFd;
         let mb = |n: u32| -> Vec<u8> { (0..1u32 << 18).flat_map(|w| (w.wrapping_mul(2_654_435_761) ^ n.wrapping_mul(40_503)).to_le_bytes()).collect() };
-        let v = vol_of("big", 300 << 20);
+        let v = vol_of(name, 300 << 20);
         let mp = make_mount_point(&v.image.with_extension("mp")).unwrap().1;
-        let door = door("big");
+        let door = door(name);
         let (stop, cut) = v.serve_and_cut(&door);
         let _gone = Unmount(mp.clone());
         mount_behind(&door, &mp);
         let done = AtomicBool::new(false);
-        let (cuts, slow) = std::thread::scope(|s| {
-            let cutter = s.spawn(|| {
-                let mut cuts = 0;
+        std::thread::scope(|s| {
+            s.spawn(|| trouble(&v, &cut, &done));
+            // It never came back: this ends the calls that wait, with an error.
+            s.spawn(|| {
                 while !done.load(Ordering::Relaxed) {
-                    std::thread::sleep(std::time::Duration::from_millis(400));
-                    let idle = v.nfs.st.lock().unwrap().last_write.elapsed();
-                    if idle.as_millis() < 400 {
-                        cuts += cut();
-                    }
-                    if idle.as_secs() > 120 {
-                        // It never came back. This ends the calls that wait, with an error.
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    if v.nfs.st.lock().unwrap().last_write.elapsed().as_secs() > 180 {
                         let _ = std::process::Command::new("/sbin/umount").arg("-f").arg(&mp).status();
                     }
                 }
-                cuts
-            });
-            // Whoever holds the volume keeps the server from its work.
-            let slower = s.spawn(|| {
-                let mut slow = 0;
-                while !done.load(Ordering::Relaxed) {
-                    let held = v.nfs.st.lock().unwrap();
-                    std::thread::sleep(std::time::Duration::from_millis(60));
-                    drop(held);
-                    std::thread::sleep(std::time::Duration::from_millis(40));
-                    slow += 1;
-                }
-                slow
             });
             let began = std::time::Instant::now();
             let wrote = (|| -> std::io::Result<()> {
@@ -2497,15 +2483,12 @@ mod tests {
                 if unsafe { libc::close(f.into_raw_fd()) } != 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
             })();
             done.store(true, Ordering::Relaxed);
-            let (cuts, slow) = (cutter.join().unwrap(), slower.join().unwrap());
-            println!("200 MB in {:?}, {cuts} cuts, held up {slow} times", began.elapsed());
+            println!("{name}: 200 MB in {:?}: {wrote:?}", began.elapsed());
             let unmounted = unmount(&mp, false);
             stop();
             wrote.unwrap();
             assert!(unmounted);
-            (cuts, slow)
         });
-        assert!(cuts > 5 && slow > 5);
         let big = v.id(ROOT, "big").unwrap();
         assert_eq!(v.size(big), 200 << 20);
         for n in 0..200 {
@@ -2514,6 +2497,52 @@ mod tests {
         }
         assert!(!v.broken());
         v.clean();
+    }
+
+    /// Every connection is cut again and again, each time once writes arrive again, and the server
+    /// is slow to take them.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "to be settled after a restart: failed on a soft mount"]
+    fn a_big_write_over_cut_connections_is_all_there() {
+        big_write("big-cut", |v, cut, done| {
+            let mut cuts = 0;
+            let mut round = 0;
+            while !done.load(Ordering::Relaxed) {
+                // Whoever holds the volume keeps the server from its work.
+                let held = v.nfs.st.lock().unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                let idle = held.last_write.elapsed();
+                drop(held);
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                round += 1;
+                if round % 4 == 0 && idle.as_millis() < 400 {
+                    cuts += cut();
+                }
+            }
+            println!("{cuts} cuts");
+            assert!(cuts > 5);
+        });
+    }
+
+    /// A drive that takes long to answer, as one that wakes up does: 12 s, or NTFS_AI_TEST_STALL.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "to be settled after a restart: hung on a soft mount"]
+    fn a_big_write_to_a_drive_that_stalls_is_all_there() {
+        let secs = std::env::var("NTFS_AI_TEST_STALL").map_or(12, |s| s.parse().unwrap());
+        big_write("big-stall", |v, _, done| {
+            let written = || v.nfs.st.lock().unwrap().last_write.elapsed().as_millis() < 200;
+            let began = std::time::Instant::now();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            while !written() {
+                assert!(began.elapsed().as_secs() < 60 && !done.load(Ordering::Relaxed), "it was over before the stall");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let held = v.nfs.st.lock().unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            drop(held);
+        });
     }
 
     /// The system's own client, when every connection is cut and the server comes back.
