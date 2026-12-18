@@ -2059,7 +2059,8 @@ mod tests {
         #[cfg(target_os = "macos")]
         fn enter(door: &Door) -> Wire {
             let c = std::os::unix::net::UnixStream::connect(&door.0).unwrap();
-            c.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+            // macOS refuses this once the server has hung up, which is what one test waits for.
+            let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(3)));
             Wire(std::os::fd::OwnedFd::from(c).into())
         }
         /// From the port `from`.

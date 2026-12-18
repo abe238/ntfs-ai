@@ -567,6 +567,14 @@ mod tests {
         child.wait().unwrap();
     }
 
+    /// What runs from the `live` folder below, until its input ends. A copy of one of the system's own
+    /// programs will not do: macOS ends it a moment after it starts.
+    #[test]
+    #[ignore = "run by only_our_old_unused_folders_are_removed"]
+    fn stand_in_for_a_running_copy() {
+        let _ = std::io::stdin().read(&mut [0]);
+    }
+
     #[test]
     fn only_our_old_unused_folders_are_removed() {
         let stub = Stub::new("sweep", "");
@@ -574,7 +582,7 @@ mod tests {
         let folder = |name: &str, old: bool| {
             let d = stub.0.join(name);
             std::fs::create_dir(&d).unwrap();
-            std::fs::copy("/bin/sleep", d.join(COPY)).unwrap();
+            std::fs::copy(std::env::current_exe().unwrap(), d.join(COPY)).unwrap();
             if old {
                 File::open(&d).unwrap().set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
             }
@@ -586,13 +594,15 @@ mod tests {
         File::open(&full).unwrap().set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
         let link = stub.0.join("ntfs-ai-helper.link");
         std::os::unix::fs::symlink(&other, &link).unwrap();
-        let mut running = Command::new(live.join(COPY)).arg("30").spawn().unwrap();
+        let wait = ["--ignored", "--exact", "drives::helper::tests::stand_in_for_a_running_copy"];
+        let mut running = Command::new(live.join(COPY)).args(wait).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
         sweep(&mine, uid + 1);
         let untouched = old.exists();
         sweep(&mine, uid);
         let kept: Vec<bool> = [&mine, &old, &fresh, &other, &live, &full].iter().map(|d| d.join(COPY).exists()).collect();
         remove(&live, uid);
         let under_a_process = live.join(COPY).exists();
+        assert!(running.try_wait().unwrap().is_none(), "the stand-in ended by itself");
         running.kill().unwrap();
         running.wait().unwrap();
         remove(&live, uid);

@@ -205,7 +205,10 @@ mod tests {
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
         let user = User { name: String::new(), uid, gid, home: String::new() };
         let to = p.clone();
-        std::thread::spawn(move || save_as(&user, &to, "long first note\n").and_then(|()| save_as(&user, &to, "at: x\n"))).join().unwrap().unwrap();
+        // Once in some hundred runs macOS ends a child before it is the shell, when another test makes
+        // the process's first use of its notification library in that moment. The input then breaks off.
+        let save = move |note: &str| (0..5).map(|_| save_as(&user, &to, note)).find(|r| !matches!(r, Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe));
+        std::thread::spawn(move || (save("long first note\n").unwrap().unwrap(), save("at: x\n").unwrap().unwrap())).join().unwrap();
         let (text, meta) = (std::fs::read_to_string(&p), std::fs::metadata(&p));
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!((text.unwrap().as_str(), meta.unwrap().uid()), ("at: x\n", uid));
