@@ -228,6 +228,9 @@ fn read_stdin() -> BoxResult<String> {
 fn run_lines(dev: &str, lines: &[Line], mut log: UndoLog) -> BoxResult<()> {
     let fs = Filesystem::mount_rw(dev)?;
     for (done, l) in lines.iter().enumerate() {
+        // A stream changes the date of the file it is put in.
+        let streamed = || (l.cmd == "stream").then(|| raw_stat(dev, &nfc(l.args.get(1)?)).ok()).flatten();
+        let before = streamed();
         let undo = match step(&fs, dev, l) {
             Ok(u) => u,
             Err(e) => {
@@ -237,6 +240,14 @@ fn run_lines(dev: &str, lines: &[Line], mut log: UndoLog) -> BoxResult<()> {
             }
         };
         log.steps.push(Step { line: l.no, cmd: l.text.clone(), undo });
+        if let (Some((no, old)), Some((_, new))) = (before, streamed()) {
+            for st in &mut log.steps {
+                match &mut st.undo {
+                    Undo::Unlink { rec, was: Some(w), .. } if rec.no == no && w.mtime == old.modified_nt => w.mtime = new.modified_nt,
+                    _ => {}
+                }
+            }
+        }
         log.save().map_err(|e| format!("line {} was done, but the undo log could not be saved ({e}); stopped there", l.no))?;
         entry(l.no, &l.text, None);
         out!("line {} ok: {}", l.no, l.text);
@@ -251,6 +262,12 @@ fn raw_stat(dev: &str, path: &str) -> BoxResult<(u64, fs_ntfs::read::Stat)> {
     Ok((rec, fs_ntfs::read::read_stat(&mut io, rec)?))
 }
 
+/// The undo of a line that made the file `path`.
+fn made(dev: &str, path: String) -> BoxResult<Undo> {
+    let (no, st) = raw_stat(dev, &path)?;
+    Ok(Undo::Unlink { path, rec: Rec { no, seq: Some(st.sequence) }, was: Some(Was { size: st.size, mtime: st.modified_nt }) })
+}
+
 /// Run one line, reading first what its undo needs.
 fn step(fs: &Filesystem, dev: &str, l: &Line) -> BoxResult<Undo> {
     let a = &l.args;
@@ -259,7 +276,7 @@ fn step(fs: &Filesystem, dev: &str, l: &Line) -> BoxResult<Undo> {
         rust_engine::exec(fs, &l.cmd, dev, a, false).map_err(extras_write::no_such)?;
         return Ok(match l.cmd.as_str() {
             "mkdir" => Undo::Rmdir { rec: rec(&nfc(&a[0]))?, path: nfc(&a[0]) },
-            "put" => Undo::Unlink { rec: rec(&nfc(&a[1]))?, path: nfc(&a[1]) },
+            "put" => made(dev, nfc(&a[1]))?,
             "mv" => Undo::Mv { rec: rec(&nfc(&a[1]))?, from: nfc(&a[1]), to: nfc(&a[0]) },
             _ => Undo::Never,
         });
@@ -280,7 +297,7 @@ fn step(fs: &Filesystem, dev: &str, l: &Line) -> BoxResult<Undo> {
     };
     extras_write::apply(fs, dev, &op).map_err(extras_write::no_such)?;
     Ok(match &op {
-        Op::Link { new, .. } | Op::Symlink { new, .. } => Undo::Unlink { rec: rec(new)?, path: new.clone() },
+        Op::Link { new, .. } | Op::Symlink { new, .. } => made(dev, new.clone())?,
         _ => before,
     })
 }
@@ -350,6 +367,21 @@ impl<'a> Sim<'a> {
             Some((_, _, Ev::Gone)) => At::Gone,
             Some((_, cut, Ev::Made(dir))) => if cut == p.len() { At::New(*dir) } else { At::Gone },
             Some((s, cut, Ev::Moved(from))) => self.look_before(&format!("{from}{}", &p[cut..]), s),
+        }
+    }
+
+    /// Where the file that is at `p` now lies on the volume itself.
+    fn real(&self, p: &str) -> Option<String> {
+        let (mut p, mut before) = (p.to_string(), usize::MAX);
+        loop {
+            match self.latest(&p, before) {
+                None => return Some(p),
+                Some((s, cut, Ev::Moved(from))) => {
+                    p = format!("{from}{}", &p[cut..]);
+                    before = s;
+                }
+                Some(_) => return None,
+            }
         }
     }
 
@@ -561,11 +593,20 @@ impl std::fmt::Display for Rec {
     }
 }
 
+/// What a file made by the batch held when the batch was done with it: its size, and when it was
+/// last changed, as NTFS stores that. Undo deletes it only while it still is that file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Was {
+    size: u64,
+    mtime: u64,
+}
+
 /// How to reverse one line. Every path-based undo names the file record it
 /// expects, so it never acts on a different file that took the name since.
 enum Undo {
     Rmdir { path: String, rec: Rec },
-    Unlink { path: String, rec: Rec },
+    /// `was` is None in a log of 0.2 and before.
+    Unlink { path: String, rec: Rec, was: Option<Was> },
     Mv { from: String, to: String, rec: Rec },
     Times { path: String, rec: Rec, mtime: Option<u64>, created: Option<u64> },
     Attrib { path: String, rec: Rec, add: u32, remove: u32 },
@@ -584,7 +625,10 @@ impl Step {
         let s = json_str;
         let rest = match &self.undo {
             Undo::Rmdir { path, rec } => format!("\"undo\":\"rmdir\",\"path\":{},\"rec\":{rec}", s(path)),
-            Undo::Unlink { path, rec } => format!("\"undo\":\"unlink\",\"path\":{},\"rec\":{rec}", s(path)),
+            Undo::Unlink { path, rec, was } => {
+                let was = was.map(|w| format!(",\"size\":{},\"mtime\":{}", w.size, w.mtime)).unwrap_or_default();
+                format!("\"undo\":\"unlink\",\"path\":{},\"rec\":{rec}{was}", s(path))
+            }
             Undo::Mv { from, to, rec } => format!("\"undo\":\"mv\",\"from\":{},\"to\":{},\"rec\":{rec}", s(from), s(to)),
             Undo::Times { path, rec, mtime, created } => {
                 let opt = |k: &str, v: &Option<u64>| v.map(|n| format!(",\"{k}\":{n}")).unwrap_or_default();
@@ -605,7 +649,7 @@ impl Step {
         let rec = || Some(Rec { no: num("rec")?, seq: num("seq").and_then(|s| s.try_into().ok()) });
         let undo = match get("undo")?.as_str() {
             "rmdir" => Undo::Rmdir { path: path()?, rec: rec()? },
-            "unlink" => Undo::Unlink { path: path()?, rec: rec()? },
+            "unlink" => Undo::Unlink { path: path()?, rec: rec()?, was: num("size").zip(num("mtime")).map(|(size, mtime)| Was { size, mtime }) },
             "mv" => Undo::Mv { from: get("from")?, to: get("to")?, rec: rec()? },
             "times" => Undo::Times { path: path()?, rec: rec()?, mtime: num("mtime"), created: num("created") },
             "attrib" => Undo::Attrib { path: path()?, rec: rec()?, add: u32::try_from(num("add")?).ok()?, remove: u32::try_from(num("remove")?).ok()? },
@@ -754,7 +798,8 @@ impl UndoLog {
 }
 
 /// Whether `u` can be reversed on the volume as `sim` sees it, and what reversing it does.
-fn undo_check(sim: &Sim, u: &Undo) -> Result<String, String> {
+/// `times` holds the changed-times that a dry run would have put back by now, by record.
+fn undo_check(sim: &Sim, dev: &str, times: &HashMap<u64, u64>, u: &Undo) -> Result<String, String> {
     let same = |path: &str, rec: Rec| -> Result<bool, String> {
         match sim.look(path) {
             At::Real(a) if rec.is(&a) => Ok(a.file_type == FileType::Directory),
@@ -772,9 +817,20 @@ fn undo_check(sim: &Sim, u: &Undo) -> Result<String, String> {
             }
             Ok(format!("remove directory {path}"))
         }
-        Undo::Unlink { path, rec } => {
+        Undo::Unlink { path, rec, was } => {
             if same(path, *rec)? {
                 return Err(format!("{path} is a directory now"));
+            }
+            let real = sim.real(path).unwrap_or_else(|| path.clone());
+            let (_, now) = raw_stat(dev, &real).map_err(|e| e.to_string())?;
+            // Taking away one name of several loses nothing.
+            if now.link_count < 2 {
+                let Some(was) = was else {
+                    return Err(format!("{path} was made by an older ntfs-ai, which did not note what was in it; delete it yourself if you don't need it"));
+                };
+                if now.size != was.size || times.get(&rec.no).copied().unwrap_or(now.modified_nt) != was.mtime {
+                    return Err(format!("{path} was changed since, so it stays"));
+                }
             }
             Ok(format!("remove {path}"))
         }
@@ -830,6 +886,7 @@ pub fn undo(dev: &str, rest: &[String], dry_run: bool, serial: &str) -> BoxResul
     if dry_run {
         let fs = Filesystem::mount(dev)?;
         let mut sim = Sim::new(&fs);
+        let mut times = HashMap::new();
         let mut blocked = 0;
         for st in log.steps.iter().rev() {
             if let Undo::Never = st.undo {
@@ -837,13 +894,16 @@ pub fn undo(dev: &str, rest: &[String], dry_run: bool, serial: &str) -> BoxResul
                 entry(st.line, &st.cmd, Some(("can't be undone", "irreversible")));
                 continue;
             }
-            match undo_check(&sim, &st.undo) {
+            match undo_check(&sim, dev, &times, &st.undo) {
                 Ok(what) => {
                     out!("line {}: would {what}", st.line);
                     entry(st.line, &st.cmd, None);
                     match &st.undo {
                         Undo::Rmdir { path, .. } | Undo::Unlink { path, .. } => sim.gone(path),
                         Undo::Mv { from, to, .. } => sim.moved(from, to),
+                        Undo::Times { rec, mtime: Some(t), .. } => {
+                            times.insert(rec.no, *t);
+                        }
                         _ => {}
                     }
                 }
@@ -871,7 +931,7 @@ pub fn undo(dev: &str, rest: &[String], dry_run: bool, serial: &str) -> BoxResul
                 entry(st.line, &st.cmd, Some(("can't be undone", "irreversible")));
                 continue;
             }
-            match undo_check(&sim, &st.undo).map_err(Into::into).and_then(|what| undo_apply(&fs, dev, &st.undo).map(|()| what)) {
+            match undo_check(&sim, dev, &HashMap::new(), &st.undo).map_err(Into::into).and_then(|what| undo_apply(&fs, dev, &st.undo).map(|()| what)) {
                 Ok(what) => {
                     out!("line {}: undone ({what})", st.line);
                     entry(st.line, &st.cmd, None);

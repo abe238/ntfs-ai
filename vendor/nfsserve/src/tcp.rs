@@ -12,7 +12,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::context::RPCContext;
 use crate::rpcwire::*;
-use crate::transaction_tracker::TransactionTracker;
+use crate::replies::Replies;
 use crate::vfs::NFSFileSystem;
 
 /// A NFS Tcp Connection Handler
@@ -80,8 +80,8 @@ async fn process_socket<S: AsyncRead + AsyncWrite + Unpin>(mut socket: S, contex
 }
 
 /// ntfsw: serve one client on a stream of any kind until it ends. Who may connect is for the
-/// caller to say, before this.
-pub async fn serve_stream<S, T>(socket: S, fs: Arc<T>)
+/// caller to say, before this. `replies` is the same one for every connection to `fs`.
+pub async fn serve_stream<S, T>(socket: S, fs: Arc<T>, replies: Arc<Replies>)
 where
     S: AsyncRead + AsyncWrite + Unpin,
     T: NFSFileSystem + Send + Sync + 'static,
@@ -93,7 +93,7 @@ where
         vfs: fs,
         mount_signal: None,
         export_name: Arc::from("/".to_string()),
-        transaction_tracker: Arc::new(TransactionTracker::new(Duration::from_secs(60))),
+        replies,
     };
     let _ = process_socket(socket, context).await;
 }
@@ -207,6 +207,7 @@ impl<T: NFSFileSystem + Send + Sync + 'static> NFSTcp for NFSTcpListener<T> {
 
     /// Loops forever and never returns handling all incoming connections.
     async fn handle_forever(&self) -> io::Result<()> {
+        let replies = Arc::new(Replies::default());
         loop {
             // ntfsw: a connection that fails as it comes in, or when there are too many,
             // does not end the server for the others.
@@ -230,9 +231,7 @@ impl<T: NFSFileSystem + Send + Sync + 'static> NFSTcp for NFSTcpListener<T> {
                 vfs: self.arcfs.clone(),
                 mount_signal: self.mount_signal.clone(),
                 export_name: self.export_name.clone(),
-                // ntfsw: one for each connection. A client that connects again from the same port
-                // sends again what it had no answer to, and that was dropped as a repeat.
-                transaction_tracker: Arc::new(TransactionTracker::new(Duration::from_secs(60))),
+                replies: replies.clone(),
             };
             let _ = socket.set_nodelay(true);
             info!("Accepting connection from {}", context.client_addr);

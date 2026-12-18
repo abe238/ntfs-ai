@@ -8,7 +8,7 @@ use tracing::{debug, error, trace, warn};
 use crate::context::RPCContext;
 use crate::rpc::*;
 use crate::xdr::*;
-use crate::{mount, mount_handlers, nfs, nfs_handlers, portmap, portmap_handlers};
+use crate::{mount, mount_handlers, nfs, nfs_handlers, portmap, portmap_handlers, replies};
 
 // Information from RFC 5531
 // https://datatracker.ietf.org/doc/html/rfc5531
@@ -48,11 +48,22 @@ async fn handle_rpc(
             return Ok(true);
         }
 
-        if context.transaction_tracker.is_retransmission(xid, &context.client_addr) {
-            // This is a retransmission
-            // Drop the message and return
-            debug!("Retransmission detected, xid: {}, client_addr: {}, call: {:?}", xid, context.client_addr, call);
-            return Ok(false);
+        // ntfsw: one that changes something is carried out once; see `replies`.
+        if call.prog == nfs::PROGRAM && (call.proc == 2 || (7..=15).contains(&call.proc)) {
+            let mut body = Vec::new();
+            input.read_to_end(&mut body)?;
+            let this = replies::call_of(xid, call.proc, &body);
+            if let Some(answer) = context.replies.before(this).await {
+                debug!("call {xid} came again");
+                output.write_all(&answer)?;
+                return Ok(true);
+            }
+            let mut turn = replies::Turn { replies: &context.replies, call: this, answer: None };
+            let mut answer = Vec::new();
+            nfs_handlers::handle_nfs(xid, call, &mut Cursor::new(body), &mut answer, &context).await?;
+            output.write_all(&answer)?;
+            turn.answer = Some(answer);
+            return Ok(true);
         }
 
         let res = {
@@ -76,7 +87,6 @@ async fn handle_rpc(
             }
         }
         .map(|_| true);
-        context.transaction_tracker.mark_processed(xid, &context.client_addr);
         res
     } else {
         error!("Unexpectedly received a Reply instead of a Call");

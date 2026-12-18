@@ -573,14 +573,21 @@ fn with_seen_uuid<'a>(c: &'a mut std::process::Command, id: &Identity) -> &'a mu
 
 /// The NTFS volume serial number, from the boot sector (offset 0x48), as 16 hex digits.
 fn boot_serial(dev: &str) -> BoxResult<String> {
+    ntfs_serial(dev)?.ok_or_else(|| format!("{dev}: no NTFS boot sector").into())
+}
+
+/// The same, or `None` for a volume that is not NTFS. A first sector that cannot be read is an
+/// error: nobody knows which drive that is.
+fn ntfs_serial(dev: &str) -> BoxResult<Option<String>> {
     let mut boot = [0u8; 4096]; // whole sectors: the raw device takes nothing less
     match ux::open_to_read(dev) {
         // While macOS has the volume mounted, only the raw device can be read.
         Err(e) if e.raw_os_error() == Some(libc::EBUSY) && dev.starts_with("/dev/disk") => File::open(dev.replacen("/dev/disk", "/dev/rdisk", 1))?,
         f => f?,
     }
-    .read_exact(&mut boot)?;
-    serial_in(&boot).ok_or_else(|| format!("{dev}: no NTFS boot sector").into())
+    .read_exact(&mut boot)
+    .map_err(|e| format!("{dev}: its first sector cannot be read ({e})"))?;
+    Ok(serial_in(&boot))
 }
 
 /// The serial number in a volume's first sector, if that is NTFS.

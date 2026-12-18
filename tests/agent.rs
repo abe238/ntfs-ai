@@ -461,6 +461,47 @@ fn undo_reverses_what_it_can_and_keeps_the_rest() {
     assert_eq!(tree(&s, v), ["/Z\t-", "/a.txt\t10"]);
 }
 
+/// What a person did to a file after the batch that made it is not undone with the batch.
+#[test]
+fn undo_keeps_a_file_that_was_changed_since() {
+    let s = Scratch::new("undo-changed");
+    let img = make_image(&s, "vol.img");
+    let v = img.to_str().unwrap();
+    let src = local(&s, "f", 1000);
+    ok(&s, &["put", v, &src, "/old.txt"]);
+    let made = format!("put {src} /same.txt\nput {src} /edited.txt\nln /old.txt /link.txt\nput {src} /dated.txt\ntouch /dated.txt --mtime 1600000000\nput {src} /noted.txt\nstream put /noted.txt note {src}\ntouch /noted.txt --mtime 1500000000\nstream put /dated.txt note {src}\nstream put /noted.txt two {src}\n");
+    assert!(batch(&s, &[], v, &made).ok);
+    // As an editor leaves it: the same file, changed later.
+    ok(&s, &["touch", v, "/edited.txt", "--mtime", "1700000000"]);
+    let dry = run(&s, &["--dry-run", "undo", v], None);
+    let real = run(&s, &["undo", v], None);
+    for r in [&dry, &real] {
+        let all = format!("{}{}", r.stdout, r.stderr);
+        assert!(all.contains("/edited.txt was changed since, so it stays"), "{all}");
+        assert_eq!(all.matches("changed since").count(), 1, "{all}");
+    }
+    assert_eq!(tree(&s, v), ["/edited.txt\t1000", "/old.txt\t1000"]);
+    clean(&s, &img);
+}
+
+/// A log of version 0.2 does not say what the file held.
+#[test]
+fn undo_with_an_old_log_deletes_no_file() {
+    let s = Scratch::new("undo-old-log");
+    let img = make_image(&s, "vol.img");
+    let v = img.to_str().unwrap();
+    let src = local(&s, "f", 1000);
+    assert!(batch(&s, &[], v, &format!("put {src} /a.txt\n")).ok);
+    let log = s.undo_logs().remove(0);
+    let text = fs::read_to_string(&log).unwrap();
+    let at = text.find(",\"size\":").expect("the log says what the file held");
+    let end = at + text[at..].find('}').unwrap();
+    fs::write(&log, format!("{}{}", &text[..at], &text[end..])).unwrap();
+    let r = run(&s, &["undo", v], None);
+    assert!(format!("{}{}", r.stdout, r.stderr).contains("was made by an older ntfs-ai"), "{}{}", r.stdout, r.stderr);
+    assert_eq!(tree(&s, v), ["/a.txt\t1000"]);
+}
+
 // ---------------------------------------------------------------------------------------------
 // error codes
 

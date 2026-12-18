@@ -135,3 +135,10 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    name another 64-record piece of the MFT.
 23. `read_bitmap_bytes_io` (src/mft_bitmap.rs): the search for a free record and the count of them read
    `$MFT:$Bitmap` a cluster at a time, where each bit took a read of its own.
+24. `next_sequence_for_allocation_io` (src/mft_io.rs): a record that the bitmap calls free and that holds a
+   file in use is not written over. The new file is refused instead.
+25. `refuse_large_listed_io` (src/write.rs): a change in place of a file with an `$ATTRIBUTE_LIST` of more
+   than 1 GiB is refused. The file was read into memory whole for each write. Cutting one to nothing no
+   longer reads it.
+26. `find_or_grow_free_record_io` (src/mft_bitmap.rs): a `$MFT` with an `$ATTRIBUTE_LIST` is not made longer.
+   Its length was worked out from the runs in record zero alone, which would have cut off the rest.

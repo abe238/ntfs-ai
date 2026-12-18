@@ -395,3 +395,34 @@ fn growing_the_bitmap_of_the_mft() {
     let empty = |now: Option<&[u8]>| now.is_none_or(|n| n.is_empty());
     sweep("create that grows $MFT:$Bitmap", &dev, |d| create_file_io(d, "/", "f").map(drop), &empty);
 }
+
+/// A bitmap that calls a file's record free must not cost that file. [MacOS-NTFS-Writer patch 24]
+#[test]
+fn a_record_in_use_is_not_given_away() {
+    let mut dev = volume();
+    create_file_io(&mut dev, "/", "keep").unwrap();
+    write_file_contents_io(&mut dev, "/keep", &pattern(3, 9000)).unwrap();
+    let rec = resolve_path_to_record_number_io(&mut dev, "/keep").unwrap();
+    let bm = crate::mft_bitmap::locate_io(&mut dev).unwrap();
+    crate::mft_bitmap::free_io(&mut dev, &bm, rec).unwrap();
+    let error = create_file_io(&mut dev, "/", "new").unwrap_err();
+    assert!(error.contains("which holds a file"), "{error}");
+    assert_eq!(content(&mut dev, "/keep").unwrap(), pattern(3, 9000));
+    assert!(resolve_path_to_record_number_io(&mut dev, "/new").is_err());
+    // A record whose file was deleted is given again.
+    crate::mft_bitmap::allocate_io(&mut dev, &bm, rec).unwrap();
+    unlink_io(&mut dev, "/keep").unwrap();
+    create_file_io(&mut dev, "/", "new").unwrap();
+    assert_eq!(resolve_path_to_record_number_io(&mut dev, "/new").unwrap(), rec);
+}
+
+/// [MacOS-NTFS-Writer patch 25]
+#[test]
+fn a_huge_file_in_many_pieces_is_not_read_into_memory() {
+    let mut dev = volume();
+    create_file_io(&mut dev, "/", "f").unwrap();
+    let rec = resolve_path_to_record_number_io(&mut dev, "/f").unwrap();
+    refuse_large_listed_io(&mut dev, rec, MAX_LISTED).unwrap();
+    let error = refuse_large_listed_io(&mut dev, rec, MAX_LISTED + 1).unwrap_err();
+    assert!(error.contains("too many pieces"), "{error}");
+}

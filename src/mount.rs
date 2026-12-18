@@ -196,6 +196,29 @@ fn name_of(f: &filename3) -> Result<String, nfsstat3> {
     Ok(s.nfc().collect())
 }
 
+/// The name in `dir` on the drive that `asked` stands for: the spelling that is there, or the
+/// composed one for a name that is not. A drive can hold an accented name in letters and accents
+/// apart, which the composed spelling does not find, or both as two files. Programs on a Mac use
+/// the two spellings as one name, so `change` refuses when there are two: it could take the wrong one.
+fn spelled(st: &State, dir: &str, asked: &filename3, change: bool) -> Result<String, nfsstat3> {
+    let name = name_of(asked)?;
+    if name.is_ascii() {
+        return Ok(name);
+    }
+    let raw = std::str::from_utf8(asked).map_err(|_| nfsstat3::NFS3ERR_INVAL)?;
+    let mut there: Vec<String> = Vec::new();
+    for s in [raw.to_string(), name.clone(), name.nfd().collect()] {
+        if !there.contains(&s) && NtfsNfs::look(st, &join(dir, &s))?.is_some() {
+            there.push(s);
+        }
+    }
+    if change && there.len() > 1 {
+        eprintln!("ntfs-ai mount: {dir} holds two files named {name}, spelled differently inside; nothing was changed. Rename one on a Windows PC");
+        return Err(nfsstat3::NFS3ERR_ACCES);
+    }
+    Ok(there.into_iter().next().unwrap_or(name))
+}
+
 /// A new name Windows can't use is refused with NFS3ERR_INVAL (and says why here).
 fn windows_name(name: &str) -> Result<(), nfsstat3> {
     match crate::names::refusal(name) {
@@ -583,17 +606,18 @@ impl NFSFileSystem for NtfsNfs {
         if is_mac_clutter(&name) {
             return Self::find_virtual(&st, dirid, &name).ok_or(nfsstat3::NFS3ERR_NOENT);
         }
-        if is_virtual(dirid) {
-            return Err(nfsstat3::NFS3ERR_NOENT);
-        }
         if name == "." {
             return Ok(dirid);
+        }
+        if let Some(v) = st.virt.get(&dirid) {
+            return if name == ".." { Ok(v.parent) } else { Self::find_virtual(&st, dirid, &name).ok_or(nfsstat3::NFS3ERR_NOENT) };
         }
         let dir = Self::path(&st, dirid)?;
         if name == ".." {
             let parent = dir.rsplit_once('/').map(|(p, _)| if p.is_empty() { "/" } else { p }).unwrap_or("/").to_string();
             return Ok(self.stat(&mut st, &parent)?.0);
         }
+        let name = spelled(&st, &dir, filename, false)?;
         Ok(self.stat(&mut st, &join(&dir, &name))?.0)
     }
 
@@ -695,6 +719,7 @@ impl NFSFileSystem for NtfsNfs {
         }
         self.rw()?;
         let dir = Self::path(&st, dirid)?;
+        let name = spelled(&st, &dir, filename, true)?;
         let path = join(&dir, &name);
         match Self::look(&st, &path)? {
             Some(a) if is_dir(&a) => return Err(nfsstat3::NFS3ERR_ISDIR),
@@ -725,6 +750,7 @@ impl NFSFileSystem for NtfsNfs {
         }
         self.rw()?;
         let dir = Self::path(&st, dirid)?;
+        let name = spelled(&st, &dir, filename, true)?;
         let path = join(&dir, &name);
         if Self::look(&st, &path)?.is_some() {
             return Err(nfsstat3::NFS3ERR_EXIST);
@@ -747,6 +773,7 @@ impl NFSFileSystem for NtfsNfs {
         }
         self.rw()?;
         let dir = Self::path(&st, dirid)?;
+        let name = spelled(&st, &dir, dirname, true)?;
         if Self::look(&st, &join(&dir, &name))?.is_none() {
             windows_name(&name)?;
         }
@@ -764,6 +791,7 @@ impl NFSFileSystem for NtfsNfs {
         }
         self.rw()?;
         let dir = Self::path(&st, dirid)?;
+        let name = spelled(&st, &dir, filename, true)?;
         let path = join(&dir, &name);
         let a = st.fs.stat(&path).map_err(err)?;
         Self::remove_name(&mut st, &path, &a).map_err(err)
@@ -790,6 +818,7 @@ impl NFSFileSystem for NtfsNfs {
             }
             windows_name(&to)?;
             let dir = Self::path(&st, to_dirid)?;
+            let to = spelled(&st, &dir, to_filename, true)?;
             let target = Self::replaceable(&st, &join(&dir, &to), false)?;
             let was = target.as_ref().map(id_of);
             let (new_id, spare) = Self::write_spare(&st, &dir, &to, &st.virt[&id].data)?;
@@ -810,6 +839,7 @@ impl NFSFileSystem for NtfsNfs {
         }
         let from_dir = Self::path(&st, from_dirid)?;
         let to_dir = Self::path(&st, to_dirid)?;
+        let (from, to) = (spelled(&st, &from_dir, from_filename, true)?, spelled(&st, &to_dir, to_filename, true)?);
         let old = join(&from_dir, &from);
         let new = join(&to_dir, &to);
         let a = st.fs.stat(&old).map_err(err)?;
@@ -947,7 +977,9 @@ fn give_mount_point(mp: &Path, (uid, gid): (u32, u32)) -> BoxResult<()> {
 #[cfg(target_os = "macos")]
 fn is_mounted(mountpoint: &Path) -> bool {
     let mp = mountpoint.to_string_lossy();
-    crate::drives::mounts().iter().any(|m| crate::drives::same_path(&m.on, &mp))
+    let all = crate::drives::mounts();
+    // A table without even the startup disk could not be read: nobody knows, so it still is.
+    all.is_empty() || all.iter().any(|m| crate::drives::same_path(&m.on, &mp))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1054,6 +1086,8 @@ pub fn mount(dev: &str, mountpoint: Option<&str>, writable: bool) -> BoxResult<(
                     eprintln!("ntfs-ai: {why}");
                 }
                 eprintln!("ntfs-ai: the volume stays marked for a full check: run chkdsk on Windows before writing to it again");
+                result?;
+                return Err(format!("{label} was not finished cleanly").into());
             }
         }
     } else {
@@ -1190,10 +1224,11 @@ impl Drop for Door {
 /// wrote left the kernel of macOS 27.2.1 stuck once, until a restart.
 #[cfg(target_os = "macos")]
 async fn answer(door: tokio::net::UnixListener, server: Arc<NtfsNfs>, only: u32) {
+    let replies = Arc::new(nfsserve::replies::Replies::default());
     loop {
         match door.accept().await {
             Ok((client, _)) if client.peer_cred().is_ok_and(|p| p.uid() == only) => {
-                tokio::spawn(nfsserve::tcp::serve_stream(client, server.clone()));
+                tokio::spawn(nfsserve::tcp::serve_stream(client, server.clone(), replies.clone()));
             }
             Ok(_) => {}
             Err(e) => {
@@ -1480,6 +1515,47 @@ mod tests {
         assert_eq!(v.read(e).unwrap(), b"summer");
         assert_eq!(v.ls("/"), ["Empty", "Photo.jpg", "TRIP", "\u{c9}T\u{c9}.txt"]);
         v.clean();
+    }
+
+    #[test]
+    fn an_accented_name_is_found_however_the_drive_spells_it() {
+        let v = vol("accents");
+        let (whole, apart) = ("\u{e9}t\u{e9}.txt", "e\u{301}te\u{301}.txt");
+        // As another program left it: letters and accents apart.
+        v.nfs.st.lock().unwrap().fs.create_file("/", apart).unwrap();
+        let a = v.id(ROOT, whole).unwrap();
+        assert_eq!(v.id(ROOT, apart).unwrap(), a);
+        v.write(a, 0, b"one").unwrap();
+        assert_eq!(v.file(ROOT, whole, b""), a, "a create opens the one that is there");
+        v.mv(ROOT, whole, ROOT, "x.txt").unwrap();
+        assert_eq!(v.ls("/"), ["x.txt"]);
+        // A new name is stored whole.
+        v.mv(ROOT, "x.txt", ROOT, apart).unwrap();
+        assert_eq!(v.ls("/"), [whole]);
+        // Both at once: nobody knows which one is meant, so neither is changed.
+        v.nfs.st.lock().unwrap().fs.create_file("/", apart).unwrap();
+        assert!(v.id(ROOT, whole).is_ok());
+        for name in [whole, apart] {
+            assert!(v.rm(ROOT, name).is_err());
+            assert!(v.mv(ROOT, name, ROOT, "y.txt").is_err());
+        }
+        assert_eq!(v.ls("/").len(), 2);
+        assert_eq!(v.read(a).unwrap(), b"one");
+        v.clean();
+    }
+
+    #[test]
+    fn what_is_in_a_folder_kept_in_memory_is_found() {
+        let v = vol("in-memory");
+        let d = v.dir(ROOT, ".TemporaryItems");
+        assert!(is_virtual(d));
+        let inner = v.dir(d, "folders.501");
+        let a = v.file(inner, "plain name", b"x");
+        assert_eq!(v.id(d, "folders.501").unwrap(), inner);
+        assert_eq!(v.id(inner, "plain name").unwrap(), a);
+        assert_eq!((v.id(d, "..").unwrap(), v.id(inner, "..").unwrap()), (ROOT, d));
+        assert!(v.id(d, "none").is_err());
+        assert!(v.ls("/").is_empty());
     }
 
     #[test]
@@ -2077,11 +2153,12 @@ mod tests {
             let (asked2, cut2) = (asked.clone(), cut.clone());
             let stop = Vol::run(rt, async move {
                 let mut on = tokio::task::JoinSet::new();
+                let replies = Arc::new(nfsserve::replies::Replies::default());
                 loop {
                     tokio::select! {
                         Ok((client, _)) = listener.accept() => {
                             if client.peer_cred().is_ok_and(|p| p.uid() == 0) {
-                                on.spawn(nfsserve::tcp::serve_stream(client, server.clone()));
+                                on.spawn(nfsserve::tcp::serve_stream(client, server.clone(), replies.clone()));
                             }
                         }
                         () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
@@ -2310,6 +2387,19 @@ mod tests {
             for _ in 0..2 {
                 assert_eq!(Wire::enter(&door).call(7, 1, &root).unwrap()[6], 0);
             }
+            // A REMOVE whose answer was lost comes again when the name is another file's by now.
+            let old = v.file(ROOT, "a", b"old");
+            let mut remove = root.clone();
+            remove.extend([1, u32::from_be_bytes(*b"a\0\0\0")]);
+            let first = Wire::enter(&door).call(8, 12, &remove).unwrap();
+            assert_eq!(first[6], 0);
+            let new = v.file(ROOT, "a", b"new");
+            assert_ne!(new, old);
+            assert_eq!(Wire::enter(&door).call(8, 12, &remove).unwrap(), first);
+            assert_eq!(v.id(ROOT, "a").unwrap(), new);
+            // A new call does it.
+            assert_eq!(Wire::enter(&door).call(9, 12, &remove).unwrap()[6], 0);
+            assert!(v.id(ROOT, "a").is_err());
             stop();
         }
     }

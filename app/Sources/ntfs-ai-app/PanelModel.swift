@@ -24,6 +24,8 @@ final class PanelModel: ObservableObject {
 
     private let store: UserDefaults
     private var tracker = NoticeTracker()
+    /// Which plugging-in each card is about: another drive can get the same name in /dev.
+    private var plugged: [String: Attachment] = [:]
     private var refreshing = false, needsAgain = false, misses = 0
     private var asked = 0, answered = 0
     private var accessTimer: Timer?
@@ -136,6 +138,10 @@ final class PanelModel: ObservableObject {
         let before = drives
         drives = now.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
         let here = Set(now.map { $0.plugKey })
+        let nodes = Dictionary(now.compactMap { d in Attachment(d.device).map { (d.plugKey, $0) } }, uniquingKeysWith: { a, _ in a })
+        // What was found or asked about the drive before it does not hold for this one.
+        for (id, node) in nodes where plugged[id] != nil && plugged[id] != node && minds[id]?.step == nil { minds[id] = nil }
+        plugged = nodes
         for g in goodbyes where here.contains(g.id) && g.card == .pulled(g.card.name) { minds[g.id] = Mind(talk: .pulledBefore) }
         goodbyes.removeAll { here.contains($0.id) }
         for d in before where !here.contains(d.plugKey) && minds[d.plugKey]?.step == nil {
@@ -178,6 +184,8 @@ final class PanelModel: ObservableObject {
         }
         guard minds[id]?.step == nil else { return }
         if quitting && !busy && act != .eject { quitting = false }     // changed their mind
+        // The card may be about a drive that was swapped for another since: look again, do nothing.
+        if let was = plugged[id], Attachment(d.device) != was { await refreshNow(); announce(); return }
         switch act {
         case .open: await open(d, change: false)
         case .change: await open(d, change: true)

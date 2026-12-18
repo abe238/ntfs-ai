@@ -23,11 +23,13 @@ BSD-3-Clause (see vendor/nfsserve/LICENSE).
    more than the 1 MiB that FSINFO allows are refused or cut before memory is set
    aside for them. It was up to 2 GB for four bytes, from anyone who could connect.
 6. Connections (src/tcp.rs): one that fails as it is accepted no longer ends the server
-   or panics. Only this computer may connect. Repeated calls are told apart for each
-   connection: a client that connected again from the same port had what it sent
-   again dropped, and waited.
+   or panics. Only this computer may connect.
 7. FSSTAT tells the size and free space that the file system gives (`space`, src/vfs.rs),
    where it always said 1 TiB.
 8. `serve_stream` (src/tcp.rs): serves one client on a stream of any kind that the caller
    has let in. ntfs-ai listens on a Unix socket on a Mac. `process_socket` and
    `write_fragment` (src/rpcwire.rs) take any stream in place of a TCP one.
+9. Repeated calls (src/replies.rs, src/rpcwire.rs; transaction_tracker.rs is gone): a call that
+   changes something is carried out once, and its repeats get the first answer, on any connection.
+   Repeats were dropped on the same connection and carried out again on a new one, where a REMOVE
+   sent again could delete the file that took the name since. Reads are simply answered again.

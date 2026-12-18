@@ -19,7 +19,7 @@ mod nfs_handlers;
 pub mod fs_util;
 
 pub mod tcp;
-mod transaction_tracker;
+pub mod replies;
 pub mod vfs;
 
 /// ntfsw: when set (not u32::MAX), calls from any uid other than this one and

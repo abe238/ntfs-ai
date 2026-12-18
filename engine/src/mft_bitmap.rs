@@ -305,6 +305,15 @@ pub fn find_or_grow_free_record_io<T: BlockIo + ?Sized>(
     if let Some(record) = find_free_record_from_io(io, &current, hint, FIRST_USER_RECORD)? {
         return Ok((current, record));
     }
+    // Windows moves the later runs of a `$MFT` in many pieces out of record zero. Growing from
+    // the runs left there would cut off every record past them. [MacOS-NTFS-Writer patch 26]
+    let (_, record0) = read_mft_record_io(io, MFT_RECORD_NUMBER)?;
+    if attr_io::find_attribute(&record0, AttrType::AttributeList, None).is_some() {
+        return Err(Error::refused(
+            "the drive's file table is full and lies in too many pieces to be made longer here; \
+             nothing was written. Delete files you don't need to make room for new ones",
+        ));
+    }
     let current = with_room_for_growth_io(io, current)?;
     grow_io(io, &current)?;
     let grown = locate_io(io)?;
@@ -1193,6 +1202,33 @@ pub(crate) mod tests {
             }
             dev = next;
         }
+    }
+
+    /// [MacOS-NTFS-Writer patch 26]
+    #[test]
+    fn an_mft_with_a_list_is_not_made_longer() {
+        let mut dev = just_before_the_bitmap_grows();
+        update_mft_record_io(&mut dev, MFT_RECORD_NUMBER, |record| {
+            // An empty, resident `$ATTRIBUTE_LIST` after `$STANDARD_INFORMATION`.
+            let at = u16::from_le_bytes([record[0x14], record[0x15]]) as usize;
+            let at = at + u32::from_le_bytes(record[at + 4..at + 8].try_into().unwrap()) as usize;
+            let used = u32::from_le_bytes(record[0x18..0x1c].try_into().unwrap()) as usize;
+            record.copy_within(at..used, at + 24);
+            record[at..at + 24].fill(0);
+            record[at..at + 4].copy_from_slice(&0x20u32.to_le_bytes());
+            record[at + 4..at + 8].copy_from_slice(&24u32.to_le_bytes());
+            record[at + 0x14] = 24;
+            record[0x18..0x1c].copy_from_slice(&(used as u32 + 24).to_le_bytes());
+            Ok(())
+        })
+        .unwrap();
+        let before = dev.clone();
+        let Err(error) = find_or_grow_free_record_io(&mut dev, 0) else { panic!("grew") };
+        assert!(error.contains("too many pieces"), "{error}");
+        let (mut a, mut b) = (vec![0; 16 << 20], vec![0; 16 << 20]);
+        dev.read_exact_at(0, &mut a).unwrap();
+        before.clone().read_exact_at(0, &mut b).unwrap();
+        assert!(a == b, "nothing was written");
     }
 
     /// `$MFT` grows past the records its first bitmap describes (4,096 in a

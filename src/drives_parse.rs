@@ -699,12 +699,12 @@ pub fn parse_ps_line(line: &str) -> Option<Proc> {
         return None;
     }
     let mount = (rest[..at].trim_end() == "mount").then(|| {
-        let mut t = rest[at + word.len()..].trim_start_matches(' ');
+        let mut t = &rest[at + word.len()..];
         // Flags may also come last.
-        while let Some(s) = ["--write", "--json", "--allow-device"].iter().find_map(|f| t.strip_suffix(f)) {
+        while let Some(s) = [" --write", " --json", " --allow-device"].iter().find_map(|f| t.strip_suffix(f)) {
             t = s.trim_end_matches(' ');
         }
-        t.to_string()
+        t.trim_start_matches(' ').to_string()
     });
     if rest.starts_with("admin eject ") || rest.starts_with("admin --root-helper eject ") {
         return None; // an eject waits for the others; it never holds the drive

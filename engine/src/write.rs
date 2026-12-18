@@ -673,6 +673,7 @@ pub fn write_at_io<T: BlockIo + ?Sized>(
     // through the list, spliced, and rewritten where the list keeps it, as
     // a whole rewrite is (#788).
     if listed_regular_file_io(io, rec)? {
+        refuse_large_listed_io(io, rec, end)?;
         let end = usize::try_from(end).map_err(|_| Error::io("offset + len overflow"))?;
         let mut value = crate::read::read_attribute_value(io, rec, AttrType::Data, None)?;
         if value.len() < end {
@@ -702,6 +703,26 @@ pub fn write_at_io<T: BlockIo + ?Sized>(
     };
     finish_data_write_io(io, rec)?;
     Ok(written)
+}
+
+/// The most of a file with an `$ATTRIBUTE_LIST` that is held in memory to change a part of it.
+const MAX_LISTED: u64 = 1 << 30;
+
+/// A change to a file with an `$ATTRIBUTE_LIST` reads the stream whole and writes it whole. One
+/// that could fill the computer's memory is refused: a file in thousands of pieces can be of any
+/// size. [MacOS-NTFS-Writer patch 25]
+///
+/// Ceiling: such a file can be replaced, not changed in place. Writing only the part that changes,
+/// through the list's runs, would lift that.
+fn refuse_large_listed_io<T: BlockIo + ?Sized>(io: &mut T, rec: u64, end: u64) -> Result<(), Error> {
+    let size = crate::read::read_stat(io, rec)?.size.max(end);
+    if size > MAX_LISTED {
+        return Err(Error::refused(format!(
+            "this file lies in too many pieces on the drive to be changed in place at {size} bytes; \
+             copy it off the drive, change the copy and put it back under a new name"
+        )));
+    }
+    Ok(())
 }
 
 /// Whether `rec` is a file, not a directory, with an `$ATTRIBUTE_LIST`.
@@ -1146,7 +1167,12 @@ fn truncate_listed_unnamed_data_io<T: BlockIo + ?Sized>(
     new_size: u64,
 ) -> Result<(), Error> {
     let size = usize::try_from(new_size).map_err(|_| Error::io("size too large"))?;
-    let mut value = crate::read::read_attribute_value(io, rec, AttrType::Data, None)?;
+    let mut value = if size == 0 {
+        Vec::new()
+    } else {
+        refuse_large_listed_io(io, rec, new_size)?;
+        crate::read::read_attribute_value(io, rec, AttrType::Data, None)?
+    };
     value.resize(size, 0);
     write_listed_unnamed_data_io(io, rec, &value).map(|_| ())
 }

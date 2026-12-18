@@ -441,6 +441,11 @@ fn format_makes_a_clean_volume_and_refuses_without_consent() {
     assert!(find(&ntfs, &mut fs, "/f.txt").is_none(), "old file survived a format");
     ntfsfix_clean(&img);
 
+    // a first sector that cannot be read may belong to a drive that must not be touched
+    let short = s.path("short.img");
+    fs::write(&short, [0u8; 100]).unwrap();
+    fails(&["format", short.to_str().unwrap(), "--force"], "its first sector cannot be read");
+
     // devices: refused before anything is opened (this one does not exist)
     fails(&["format", "/dev/disk987s9"], "--allow-device");
     fails(&["--allow-device", "format", "/dev/disk987s9"], "--erase /dev/disk987s9");

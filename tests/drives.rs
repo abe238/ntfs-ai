@@ -93,6 +93,16 @@ fn helper_output_and_mount_folder_names() {
 }
 
 #[test]
+fn a_mount_point_that_ends_like_a_flag_is_kept_whole() {
+    let mount = |rest: &str| parse_ps_line(&format!("77 501 /usr/local/bin/ntfs-ai mount /dev/disk4s1{rest}")).unwrap().mount.unwrap();
+    assert_eq!(mount(" /Volumes/OLD PC --write"), "/Volumes/OLD PC");
+    assert_eq!(mount(" /Volumes/OLD PC --write --json"), "/Volumes/OLD PC");
+    assert_eq!(mount(" /Volumes/a--write --json"), "/Volumes/a--write");
+    assert_eq!(mount(" --write"), "");
+    assert_eq!(mount(""), "");
+}
+
+#[test]
 fn only_mounts_of_our_own_are_ours() {
     let hex = "0123456789abcdef";
     for ours in [

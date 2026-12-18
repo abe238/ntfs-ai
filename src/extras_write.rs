@@ -413,7 +413,7 @@ pub fn format(dev: &str, rest: &[String], dry_run: bool, allow_device: bool, exp
     let changed = || -> Box<dyn std::error::Error> { Box::new(crate::ux::Coded { code: "serial_mismatch", message: format!("{dev} changed to another drive; nothing done") }) };
     // What is on the target now, or why it must not be erased.
     let look = || -> BoxResult<(Option<String>, u64)> {
-        let holds_ntfs = crate::boot_serial(dev).ok();
+        let holds_ntfs = crate::ntfs_serial(dev)?;
         if is_device {
             // A device holding NTFS is matched on its label and serial, and one
             // whose label cannot be read is refused rather than let through. A
@@ -433,7 +433,7 @@ pub fn format(dev: &str, rest: &[String], dry_run: bool, allow_device: bool, exp
         }
         let size = PathIo::open_ro(Path::new(dev))?.size();
         // Last: going through the list takes time.
-        if crate::boot_serial(dev).ok() != holds_ntfs {
+        if crate::ntfs_serial(dev)? != holds_ntfs {
             return Err(changed());
         }
         Ok((holds_ntfs, size))
@@ -459,8 +459,8 @@ pub fn format(dev: &str, rest: &[String], dry_run: bool, allow_device: bool, exp
     let mut io = PathIo::open_rw(Path::new(dev))?;
     // Once more through what is written to: from here on the name does not matter.
     let mut boot = [0u8; 4096];
-    let serial = io.read_exact_at(0, &mut boot).ok().and_then(|()| crate::serial_in(&boot));
-    if (serial, io.size()) != target {
+    io.read_exact_at(0, &mut boot)?;
+    if (crate::serial_in(&boot), io.size()) != target {
         return Err(changed());
     }
     fs_ntfs::mkfs::format_with_plan(&mut io, &plan)?;

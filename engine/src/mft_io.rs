@@ -611,6 +611,15 @@ pub fn next_sequence_for_allocation_io<T: BlockIo + ?Sized>(
     let mut slot = vec![0u8; params.file_record_size as usize];
     io.read_exact_at(offset, &mut slot)
         .map_err(|e| format!("read record {record_number} for its sequence: {e}"))?;
+    // The bitmap says this slot is free. One that holds a file in use says the
+    // bitmap is wrong, and writing here would destroy that file.
+    // [MacOS-NTFS-Writer patch 24]
+    if slot.len() >= 0x18 && &slot[0..4] == FILE_MAGIC && record_flags(&slot) & MFT_FLAG_IN_USE != 0 {
+        return Err(Error::refused(format!(
+            "the drive's list of free records names record {record_number}, which holds a file; \
+             nothing was written there. The drive needs a full check (chkdsk on Windows)"
+        )));
+    }
     Ok(next_sequence_for_slot(&slot))
 }
 

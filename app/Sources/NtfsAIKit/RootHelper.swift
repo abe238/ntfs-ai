@@ -208,9 +208,9 @@ public enum RootStart {
 
 /// One plugging-in of a drive. macOS gives a disk's entry in /dev a new number every time it appears,
 /// even when the disk gets its old name back.
-struct Attachment: Equatable {
+public struct Attachment: Equatable, Sendable {
     var node: UInt64
-    init?(_ device: String) {
+    public init?(_ device: String) {
         var s = stat()
         guard lstat(device, &s) == 0 else { return nil }
         node = s.st_ino
