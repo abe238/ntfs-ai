@@ -32,6 +32,20 @@
   passed any word in the attrib flags on to the command line.
 - Fixed: the app said "The save is finished" when a repair gave no clear answer, took an unclear test of Full
   Disk Access for a yes, and kept quiet about a pulled drive while any other drive was being ejected.
+- Fixed: saving a big file in Finder could hang for good when the drive stopped answering for a while. It now
+  waits and carries on. `mount --write` needs macOS 13.3 or later.
+- Fixed: `undo` deleted a file the batch had made even if you had changed it since. Such a file now stays, and
+  so does one from a batch run by 0.2.0 or before, which did not note what was in it.
+- Fixed: `format` took a drive whose first sector could not be read for an empty one. It refuses it now.
+- Fixed: a file whose accented name another program had stored in a different way could not be opened in Finder,
+  and with both spellings in one folder the wrong file could be deleted.
+- Fixed: a request that Finder sent twice after a broken connection was carried out twice.
+- Fixed: on a drive with a damaged list of free records, a new file could be written over an existing one. On a
+  full drive whose file table lies in many pieces, a new file could cut the table short. Both are refused.
+- Fixed: changing part of a very large file in many pieces could use up the Mac's memory. Above 1 GB that is
+  refused, with what to do instead.
+- If the app keeps ending right after it starts, or a drive keeps coming and going, it stops trying by itself
+  and waits for your click.
 
 ## 0.2.0
 
