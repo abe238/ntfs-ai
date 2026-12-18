@@ -28,6 +28,18 @@ public final class RootHelper: @unchecked Sendable {
         public init(fd: Int32, done: @escaping () -> Void) { self.fd = fd; self.done = done }
     }
 
+    /// Where the steps stand, for the words on the cards.
+    public struct Turns: Equatable, Sendable {
+        public var running: String?, waiting: [String] = []     // devices
+        public var asking = false                               // the password box is up, or about to be
+        public init() {}
+    }
+    public var turns: Turns { lock.withLock { standing } }
+    /// Called on any thread after `turns` changed. Set it before the first step.
+    public var onTurns: () -> Void = {}
+    private var standing = Turns()               // under the lock
+    private func note(_ change: (inout Turns) -> Void) { lock.withLock { change(&standing) }; onTurns() }
+
     private let version: String
     private let start: () throws -> Line
     private let startLimit: Int32
@@ -50,6 +62,7 @@ public final class RootHelper: @unchecked Sendable {
     /// Asks for the password if nobody has yet, runs one step and returns its entries.
     public func send<T: Decodable>(_ r: Request, as type: T.Type) async throws -> [T] {
         let mine = now
+        note { $0.waiting.append(r.device) }
         let answer = try await withCheckedThrowingContinuation { k in
             queue.async { k.resume(with: Result { try self.run(r, mine) }) }
         }
@@ -67,6 +80,11 @@ public final class RootHelper: @unchecked Sendable {
     private struct ID: Decodable { var id: Int }
 
     private func run(_ r: Request, _ mine: Int) throws -> Data {
+        note { t in
+            if let i = t.waiting.firstIndex(of: r.device) { t.waiting.remove(at: i) }
+            t.running = r.device
+        }
+        defer { note { $0.running = nil } }
         guard mine == now else { throw Self.dropped }
         // Nothing may come unasked: anything there is the end of the line. Nothing is lost by that.
         if fd >= 0, waits(0) { close() }
@@ -86,6 +104,8 @@ public final class RootHelper: @unchecked Sendable {
 
     private func connect() throws {
         guard usable else { throw Unavailable() }
+        note { $0.asking = true }
+        defer { note { $0.asking = false } }
         let l: Line
         do { l = try start() } catch {
             if error is Unavailable { lock.withLock { works = false } } else { dropWaiting() }      // one box, one answer

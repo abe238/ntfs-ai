@@ -123,6 +123,22 @@ final class KitTests: XCTestCase {
         for s in [Step.finish, .undo, .eject] { XCTAssertTrue(Card.working("X", s, changing: true).text!.contains("don't unplug")) }
     }
 
+    /// Nobody is told to expect a password box that will not come, or that a drive is being checked when it waits.
+    func testAWaitingDriveSaysSoAndOnlyARealPasswordBoxIsMentioned() {
+        let a = DriveEntry(device: "/dev/disk4s1", label: "OLD PC"), b = DriveEntry(device: "/dev/disk5s1", label: "PHOTOS")
+        var t = RootHelper.Turns()
+        t.running = a.device; t.waiting = [b.device]; t.asking = true
+        XCTAssertEqual(Hold.of(a, in: [a, b], t), .password); XCTAssertEqual(Hold.of(b, in: [a, b], t), .turn("OLD PC"))
+        t.asking = false
+        XCTAssertNil(Hold.of(a, in: [a, b], t)); XCTAssertEqual(Hold.of(a, in: [a, b], nil), .maybePassword)
+        for s in Step.allCases {
+            let c = { (h: Hold?) in Card.make(b, Mind(step: s, hold: h)) }
+            XCTAssertFalse((c(nil).text ?? "").contains("password"))
+            XCTAssertTrue(c(.password).text!.contains("password")); XCTAssertTrue(c(.maybePassword).text!.contains("password"))
+            XCTAssertTrue(c(.turn("OLD PC")).line.contains("Waiting")); XCTAssertTrue(c(.turn("OLD PC")).text!.contains("OLD PC is first"))
+        }
+    }
+
     func testAnOpenDriveOffersOnlyWhatCanWork() {
         XCTAssertEqual(acts(card(nil, open: false)), [.show, .eject, .askChange])
         XCTAssertEqual(acts(card(nil, open: true)), [.show, .eject])

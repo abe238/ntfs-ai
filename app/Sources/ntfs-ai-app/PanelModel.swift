@@ -37,10 +37,16 @@ final class PanelModel: ObservableObject {
     init(cli: CLIClient, store: UserDefaults = .standard) {
         self.cli = cli; self.store = store
         showOnPlugIn = !store.bool(forKey: "quietOnPlugIn")
+        cli.root?.onTurns = { [weak self] in DispatchQueue.main.async { self?.objectWillChange.send() } }
     }
 
     var shown: [Shown] {
-        goodbyes + drives.map { Shown(id: $0.plugKey, card: Card.make($0, minds[$0.plugKey] ?? Mind())) }
+        let root = cli.root.flatMap { $0.usable ? $0.turns : nil }
+        return goodbyes + drives.map { d in
+            var m = minds[d.plugKey] ?? Mind()
+            m.hold = Hold.of(d, in: drives, root)
+            return Shown(id: d.plugKey, card: Card.make(d, m))
+        }
     }
     var busy: Bool { minds.values.contains { $0.step != nil } }
 

@@ -143,11 +143,16 @@ final class RootHelperTests: XCTestCase {
     func testTwoStepsAtOnceShareOneBoxAndTakeTurns() async throws {
         let cli = try program(Self.serve)
         let h = helper(cli, try sha(cli), slow: true)
+        var seen: [RootHelper.Turns] = []
+        h.onTurns = { [self] in let t = h.turns; lock.withLock { seen.append(t) } }
+        defer { h.onTurns = {} }
         try await withThrowingTaskGroup(of: Void.self) { g in
             for i in 1...8 { g.addTask { _ = try await h.send(.init("eject", "/dev/disk\(i)s1"), as: EjectEntry.self) } }
             try await g.waitForAll()
         }
         XCTAssertEqual(log("starts").count, 1)
+        XCTAssertEqual(h.turns, .init(), "a step still counts as running or waiting")
+        XCTAssertTrue(seen.contains { $0.asking && $0.running != nil && $0.waiting.count == 7 }, "the waiting steps did not show")
         XCTAssertEqual(Set(log("asked")).count, 8)
         XCTAssertTrue(log("asked").allSatisfy { $0.hasPrefix("{") && $0.hasSuffix("}") }, "two requests were mixed")
         h.end()

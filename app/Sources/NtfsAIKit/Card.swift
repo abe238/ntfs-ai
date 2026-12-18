@@ -32,14 +32,31 @@ public struct Choice: Equatable {
 }
 
 /// What the app remembers about one drive while it is plugged in.
+/// What a step that needs the password is held up by.
+public enum Hold: Equatable {
+    case turn(String)       // another drive's step comes first
+    case password           // the password box is up
+    case maybePassword      // this Mac asks for each step, whenever it wants
+
+    /// `turns`: nil on a Mac that cannot ask just once.
+    public static func of(_ d: DriveEntry, in all: [DriveEntry], _ turns: RootHelper.Turns?) -> Hold? {
+        guard let turns else { return .maybePassword }
+        if turns.waiting.contains(d.device) {
+            return .turn(turns.running.flatMap { r in all.first { $0.device == r }?.displayName } ?? "another one")
+        }
+        return turns.asking && turns.running == d.device ? .password : nil
+    }
+}
+
 public struct Mind: Equatable {
+    public var hold: Hold?
     public var step: Step?
     public var talk: Talk?
     public var details: String?        // the CLI's own words, shown only on request
     public var health: HealthEntry?
     public var changing = false        // it was open for changes when the step began
-    public init(step: Step? = nil, talk: Talk? = nil, details: String? = nil, health: HealthEntry? = nil, changing: Bool = false) {
-        self.step = step; self.talk = talk; self.details = details; self.health = health; self.changing = changing
+    public init(step: Step? = nil, talk: Talk? = nil, details: String? = nil, health: HealthEntry? = nil, changing: Bool = false, hold: Hold? = nil) {
+        self.hold = hold; self.step = step; self.talk = talk; self.details = details; self.health = health; self.changing = changing
     }
 }
 
@@ -63,7 +80,7 @@ public struct Card: Equatable {
 
     public static func make(_ d: DriveEntry, _ m: Mind) -> Card {
         let name = d.displayName
-        if let s = m.step { return working(name, s, changing: m.changing) }
+        if let s = m.step { return working(name, s, changing: m.changing, hold: m.hold) }
         let eject = Choice("Eject", .eject)
         if d.isProtected {
             return Card(art: .resting, name: name, line: "Protected. ntfs-ai leaves it alone.", other: eject)
@@ -91,15 +108,26 @@ public struct Card: Equatable {
         return d.size ?? "Windows drive"
     }
 
-    static func working(_ name: String, _ s: Step, changing: Bool) -> Card {
+    static func working(_ name: String, _ s: Step, changing: Bool, hold: Hold? = nil) -> Card {
+        var line: String, text: String?
         switch s {
-        case .open, .change: return Card(art: .working, name: name, line: "Opening...", text: "Your Mac may ask for your password.")
-        case .check: return Card(art: .working, name: name, line: "Checking...", text: "Big drives take a few minutes. Your Mac may ask for your password.")
-        case .finish: return Card(art: .working, name: name, line: "Finishing the save...", text: "Please don't unplug it. Your Mac may ask for your password.")
-        case .undo: return Card(art: .working, name: name, line: "Putting things back...", text: "Please don't unplug it. Your Mac may ask for your password.")
-        case .eject: return Card(art: .working, name: name, line: "Ejecting...",
-                                 text: (changing ? "Please don't unplug it. Saving can take a few minutes." : "Please don't unplug it yet.") + " Your Mac may ask for your password.")
+        case .open, .change: (line, text) = ("Opening...", nil)
+        case .check: (line, text) = ("Checking...", "Big drives take a few minutes.")
+        case .finish: (line, text) = ("Finishing the save...", "Please don't unplug it.")
+        case .undo: (line, text) = ("Putting things back...", "Please don't unplug it.")
+        case .eject: (line, text) = ("Ejecting...", changing ? "Please don't unplug it. Saving can take a few minutes." : "Please don't unplug it yet.")
         }
+        var more: String?
+        switch hold {
+        case .turn(let first):
+            (line, more) = ("Waiting its turn...", "One drive at a time, and \(first) is first.")
+            if s == .check { text = nil }
+        case .password: more = "Your Mac is asking for your password."
+        case .maybePassword: more = "Your Mac may ask for your password."
+        case nil: break
+        }
+        let said = [text, more].compactMap { $0 }
+        return Card(art: .working, name: name, line: line, text: said.isEmpty ? nil : said.joined(separator: " "))
     }
 
     static func talking(_ d: DriveEntry, _ t: Talk, _ m: Mind) -> Card {
