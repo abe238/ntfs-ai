@@ -1475,9 +1475,6 @@ fn redo_file_record(
                 u32_at(rec, a + 0x10)? as usize,
             );
             let end = off + data.len();
-            if end < vo {
-                return Err(refuse("a value written before its start"));
-            }
             if end > vo + vl {
                 let used = resize(rec, used, end.div_ceil(8) * 8)?;
                 put_u32(rec, a + 0x10, (end - vo) as u32)?;
@@ -1490,6 +1487,11 @@ fn redo_file_record(
                         "{} bytes in place of {undo_len} that do not end the value",
                         data.len()
                     )));
+                }
+                // Only here: Windows also logs changes to the header before the value, which
+                // keep its length. [MacOS-NTFS-Writer patch 20]
+                if end < vo {
+                    return Err(refuse("a value that ends before its start"));
                 }
                 let used = resize(rec, used, end.div_ceil(8) * 8)?;
                 put_u32(rec, a + 0x10, (end - vo) as u32)?;
@@ -1778,6 +1780,18 @@ mod tests {
             rec[a + at..a + at + bytes.len()].copy_from_slice(bytes);
         }
         rec
+    }
+
+    /// Windows logs a change in the header of a resident attribute as one of its value, before its
+    /// start (LSN 0x1062d8 of upstream's `windows-interrupted-freed`). [MacOS-NTFS-Writer patch 20]
+    #[test]
+    fn a_change_in_the_header_before_a_value_is_made_in_place() {
+        let before = one_attribute(0x40, &[(0x10, &[8, 0, 0, 0]), (0x14, &[0x18, 0])]);
+        let mut rec = before.clone();
+        redo_file_record(&mut rec, UPDATE_RESIDENT_VALUE, 0x38, 0x0C, &[1, 0], 2).unwrap();
+        let mut want = before;
+        want[0x38 + 0x0C] = 1;
+        assert_eq!(rec, want);
     }
 
     /// Log records a damaged or hostile volume can hold, each with numbers

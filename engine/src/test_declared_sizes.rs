@@ -86,7 +86,7 @@ fn a_value_longer_than_its_kind_can_be_is_refused() {
     };
     for (kind, most) in [
         (AttrType::AttributeList, 256 << 10),
-        (AttrType::ExtendedAttribute, 64 << 10),
+        (AttrType::ExtendedAttribute, 256 << 10),
         (AttrType::SecurityDescriptor, 256 << 10),
         (AttrType::ReparsePoint, 64 << 10),
         (AttrType::ObjectId, 64 << 10),

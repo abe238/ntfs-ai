@@ -1408,9 +1408,9 @@ fn bounded_value_length(
 /// [MacOS-NTFS-Writer patch 21]
 fn longest_value(type_code: u32) -> Option<u64> {
     Some(match AttrType::from_u32(type_code)? {
-        // Windows' own ceilings: 256 KiB of list, 64 KiB of EAs.
-        AttrType::AttributeList => 256 << 10,
-        AttrType::ExtendedAttribute => 64 << 10,
+        // Windows' own ceiling for a list. EAs are 64 KiB at most as Windows counts them, packed:
+        // on the disk each is padded, and together they take more.
+        AttrType::AttributeList | AttrType::ExtendedAttribute => 256 << 10,
         // Two ACLs of 64 KiB at most, two SIDs and a header.
         AttrType::SecurityDescriptor => 256 << 10,
         // `$AttrDef` gives these less than 1 KiB each, and reparse data is

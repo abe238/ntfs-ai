@@ -123,7 +123,7 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
 21. Sizes stated on the drive (src/mft_io.rs, src/read.rs, src/upcase.rs, src/usn_image.rs, src/sds.rs,
    src/fsck.rs, tests in src/test_declared_sizes.rs). The boot sector parser refuses sectors outside 512
    to 4096 bytes, clusters over 2 MiB and a record size that is not a power of two. Attribute kinds with a
-   ceiling of their own are not read past it (256 KiB of attribute list, 64 KiB of EAs). Of `$UpCase` and
+   ceiling of their own are not read past it (256 KiB of attribute list or of EAs). Of `$UpCase` and
    `$UsnJrnl:$Max` only the bytes used are read; `$SDS` stops at 1 GiB and `$LogFile` at 4 GiB. `check_io`
    reads no more records than the device has room for, and stops at 100,000 findings. A volume that says it
    is larger than the device or image holding it is read as before, since Windows' own raw images do that,
