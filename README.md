@@ -237,8 +237,9 @@ in the [guide](docs/guide.md).
 | Dry run, verified copies, batch undo | Yes | No | No | No | No |
 | Full read-write in Finder | Preview | Yes | Yes | Yes | Yes |
 
-Where the others win: they are finished Finder drivers that mount automatically, with no password each
-time. `ntfs-ai` is agent first; its Finder write mode is still a preview. It can't yet write into
+Where the others win: they are finished Finder drivers that mount automatically, with no password.
+The `ntfs-ai` app asks once each time it starts, and the command line each time you open a USB drive.
+`ntfs-ai` is agent first; its Finder write mode is still a preview. It can't yet write into
 files Windows stored compressed, open EFS-encrypted files or BitLocker drives, or write a file that
 would need more than about 100 fragments (it refuses cleanly).
 
