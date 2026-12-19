@@ -6,7 +6,7 @@
 
 **Story:** the drives in the drawer hold a life: photos from past decades, home videos, the movie
 you forgot you downloaded, the family recipes. ntfs-ai lets your AI agent bring them back, and clean
-up what you regret, without risking a single file being corrupted.
+up what you regret, with every change checked first.
 
 ## Colors
 
