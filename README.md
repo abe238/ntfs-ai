@@ -27,7 +27,8 @@
 Somewhere in a drawer there's a drive you haven't plugged in for years. It holds a life: photos from
 past decades, the home video of a birthday nobody remembers filming, the movie you forgot you
 downloaded, school papers, the family recipes. `ntfs-ai` lets your AI agent open that drive, find what
-matters and bring it back, without risking a single file being corrupted.
+matters and bring it back, with every change checked first, and nothing on the drive touched when you're
+only looking.
 
 It also lets you clean up. Delete the .mp3s you regret ever having without reformatting and erasing
 the whole drive, and without digging out an old Windows computer to boot it up.
