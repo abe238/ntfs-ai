@@ -1005,6 +1005,7 @@ fn unmount(mountpoint: &Path, force: bool) -> bool {
 /// Takes a mount away when the process that serves it dies. macOS does not by itself: a program
 /// that was saving waited 20 minutes, and would have waited on, until somebody forced the unmount.
 /// It is a shell that reads from a pipe only this process holds, so it wakes however this one ends.
+/// macOS can refuse `umount` even to root, when the app behind it may not touch network volumes. `diskutil` may.
 #[cfg(target_os = "macos")]
 struct Watch(std::process::Child);
 
@@ -1016,7 +1017,7 @@ impl Watch {
         use std::os::unix::process::CommandExt;
         use std::process::Stdio;
         let script = r#"trap '' INT TERM HUP; read -r _
-for i in 1 2 3 4 5; do /sbin/mount | /usr/bin/grep -qF "$1 on " || exit 0; /sbin/umount -f "$2"; /bin/sleep 1; done"#;
+for i in 1 2 3 4 5; do /sbin/mount | /usr/bin/grep -qF "$1 on " || exit 0; /sbin/umount -f "$2" || /usr/sbin/diskutil unmount force "$2"; /bin/sleep 1; done"#;
         std::process::Command::new("/bin/sh")
             .args(["-c", script, "sh", source])
             .arg(mountpoint)
