@@ -555,6 +555,8 @@ mod attached {
         run("/bin/kill", &["-9", pid]);
         d.until("the mount of a pulled drive to go", || !mounted());
         d.until("its process to end", || !run("/bin/ps", &["-axww", "-o", "command="]).1.contains(&format!("mount {}", d.dev)));
+        let said: String = fs::read_dir(d.dir.join("Library/Logs")).unwrap().flatten().filter_map(|f| fs::read_to_string(f.path()).ok()).collect();
+        assert!(said.contains("went away") && said.contains("not finished cleanly") && !said.contains("safe to unplug"), "{said}");
     }
 
     /// Some Macs run a guard that refuses mounts it has not approved. Name its approve command
