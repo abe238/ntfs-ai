@@ -1293,6 +1293,13 @@ fn options(at: &str, writable: bool) -> String {
     opts
 }
 
+/// Was the drive pulled? macOS keeps the partition's own name in /dev for as long as this process
+/// holds it open, and gives its number to no other disk until then. The whole disk's name goes at once.
+fn gone(dev: &str) -> bool {
+    let whole = crate::drives::parse::whole_disk(&dev.replacen("/dev/rdisk", "/dev/disk", 1));
+    !Path::new(dev).exists() || whole.is_some_and(|w| !Path::new(&w).exists())
+}
+
 fn serve(server: NtfsNfs, state: Arc<Mutex<State>>, mountpoint: &Path, writable: bool, label: &str, dev: &str) -> BoxResult<()> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     rt.block_on(async {
@@ -1361,7 +1368,7 @@ fn serve(server: NtfsNfs, state: Arc<Mutex<State>>, mountpoint: &Path, writable:
                 }
                 break;
             }
-            if !Path::new(dev).exists() {
+            if gone(dev) {
                 eprintln!("ntfs-ai: {dev} went away; unmounting");
                 let mp = mountpoint.to_path_buf();
                 let _ = tokio::task::spawn_blocking(move || unmount(&mp, true)).await;

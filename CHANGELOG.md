@@ -48,6 +48,8 @@
   error within seconds, and the dead folder goes away.
 - If the app keeps ending right after it starts, or a drive keeps coming and going, it stops trying by itself
   and waits for your click.
+- A drive that is unplugged while open is let go at once. Before, its empty folder stayed in Finder and the drive could not be opened again.
+- The app says when a drive waits its turn, and mentions your password only when macOS asks for it.
 
 ## 0.2.0
 

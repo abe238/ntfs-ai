@@ -537,6 +537,26 @@ mod attached {
         d.until("opened_at back to null", || d.listed()["opened_at"].is_null());
     }
 
+    /// macOS keeps the partition in /dev while it is held open, so that alone does not say it is still plugged in.
+    #[test]
+    fn a_drive_pulled_while_open_is_let_go() {
+        let d = Disk::new("pulled", "PULLED", false);
+        d.ok(&["open", &d.dev, "--write"]);
+        let at = PathBuf::from(d.listed()["opened_at"].as_str().unwrap());
+        fs::write(at.join("saved.txt"), "saved").unwrap();
+        File::open(at.join("saved.txt")).unwrap().sync_all().unwrap();
+        let mounted = || run("/sbin/mount", &[]).1.contains(&format!(" on {} ", at.display()));
+        assert!(mounted());
+        // A detach waits until nobody holds the disk. Ending the program behind this image takes it away at once.
+        let all = run("/usr/bin/hdiutil", &["info"]).1;
+        let about = all.split("image-path").find(|a| a.contains(d.dir.join("disk.img").to_str().unwrap())).unwrap();
+        let pid = about.lines().find_map(|l| l.strip_prefix("process ID")).unwrap().trim_matches([' ', ':', '\t']);
+        assert!(run("/bin/ps", &["-o", "command=", "-p", pid]).1.contains("diskimages"), "{about}");
+        run("/bin/kill", &["-9", pid]);
+        d.until("the mount of a pulled drive to go", || !mounted());
+        d.until("its process to end", || !run("/bin/ps", &["-axww", "-o", "command="]).1.contains(&format!("mount {}", d.dev)));
+    }
+
     /// Some Macs run a guard that refuses mounts it has not approved. Name its approve command
     /// in NTFS_AI_TEST_APPROVE ("<program> approve"); it gets the disk's name, before each mount.
     fn approve_mount(dev: &str) {

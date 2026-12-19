@@ -12,7 +12,7 @@ mod admin;
 #[path = "helper.rs"]
 pub mod helper;
 #[path = "drives_parse.rs"]
-mod parse;
+pub mod parse;
 
 use crate::invoker::{as_invoker, as_user, user_from_uid, User};
 use crate::{human, json_str, BoxResult};
