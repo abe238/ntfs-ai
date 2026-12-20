@@ -137,13 +137,14 @@ h1 em{font-style:normal;color:var(--amber);display:block}
 .desk{background:linear-gradient(160deg,#1D2F4A,#101B2D);border-radius:18px;padding:0 0 30px;color:var(--ink);font:500 15px/1.3 var(--sans);overflow:hidden}
 .desk .mbar{display:flex;justify-content:flex-end;gap:16px;align-items:center;background:rgba(251,243,228,.12);color:var(--on-night);padding:7px 18px;font-size:14px}
 .desk .mbar img{display:block;border-radius:5px}
-.note-c{display:flex;gap:13px;align-items:center;background:var(--paper);border-radius:16px;margin:20px 20px 0 auto;width:min(310px,calc(100% - 40px));padding:13px 16px}
-.note-c img{flex:none;border-radius:9px}.note-c b{display:block;font-weight:650}.note-c span{color:var(--ink-2)}
-.menu{background:var(--paper);border-radius:12px;margin:18px 20px 0 auto;width:min(330px,calc(100% - 40px));padding:7px;list-style:none}
-.menu li{padding:8px 12px;border-radius:7px}
-.menu li.h{font-weight:650;color:var(--ink)}
-.menu li.on{background:var(--amber);color:var(--night);font-weight:600}
-.menu li.sep{height:1px;padding:0;margin:6px 12px;background:var(--line);border-radius:0}
+.panel-c{background:var(--paper);border-radius:16px;margin:20px 20px 0 auto;width:min(340px,calc(100% - 40px));padding:18px}
+.panel-c{text-align:center}.panel-c .top img{margin:0 auto 8px;display:block}
+.panel-c img{flex:none;border-radius:11px}.panel-c b{display:block;font:600 22px/1.25 var(--serif)}.panel-c .top span{color:var(--ink-2)}
+.panel-c p{margin:8px 0 0;color:var(--ink-2);font-weight:400;line-height:1.45}
+.panel-c .acts{display:flex;gap:8px;margin-top:16px}
+.panel-c .acts span{border:1px solid var(--line);border-radius:9px;padding:8px 16px}
+.panel-c .acts .go{background:var(--amber);border-color:var(--amber);color:var(--night);font-weight:650}
+.panel-c .acts .eq{flex:1}.panel-c .acts .more{border-color:transparent;padding:8px 4px}
 .mac figcaption{margin:10px 2px 0;color:var(--ink-3);font-size:13.5px}
 
 /* how it works */
@@ -468,39 +469,38 @@ cargo install --locked --path ntfs-ai</pre><button class="copy" data-copy="git c
   <div class="wrap drift app-grid">
     <div>
       <p class="eyebrow">The Mac app</p>
-      <h2>Plug it in. Click. There it is.</h2>
-      <p class="sub">Plug in a Windows drive, click the notice, and it opens in Finder. The app is for you. The command line is for your agent.</p>
+      <h2>Plug it in. Press Open. There it is.</h2>
+      <p class="sub">Plug in a Windows drive and a small panel appears. Press Open, and your files are in Finder. The app is for you. The command line is for your agent.</p>
       <ul class="ticks light">
         <li><b>It lives in your menu bar.</b> Every Windows drive you plug in shows up there by name.</li>
-        <li><b>Look without worry.</b> Drives open read-only unless you choose editing.</li>
-        <li><b>The careful parts are one click too.</b> Check a drive's health, undo the last batch, and eject safely.</li>
+        <li><b>Look without worry.</b> Drives open read-only. To change files, you choose Change files and say yes.</li>
+        <li><b>Plain words, no nagging.</b> The panel tells you how the drive is doing and what to do next. It asks a question only before something on the drive changes.</li>
+        <li><b>The careful parts are there too.</b> Check a drive, undo your agent's last changes, and eject safely.</li>
       </ul>
       <div class="install"><div class="panel"><pre>curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-app-macos.tar.gz |
   tar -xz -C /Applications &amp;&amp; open /Applications/ntfs-ai.app</pre><button class="copy" data-event="install Mac app" data-copy="curl -fsSL https://github.com/abe238/ntfs-ai/releases/latest/download/ntfs-ai-app-macos.tar.gz |&#10;  tar -xz -C /Applications &amp;&amp; open /Applications/ntfs-ai.app">Copy</button></div></div>
       <ul class="know">
-        <li><b>Your password, each time.</b> macOS asks for it whenever you open a drive.</li>
-        <li><b>One switch, the first time.</b> Turn on ntfs-ai in System Settings &gt; Privacy &amp; Security &gt; Full Disk Access. The app takes you there. After each update, remove it from that list and add it again.</li>
+        <li><b>Your password, once.</b> The app asks the first time it needs it, then not again until you quit. Quit when you're done, especially on a shared Mac.</li>
+        <li><b>One switch, the first time.</b> Turn on ntfs-ai in System Settings &gt; Privacy &amp; Security &gt; Full Disk Access. The app takes you there. Updating from 0.2.0 or older? Remove the old ntfs-ai from that list and add the new one, one last time.</li>
         <li><b>Use the command above, not your browser.</b> The app isn't signed with an Apple Developer ID, so macOS blocks a browser download.</li>
-        <li><b>Editing in Finder is still a preview.</b> Files you delete there are gone for good.</li>
-        <li><b>Needs macOS 13 or later.</b> An Intel build is included, but it hasn't been tested on an Intel Mac.</li>
+        <li><b>Changing files in Finder is still a preview.</b> Keep a copy of anything you can't lose. Files you delete there are gone for good.</li>
+        <li><b>Needs macOS 13 or later,</b> and 13.3 to change files in Finder. An Intel build is included, but it hasn't been tested on an Intel Mac.</li>
       </ul>
     </div>
     <figure class="mac">
-      <div class="desk" role="img" aria-label="The app on a Mac. A notice says: OLD PC is ready. Open it in Finder? Below it, the menu for OLD PC, 500 GB, Healthy, offers Open in Finder, Open with Editing (Preview), Check Health, Undo Last Changes and Eject Safely.">
+      <div class="desk" role="img" aria-label="The app's panel on a Mac, at two moments. First: OLD PC, 500 GB, with the buttons Eject and Open. Then: OLD PC, Open. You can change files. Eject before you unplug, so everything is saved. The buttons are Eject and Show files.">
         <div class="mbar"><img src="assets/img/logo-32.png" width="20" height="20" alt=""><span>9:41</span></div>
-        <div class="note-c"><img src="assets/img/logo-64.png" width="40" height="40" alt=""><div><b>OLD PC is ready.</b><span>Open it in Finder?</span></div></div>
-        <ul class="menu">
-          <li class="h">OLD PC, 500 GB: Healthy</li>
-          <li class="sep"></li>
-          <li class="on">Open in Finder</li>
-          <li>Open with Editing (Preview)...</li>
-          <li>Check Health</li>
-          <li>Undo Last Changes...</li>
-          <li class="sep"></li>
-          <li>Eject Safely</li>
-        </ul>
+        <div class="panel-c">
+          <div class="top"><img src="assets/img/logo-64.png" width="48" height="48" alt=""><div><b>OLD PC</b><span>500 GB</span></div></div>
+          <div class="acts"><span class="eq">Eject</span><span class="eq go">Open</span><span class="more">...</span></div>
+        </div>
+        <div class="panel-c">
+          <div class="top"><img src="assets/img/logo-64.png" width="48" height="48" alt=""><div><b>OLD PC</b><span>Open. You can change files.</span></div></div>
+          <p>Eject before you unplug, so everything is saved.</p>
+          <div class="acts"><span class="eq">Eject</span><span class="eq go">Show files</span></div>
+        </div>
       </div>
-      <figcaption>An illustration of the notice and the drive's menu.</figcaption>
+      <figcaption>An illustration of the app's panel: when you plug in, and when you've allowed changes.</figcaption>
     </figure>
   </div>
 </section>
@@ -643,7 +643,7 @@ ntfs-ai open "OLD PC"       # browse it in Finder, read-only</pre></div></div>
           <div><dt><code><b>drives</b></code></dt><dd>list the NTFS drives plugged in (macOS)<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> drives</code></dd></div>
           <div><dt><code><b>open</b> <i>&lt;drive&gt;</i> [<em>--write</em>]</code></dt><dd>show a drive in Finder in one step (macOS); read-only unless --write (preview)<code class="ex"><s aria-hidden="true">$ </s><span class="nb">ntfs-ai</span> open "OLD PC"</code></dd></div>
           <div><dt><code><b>autostart</b> install|uninstall|status</code></dt><dd>when you plug in an NTFS drive, show a notice with the open command to run (macOS)<code class="ex"><s aria-hidden="true">$ </s><span class="nb">ntfs-ai</span> autostart install</code></dd></div>
-          <div><dt><code><b>mount</b> <i>&lt;volume&gt;</i> [mountpoint] [<em>--write</em>]</code></dt><dd>show the drive in Finder; read-only unless --write (preview)<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> mount "OLD PC"</code></dd></div>
+          <div><dt><code><b>mount</b> <i>&lt;volume&gt;</i> [mountpoint] [<em>--write</em>]</code></dt><dd>show the drive in Finder; read-only unless --write (preview; needs macOS 13.3 on a Mac)<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> mount "OLD PC"</code></dd></div>
         </dl>
         <h3>CHECK AND RESCUE</h3>
         <dl>
@@ -710,7 +710,7 @@ line 1: undone (remove directory /Photos/2004)</span>
         <tr><th>Read Windows drives</th><td class="us">Yes</td><td>Yes</td><td>Yes</td></tr>
         <tr><th>Write to them</th><td class="us">Yes</td><td>Yes</td><td>No</td></tr>
         <tr><th>Built for AI agents: skills, JSON, dry run, batch undo</th><td class="us">Yes</td><td>No</td><td>No</td></tr>
-        <tr><th>Opens in Finder</th><td class="us">One click and your password</td><td>Automatically</td><td>Automatically, read-only</td></tr>
+        <tr><th>Opens in Finder</th><td class="us">One click, with your password once</td><td>Automatically</td><td>Automatically, read-only</td></tr>
         <tr><th>Edit files in Finder</th><td class="us">Preview</td><td>Yes</td><td>No</td></tr>
         <tr><th>Writes compressed, EFS or BitLocker files</th><td class="us">No</td><td>Yes</td><td>No</td></tr>
         <tr><th>Open source</th><td class="us">Yes</td><td>No</td><td>No</td></tr>
@@ -738,7 +738,7 @@ line 1: undone (remove directory /Photos/2004)</span>
     <p class="eyebrow">Good to know</p>
     <h2>Plan for these.</h2>
     <div class="limits">
-      <div class="limit"><h3>Your password per drive</h3><p>Opening a real disk needs an administrator password. Image files don't.</p></div>
+      <div class="limit"><h3>Your password</h3><p>Opening a real disk needs an administrator password. The app asks once, until you quit it. The command line asks each time you open a drive. Image files don't need one.</p></div>
       <div class="limit"><h3>Finder writing is a preview</h3><p>Finder deletes are permanent: there's no Trash on the drive. For irreplaceable files, use the checked command-line copy.</p></div>
       <div class="limit"><h3>Plain files only</h3><p>Compressed or encrypted NTFS files and BitLocker drives are left alone.</p></div>
       <div class="limit"><h3>No resize, no undelete</h3><p>Drives that need a full repair go to Windows' <code>chkdsk</code>, and ntfs-ai tells you so.</p></div>
