@@ -488,10 +488,15 @@ fn write_state(dev: &str) -> BoxResult<(&'static str, Option<String>)> {
         "hibernated" => ("hibernated", Some(format!("Windows is hibernated on this drive. {}", ux::fix_for("hibernated").unwrap_or_default()))),
         "dirty" => ("dirty", Some(format!("Windows has to check this drive. {}", ux::fix_for("dirty").unwrap_or_default()))),
         // The same code covers a journal that could not be read, which no repair helps.
-        "journal_pending" if fs_ntfs::fsck::logfile_state_io(&mut io).is_ok_and(|s| s.needs_replay()) => (
-            "journal_pending",
-            Some("The last changes made in Windows are waiting in the drive's journal. If the PC it was used on is asleep or was shut down with Fast Startup, start that PC and shut it down fully instead of repairing here.".into()),
-        ),
+        // Offer a repair only when it would work. Windows keeps an older log (LFS 1.x) on USB sticks,
+        // which the replay refuses. The plan is the replay's own, and writes nothing.
+        "journal_pending" if fs_ntfs::fsck::logfile_state_io(&mut io).is_ok_and(|s| s.needs_replay()) => match fs_ntfs::repair_plan::plan_fsck_io(&mut io, Default::default()) {
+            Err(e) => ("dirty", Some(format!("Windows has to finish its last save on this drive; ntfs-ai can't do it here ({e}). {}", ux::fix_for("dirty").unwrap_or_default()))),
+            Ok(_) => (
+                "journal_pending",
+                Some("The last changes made in Windows are waiting in the drive's journal. If the PC it was used on is asleep or was shut down with Fast Startup, start that PC and shut it down fully instead of repairing here.".into()),
+            ),
+        },
         _ => ("problems", Some(why)),
     })
 }
@@ -593,7 +598,9 @@ fn repair(dev: &str, user: &User, id: &crate::Identity, (state, why): (&'static 
     if state != "journal_pending" {
         let why = why.unwrap_or_else(|| "the journal holds no work, so there is nothing to repair".into());
         let fix = if state == "problems" { ux::fix_for("dirty").map(|f| format!("\n{f}")).unwrap_or_default() } else { String::new() };
-        return Err(coded("unsupported_state", format!("{dev} was not repaired (state {state}): {why}{fix}")));
+        // The app turns "dirty" into "plug it into a Windows PC".
+        let code = if state == "dirty" { "dirty" } else { "unsupported_state" };
+        return Err(coded(code, format!("{dev} was not repaired (state {state}): {why}{fix}")));
     }
     let dir = PathBuf::from(&user.home).join("Library/Application Support/ntfs-ai/repairs");
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();

@@ -338,7 +338,7 @@ mod attached {
         assert_eq!((h["state"].as_str(), &h["windows_ready"]), (Some("dirty"), &Value::Bool(false)));
         assert!(h["problems"][0].as_str().unwrap().contains("chkdsk /f"), "{h}");
         let s = d.serial();
-        let r = d.refused(&["admin", "repair", &d.dev, "--expect-serial", &s], "unsupported_state");
+        let r = d.refused(&["admin", "repair", &d.dev, "--expect-serial", &s], "dirty");
         assert!(r["message"].as_str().unwrap().contains("chkdsk /f"), "{r}");
         let r = d.refused(&["open", &d.dev, "--write"], "dirty");
         assert!(r["fix"].as_str().unwrap().contains("chkdsk /f"), "{r}");
@@ -405,6 +405,31 @@ mod attached {
         d.refused(&["admin", "repair", &d.dev, "--expect-serial", &s], "unsupported_state");
         d.ok(&["--allow-device", "--expect-serial", &s, "undo-replay", &d.dev, undo]);
         assert!(d.bytes() == before, "the undo file did not bring the volume back");
+    }
+
+    /// Windows keeps an LFS 1.x log on USB sticks. The replay refuses it, so no repair is offered.
+    #[test]
+    fn an_older_windows_journal_is_sent_to_windows() {
+        let dir = Disk::dir("old-journal");
+        let vol = dir.join("vol.img");
+        let gz = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/windows-interrupted-1.img.gz");
+        let mut image = Command::new("/usr/bin/gunzip").arg("-c").arg(gz).output().unwrap().stdout;
+        let pages: Vec<usize> = (0..image.len()).step_by(4096).filter(|&at| image[at..].starts_with(b"RSTR")).collect();
+        assert_eq!(pages.len(), 2);
+        for at in pages {
+            assert_eq!(image[at + 0x1c], 2);
+            image[at + 0x1a] = 1; // minor, then major
+            image[at + 0x1c] = 1;
+        }
+        fs::write(&vol, image).unwrap();
+        let d = Disk::attach(dir, &vol, &[]);
+        let before = d.bytes();
+        let h = d.admin(&["health", &d.dev]);
+        assert_eq!(h["state"], "dirty", "{h}");
+        assert!(h["problems"][0].as_str().unwrap().contains("Windows has to finish its last save"), "{h}");
+        let s = h["serial"].as_str().unwrap().to_string();
+        d.refused(&["admin", "repair", &d.dev, "--expect-serial", &s], "dirty");
+        assert!(d.bytes() == before);
     }
 
     #[test]

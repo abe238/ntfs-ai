@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: after a USB stick was pulled out while Windows was saving to it, the app offered to finish the save, which
+  it can't do for the older journal Windows keeps on sticks. It now says to plug the stick into a Windows PC.
+- `scripts/usb-stick-checks.sh` checks repair, undo and a pulled stick on a real USB stick.
+
 ## 0.3.0
 
 - The Mac app is redesigned. One panel under the menu-bar icon replaces the menu, the notices and every pop-up
