@@ -27,3 +27,6 @@ the stick. Each time: read a file saved on the Mac, add to it, rename it, delete
 | Formatted by a Windows that lets users read and add, but not change what others made (a Windows test image) | Reading passed. Changing, renaming and deleting were refused, as that drive's own permissions say. |
 
 `chkdsk` found no problems on any of them.
+
+The stick itself was then corrected with `fix-permissions` from 0.4.0: 113 files and folders changed, the volume check
+found no problems, and all 106 files had the same checksums as before. It was not opened in Windows again after that.
