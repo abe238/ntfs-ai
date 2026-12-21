@@ -633,6 +633,7 @@ ntfs-ai open "OLD PC"       # browse it in Finder, read-only</pre></div></div>
           <div><dt><code><b>rm</b> <i>&lt;volume&gt;</i> <i>&lt;ntfs-path&gt;</i></code></dt><dd>delete a file or an empty folder; permanent</dd></div>
           <div><dt><code><b>batch</b> <i>&lt;volume&gt;</i> [file|-]</code></dt><dd>run a list of changes; every line is checked before the first write<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> <span class="nb">--dry-run</span> batch "OLD PC" plan.txt</code></dd></div>
           <div><dt><code><b>undo</b> <i>&lt;volume&gt;</i></code></dt><dd>reverse the last batch, where it can be reversed</dd></div>
+          <div><dt><code><b>fix-permissions</b> <i>&lt;volume&gt;</i></code></dt><dd>let every Windows user open files that ntfs-ai 0.3 and earlier saved<code class="ex"><s aria-hidden="true">$ </s>sudo <span class="nb">ntfs-ai</span> <span class="nb">--dry-run</span> fix-permissions "OLD PC"</code></dd></div>
           <div><dt><code><b>label</b> <i>&lt;volume&gt;</i> <i>&lt;new-label&gt;</i></code></dt><dd>rename the drive</dd></div>
           <div><dt><code><b>touch</b> <i>&lt;volume&gt;</i> <i>&lt;path&gt;</i> <em>--mtime</em> <i>&lt;unix-seconds&gt;</i></code></dt><dd>set a file's date</dd></div>
           <div><dt><code><b>attrib</b> <i>&lt;volume&gt;</i> <i>&lt;path&gt;</i> [<em>+h</em>|<em>-h</em>] [<em>+r</em>|<em>-r</em>] [<em>+s</em>|<em>-s</em>]</code></dt><dd>hidden, read-only and system flags</dd></div>
