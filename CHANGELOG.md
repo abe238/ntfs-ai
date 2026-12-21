@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fixed: files and folders saved with ntfs-ai could be opened in Windows only by an administrator, when they were
+  saved at the top of a drive, or anywhere on a drive that `format` made. They got the permissions Windows keeps
+  for its own system files. New files and folders now get what their folder hands down, as in Windows, and a
+  drive that `format` makes gets the permissions Windows 11 gives one.
+- New: `fix-permissions` corrects what 0.3 and earlier saved, and `windows-ready` counts it. It does not change
+  permissions that Windows, or you, have set since.
 - Fixed: after a USB stick was pulled out while Windows was saving to it, the app offered to finish the save, which
   it can't do for the older journal Windows keeps on sticks. It now says to plug the stick into a Windows PC.
 - `scripts/usb-stick-checks.sh` checks repair, undo and a pulled stick on a real USB stick.

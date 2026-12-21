@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 const ISSUES: &str = "https://github.com/abe238/ntfs-ai/issues/new";
 pub(crate) const COMMANDS: &[&str] = &[
-    "info", "ls", "get", "put", "mkdir", "rm", "mv", "check", "windows-ready", "replay-log", "undo-replay", "mount", "drives", "open", "autostart", "streams", "stream", "xattrs", "owner", "changes", "rescue", "label", "attrib", "touch", "ln", "format", "uninstall", "demo", "skill",
+    "info", "ls", "get", "put", "mkdir", "rm", "mv", "check", "windows-ready", "replay-log", "undo-replay", "mount", "drives", "open", "autostart", "streams", "stream", "xattrs", "owner", "changes", "rescue", "fix-permissions", "label", "attrib", "touch", "ln", "format", "uninstall", "demo", "skill",
     "find", "batch", "undo", "help", "mcp",
 ];
 

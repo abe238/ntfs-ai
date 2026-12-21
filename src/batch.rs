@@ -117,6 +117,7 @@ fn check_line(cmd: &str, args: &[String]) -> Result<(), String> {
         }
         "label" | "attrib" | "touch" | "ln" | "stream" => match extras_write::parse(cmd, args).map_err(|e| e.to_string())? {
             Op::ShowAttrib(_) => return Err("attrib in a batch needs a change such as +h or -r; see --help".into()),
+            Op::FixPermissions => unreachable!("not one of these commands"),
             Op::Label(_) => {}
             Op::Attrib { path, .. } | Op::Touch { path, .. } | Op::StreamRm { path, .. } => paths.push(path),
             Op::Link { existing, new } => paths.extend([existing, new]),
@@ -564,7 +565,7 @@ fn plan(fs: &Filesystem, dev: &str, sim: &mut Sim, l: &Line, put_bytes: &mut u64
                 sim.present(&path)?;
                 format!("remove stream {path}:{name}")
             }
-            Op::ShowAttrib(_) => unreachable!("refused when the batch was checked"),
+            Op::ShowAttrib(_) | Op::FixPermissions => unreachable!("refused when the batch was checked"),
         }),
     }
 }

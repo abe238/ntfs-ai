@@ -89,6 +89,7 @@ pub mod repair_journal;
 pub mod repair_plan;
 pub mod rescue;
 pub mod sds;
+pub mod secure;
 pub mod security_descriptor;
 pub mod sparse;
 pub mod unix_metadata;
@@ -106,6 +107,8 @@ pub use volume::{NtfsVolumeAPI, RawVolume, Volume};
 #[allow(deprecated)]
 pub use {file::FileAPI, primitives::PrimitiveAPI, volume::VolumeAPI};
 
+#[cfg(test)]
+mod test_child_security;
 #[cfg(test)]
 mod test_declared_sizes;
 #[cfg(test)]

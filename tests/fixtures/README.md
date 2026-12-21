@@ -10,3 +10,6 @@ MIT OR Apache-2.0:
 
 `replay_log_matches_windows_recovery` in tests/images.rs replays the journal with `ntfs-ai replay-log`
 and checks every file against what Windows recovered.
+
+Made here: `made-by-0.3.0.img.gz`, a 16 MB volume that ntfs-ai 0.3.0 formatted, with one folder and two files it
+saved. All four, the root included, have the permissions Windows keeps for its system files.

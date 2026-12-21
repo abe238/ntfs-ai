@@ -92,6 +92,39 @@ const SD_SYSFILE_RW: &[u8] = &[
     0x20, 0x00, 0x00, 0x00, 0x20, 0x02, 0x00, 0x00,
 ];
 
+/// The root's descriptor, security id 0x101. [MacOS-NTFS-Writer patch 27]
+/// The one Windows 11 gives the root of a data volume it formats: full
+/// control for Administrators and SYSTEM, modify for Authenticated Users,
+/// read and execute for Users, each once for the root and once, inherit-only
+/// and in generic rights, for what is created in it. It used to be
+/// [`SD_SYSFILE_RW`], and no ordinary Windows user could list the volume.
+pub(crate) const ROOT_SD: &[u8] = &[
+    0x01, 0x00, 0x04, 0x80, 0xcc, 0x00, 0x00, 0x00, 0xd8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x14, 0x00, 0x00, 0x00, // header: owner, group, no SACL, DACL
+    0x02, 0x00, 0xb8, 0x00, 0x08, 0x00, 0x00, 0x00, // ACL, 8 entries
+    0x00, 0x00, 0x18, 0x00, 0xff, 0x01, 0x1f, 0x00, // Administrators
+    0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x20, 0x00, 0x00, 0x00, 0x20, 0x02, 0x00, 0x00,
+    0x00, 0x0b, 0x18, 0x00, 0x00, 0x00, 0x00, 0x10, //
+    0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x20, 0x00, 0x00, 0x00, 0x20, 0x02, 0x00, 0x00,
+    0x00, 0x00, 0x14, 0x00, 0xff, 0x01, 0x1f, 0x00, // SYSTEM
+    0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x12, 0x00, 0x00, 0x00, //
+    0x00, 0x0b, 0x14, 0x00, 0x00, 0x00, 0x00, 0x10, //
+    0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x12, 0x00, 0x00, 0x00, //
+    0x00, 0x00, 0x14, 0x00, 0xbf, 0x01, 0x13, 0x00, // Authenticated Users
+    0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x0b, 0x00, 0x00, 0x00, //
+    0x00, 0x0b, 0x14, 0x00, 0x00, 0x00, 0x01, 0xe0, //
+    0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x0b, 0x00, 0x00, 0x00, //
+    0x00, 0x00, 0x18, 0x00, 0xa9, 0x00, 0x12, 0x00, // Users
+    0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x20, 0x00, 0x00, 0x00, 0x21, 0x02, 0x00, 0x00,
+    0x00, 0x0b, 0x18, 0x00, 0x00, 0x00, 0x00, 0xa0, //
+    0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x20, 0x00, 0x00, 0x00, 0x21, 0x02, 0x00, 0x00,
+    0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x12, 0x00, 0x00, 0x00, // owner SYSTEM
+    0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x12, 0x00, 0x00, 0x00, // group SYSTEM
+];
+
+/// The descriptors a new volume holds, by security id.
+const VOLUME_SDS: [(u32, &[u8]); 2] = [(0x100, SD_SYSFILE_RW), (0x101, ROOT_SD)];
+
 // ---------------------------------------------------------------------------
 // $LogFile canonical content — first 12 KiB.
 //
@@ -861,11 +894,8 @@ pub fn format_with_plan(dev: &mut dyn BlockIo, plan: &FormatPlan) -> Result<(), 
     // NTFS layout. The whole run is written, zeros included, because
     // it is not sparse: its initialized length covers the gap, so stale
     // device bytes there would be read back as stream content.
-    let canonical_sd_entry = crate::sds::SdEntry {
-        security_id: 0x100,
-        sd: SD_SYSFILE_RW,
-    };
-    let sds_stream = crate::sds::build_sds(&[canonical_sd_entry]);
+    let sds_stream =
+        crate::sds::build_sds(&VOLUME_SDS.map(|(security_id, sd)| crate::sds::SdEntry { security_id, sd }));
     let mut sds_run = vec![0u8; (sds_total_clusters * cluster_size as u64) as usize];
     sds_run[..sds_stream.len()].copy_from_slice(&sds_stream);
     dev.write_all_at(sds_primary_lcn * cluster_size as u64, &sds_run)?;
@@ -1342,20 +1372,19 @@ pub fn format_with_plan(dev: &mut dyn BlockIo, plan: &FormatPlan) -> Result<(), 
             lcn: Some(sds_primary_lcn),
         }];
         let sds_mp = encode_runs(&sds_runs)?;
-        // data_length: bytes from offset 0 through the end of the
-        // mirror entry's DATA, and it is not rounded. `SD_SYSFILE_RW`
-        // is 104 bytes, so header + SD is 124; the mirror starts at
-        // SDS_MIRROR_GAP (0x40000) and its data ends at 0x4007C.
-        //
-        // THE 16-BYTE ALIGNMENT IS A PROPERTY OF THE NEXT ENTRY'S
-        // OFFSET, not of this length: `sds::entry_len` rounds 124 up to
-        // 128 so a following entry starts aligned, and there is no
-        // following entry here. Writing the rounded 0x40080 would claim
-        // four bytes of padding that were never written.
+        // data_length: bytes from offset 0 through the end of the last
+        // mirror entry's DATA, and it is not rounded: the 16-byte alignment
+        // is a property of the next entry's offset, and there is none.
         // allocated_length is the whole run.
-        let sds_data_len = crate::sds::SDS_MIRROR_GAP
-            + (crate::sds::SDS_HEADER_LEN as u64)
-            + SD_SYSFILE_RW.len() as u64;
+        let mut places = Vec::new();
+        let mut sds_end = 0u64;
+        for (id, sd) in VOLUME_SDS {
+            let offset = sds_end.next_multiple_of(16);
+            let size = crate::sds::SDS_HEADER_LEN + sd.len() as u32;
+            places.push((crate::sds::sdh_hash(sd), id, offset, size));
+            sds_end = offset + u64::from(size);
+        }
+        let sds_data_len = crate::sds::SDS_MIRROR_GAP + sds_end;
         let sds_alloc_len = sds_total_clusters * cluster_size as u64;
         let sds_last_vcn = sds_total_clusters as i64 - 1;
         let sds_data = build_nonresident_attribute(
@@ -1369,22 +1398,21 @@ pub fn format_with_plan(dev: &mut dyn BlockIo, plan: &FormatPlan) -> Result<(), 
             &sds_mp,
         )?;
 
-        // $SDH: one entry. Key (8 bytes) = (hash, security_id);
-        // value (20 bytes) = (hash, security_id, sds_offset, sds_size).
-        let sds_size_u32 = crate::sds::SDS_HEADER_LEN + SD_SYSFILE_RW.len() as u32;
-        let sd_hash = crate::sds::sdh_hash(SD_SYSFILE_RW);
-        let security_id: u32 = 0x100;
-        let sds_offset: u64 = 0;
-
-        let mut sdh_key = [0u8; 8];
-        sdh_key[0..4].copy_from_slice(&sd_hash.to_le_bytes());
-        sdh_key[4..8].copy_from_slice(&security_id.to_le_bytes());
-        let mut sdh_value = [0u8; 20];
-        sdh_value[0..4].copy_from_slice(&sd_hash.to_le_bytes());
-        sdh_value[4..8].copy_from_slice(&security_id.to_le_bytes());
-        sdh_value[8..16].copy_from_slice(&sds_offset.to_le_bytes());
-        sdh_value[16..20].copy_from_slice(&sds_size_u32.to_le_bytes());
-        let mut sdh_entries = build_view_index_entry(&sdh_key, &sdh_value);
+        // Both indexes' value (20 bytes) = (hash, security_id, sds_offset,
+        // sds_size). $SDH's key (8 bytes) = (hash, security_id), in that
+        // order; $SII's (4 bytes) = security_id, and `places` is in its.
+        let value = |&(hash, id, offset, size): &(u32, u32, u64, u32)| {
+            [&hash.to_le_bytes()[..], &id.to_le_bytes(), &offset.to_le_bytes(), &size.to_le_bytes()].concat()
+        };
+        let mut sii_entries = Vec::new();
+        for place in &places {
+            sii_entries.extend(build_view_index_entry(&place.1.to_le_bytes(), &value(place)));
+        }
+        places.sort_unstable();
+        let mut sdh_entries = Vec::new();
+        for place in &places {
+            sdh_entries.extend(build_view_index_entry(&value(place)[..8], &value(place)));
+        }
         sdh_entries.extend_from_slice(&build_view_index_last_entry());
         let sdh_index_root = build_populated_named_index_root_attr(
             5,
@@ -1396,10 +1424,6 @@ pub fn format_with_plan(dev: &mut dyn BlockIo, plan: &FormatPlan) -> Result<(), 
             &sdh_entries,
         );
 
-        // $SII: one entry. Key (4 bytes) = security_id;
-        // value (20 bytes) = same as $SDH's value.
-        let sii_key = security_id.to_le_bytes();
-        let mut sii_entries = build_view_index_entry(&sii_key, &sdh_value);
         sii_entries.extend_from_slice(&build_view_index_last_entry());
         let sii_index_root = build_populated_named_index_root_attr(
             6,
@@ -2115,8 +2139,8 @@ fn build_system_record_with_parent(
     };
     let parent_ref = encode_file_reference(parent_record as u64, parent_seq);
 
-    // Every system record references the single canonical SD entry
-    // shipped in `$Secure:$SDS` (security_id = 0x100).
+    // The system records reference one descriptor in `$Secure:$SDS`, and the
+    // root, which people create in, another: see [`VOLUME_SDS`].
     cursor = write_standard_information(
         &mut rec,
         cursor,
@@ -2126,7 +2150,7 @@ fn build_system_record_with_parent(
         true,
         is_view_index,
         is_sparse,
-        0x100,
+        if record_number == rec::ROOT { 0x101 } else { 0x100 },
     );
     let namespace = if parent_record == rec::EXTEND {
         NAMESPACE_POSIX

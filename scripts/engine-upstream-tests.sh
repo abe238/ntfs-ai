@@ -19,7 +19,10 @@ cp "$repo/engine/Cargo.toml" "$work/ours/"
 # These differ on purpose: when the MFT grows, its new bits go out in one flushed write and not in one for
 # each byte, and it grows in larger steps (patch 22), so there are fewer flushes than the tests count. And a
 # test of ours makes its own temporary file.
+# The second list expects a new file to have the root's security id, 0x100, and one descriptor in $Secure
+# where we put two (patch 27).
 expected='large_directory::|a_directory_past_one_index_level_is_emptied|a_split_named_stream_keeps_its_extents|generated_images_use_the_shared_temp_image'
+expected+='|fresh_file_has_v3_form_with_default_fields|created_records_reference_the_parent_security_descriptor|secure_record_has_sds_sdh_sii_named_streams|accepted_512_byte_records_format_and_reopen|security_id_must_exist::'
 
 run() {
     cd "$work/$1"

@@ -1,4 +1,4 @@
-//! Write commands beyond put/mkdir/rm/mv: label, attrib, touch, ln, stream
+//! Write commands beyond put/mkdir/rm/mv: fix-permissions, label, attrib, touch, ln, stream
 //! and format. Each is a thin wrapper over an engine function.
 //!
 //! main.rs makes the same safety checks for these as for put (mount, device
@@ -19,14 +19,14 @@ type BoxResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// The commands this module runs, `format` included.
 pub fn handles(cmd: &str) -> bool {
-    matches!(cmd, "label" | "attrib" | "touch" | "ln" | "stream" | "format")
+    matches!(cmd, "fix-permissions" | "label" | "attrib" | "touch" | "ln" | "stream" | "format")
 }
 
 /// Whether `cmd` (other than `format`) changes the volume. `attrib` with no
 /// flags only prints the attributes.
 pub fn writes(cmd: &str, rest: &[String]) -> bool {
     match cmd {
-        "label" | "touch" | "ln" => true,
+        "fix-permissions" | "label" | "touch" | "ln" => true,
         // `stream get` (a read) keeps "get" in args[1]; put/rm were moved after the volume.
         "stream" => rest.first().is_some_and(|a| a == "put" || a == "rm"),
         "attrib" => rest.len() > 1,
@@ -64,6 +64,7 @@ pub fn normalize(args: &mut Vec<String>) {
 
 /// One parsed command, its NTFS paths and names in composed form (NFC).
 pub(crate) enum Op {
+    FixPermissions,
     Label(String),
     ShowAttrib(String),
     Attrib { path: String, add: u32, remove: u32 },
@@ -96,6 +97,10 @@ fn nt_time(flag: &str, v: &str) -> BoxResult<u64> {
 
 pub(crate) fn parse(cmd: &str, rest: &[String]) -> BoxResult<Op> {
     match cmd {
+        "fix-permissions" => {
+            arity(cmd, rest, 0, "")?;
+            Ok(Op::FixPermissions)
+        }
         "label" => {
             arity(cmd, rest, 1, "<new-label>")?;
             let label = nfc(&rest[0]);
@@ -244,6 +249,13 @@ fn absent(fs: &Filesystem, new: &str) -> BoxResult<(String, String)> {
 fn dry(dev: &str, op: &Op) -> BoxResult<()> {
     let fs = Filesystem::mount(dev)?;
     match op {
+        Op::FixPermissions => {
+            let locked = crate::winready::scan(dev)?.locked;
+            for p in &locked {
+                out!("would give {p} the usual permissions");
+            }
+            out!("{} files and folders have permissions to change", locked.len());
+        }
         Op::Label(l) => out!("would set the label to \"{l}\" (now \"{}\")", fs.volume_info()?.volume_name),
         Op::Attrib { path, add, remove } => {
             let a = fs.stat(path)?.attributes;
@@ -290,6 +302,14 @@ pub(crate) fn stored_stream_name(dev: &str, path: &str, name: &str) -> BoxResult
 pub(crate) fn apply(fs: &Filesystem, dev: &str, op: &Op) -> BoxResult<()> {
     let vol = Path::new(dev);
     match op {
+        Op::FixPermissions => {
+            let fixed = fs_ntfs::secure::replace_system_security_ids(vol, &crate::winready::scan(dev)?.locked)?;
+            let left = crate::winready::scan(dev)?.locked.len();
+            if left > 0 {
+                return Err(format!("{fixed} files and folders changed, but {left} still have the old permissions").into());
+            }
+            out!("{fixed} files and folders now have the usual permissions");
+        }
         Op::Label(l) => {
             write::set_volume_label(vol, l)?;
             let now = fs.volume_info()?.volume_name;

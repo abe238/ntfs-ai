@@ -39,6 +39,8 @@ pub(crate) struct Report {
     /// paths whose names differ only by case from another in the same folder
     pub case_clashes: Vec<(String, String)>,
     pub long_paths: Vec<String>,
+    /// what only a Windows administrator can open, folders before their contents
+    pub locked: Vec<String>,
     /// clutter paths, deepest first, so a folder comes after its contents
     pub clutter: Vec<String>,
     pub unreadable: u64,
@@ -47,7 +49,7 @@ pub(crate) struct Report {
 impl Report {
     /// Things that make Windows complain, hide a file or refuse one.
     pub fn problems(&self) -> usize {
-        usize::from(self.dirty) + self.check_problems + self.bad_names.len() + self.case_clashes.len()
+        usize::from(self.dirty) + self.check_problems + self.bad_names.len() + self.case_clashes.len() + self.locked.len()
     }
     pub fn ready(&self) -> bool {
         self.problems() == 0
@@ -94,8 +96,15 @@ pub(crate) fn scan(dev: &str) -> BoxResult<Report> {
     let mut io = PathIo::open_ro(std::path::Path::new(dev))?;
     let check = fs_ntfs::fsck::check_io(&mut io)?;
     let mut r = Report { dirty: check.dirty, check_problems: check.findings.len(), ..Report::default() };
+    // Versions before 0.4 gave files the permissions meant for system files.
+    let system = fs_ntfs::secure::system_security_id_io(&mut io)?;
+    let is_locked = |io: &mut PathIo, rec: u64| system.is_some() && fs_ntfs::write::read_security_id_of_record_io(io, rec).is_ok_and(|id| id == system);
+    let mut locked: Vec<(usize, String)> = Vec::new();
     let fs = Filesystem::mount(dev)?;
     let root = fs.stat("/")?;
+    if is_locked(&mut io, root.file_record_number) {
+        locked.push((0, "/".into()));
+    }
     let mut visited = HashSet::from([root.file_record_number]);
     // (folder, inside a clutter folder)
     let mut stack = vec![("/".to_string(), false)];
@@ -117,6 +126,9 @@ pub(crate) fn scan(dev: &str) -> BoxResult<Report> {
                 r.unreadable += 1;
                 continue;
             };
+            if is_locked(&mut io, e.file_record_number) {
+                locked.push((depth, path.clone()));
+            }
             let junk = in_clutter || (!st.is_dir && clutter_file(&e.name)) || (st.is_dir && ((dir == "/" && clutter_dir(&e.name)) || e.name == "__MACOSX"));
             if junk {
                 clutter.push((depth, path.clone()));
@@ -141,6 +153,8 @@ pub(crate) fn scan(dev: &str) -> BoxResult<Report> {
     // folder's contents are renamed while their old path still holds.
     clutter.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     renames.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    locked.sort();
+    r.locked = locked.into_iter().map(|(_, p)| p).collect();
     r.clutter = clutter.into_iter().map(|(_, p)| p).collect();
     r.bad_names = renames.into_iter().map(|(_, p, w, n)| (p, w, n)).collect();
     Ok(r)
@@ -210,6 +224,9 @@ pub fn run(dev: &str, rest: &[String]) -> BoxResult<()> {
         for p in &r.long_paths {
             crate::emit_entry(kind_entry("long_path", p, ""));
         }
+        for p in &r.locked {
+            crate::emit_entry(kind_entry("locked", p, ""));
+        }
         for p in &r.clutter {
             crate::emit_entry(kind_entry("mac_clutter", p, ""));
         }
@@ -238,6 +255,15 @@ pub fn run(dev: &str, rest: &[String]) -> BoxResult<()> {
         for p in r.long_paths.iter().take(20) {
             out!("  {p}");
         }
+    }
+    show(r.locked.len(), "files and folders only a Windows administrator can open");
+    if !r.locked.is_empty() {
+        if !json {
+            for p in r.locked.iter().take(20) {
+                out!("  {p}");
+            }
+        }
+        out!("  an earlier ntfs-ai made them; to give them the usual permissions: ntfs-ai fix-permissions {dev}");
     }
     show(r.clutter.len(), "Mac clutter (._ files, .DS_Store, Spotlight and Trash folders)");
     if r.unreadable > 0 {

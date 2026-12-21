@@ -143,3 +143,12 @@ Search the source for `[MacOS-NTFS-Writer patch N]`.
    record, which may be only the first of them.
 26. `find_or_grow_free_record_io` (src/mft_bitmap.rs): a `$MFT` with an `$ATTRIBUTE_LIST` is not made longer.
    Its length was worked out from the runs in record zero alone, which would have cut off the rest.
+27. `new_security_id_io`, `put_in_sds_io` (src/write.rs), src/secure.rs, `ROOT_SD` (src/mkfs.rs), tests in
+   src/test_child_security.rs: a new file or folder gets the permissions its folder hands down, as Windows
+   works them out, and a descriptor the volume does not have yet is added to `$Secure`. It got the folder's
+   own security id, or 0x100 (the descriptor for system files) in the root of any volume Windows formatted,
+   so no ordinary Windows user could open it. The root of a volume formatted here gets the descriptor
+   Windows 11 gives one, id 0x101, where it had 0x100 too. When `$Secure` is spread over an
+   `$ATTRIBUTE_LIST` or its record is full, the old choice stays.
+   `replace_system_security_ids` corrects what earlier versions made: a file, folder or root with the
+   security id of `$MFT`, which Windows gives to nothing people made.

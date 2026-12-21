@@ -76,6 +76,7 @@ Every refusal says why and what to do next:
 ```sh
 ntfs-ai windows-ready <volume>                    # read-only: yes, or exactly why not
 ntfs-ai windows-ready <volume> --plan fix.txt     # also write a batch that fixes what it can
+ntfs-ai fix-permissions <volume>                  # let every Windows user open what 0.3 and earlier saved
 ntfs-ai --dry-run batch <volume> fix.txt          # preview the fixes, then run them with batch
 ```
 

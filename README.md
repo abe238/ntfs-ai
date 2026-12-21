@@ -196,6 +196,7 @@ Recipes (sort photos by year, copy every large video, find duplicates across dri
 | `batch <volume> [file\|-]` | Run many write commands, one per line, all checked first |
 | `undo <volume>` | Reverse the last batch where it can be reversed |
 | `windows-ready <volume> [--plan <file>]` | Will Windows open this drive cleanly? `--plan` writes a fix batch |
+| `fix-permissions <volume>` | Let every Windows user open what ntfs-ai 0.3 and earlier saved |
 | `label <volume> <new-label>` | Set the volume label |
 | `touch <volume> <path> --mtime <secs>` | Set modification or creation time (`--ctime-created`) |
 | `attrib <volume> <path> [+h\|-h] [+r\|-r] [+s\|-s]` | Hidden, read-only and system flags |

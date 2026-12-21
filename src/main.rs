@@ -50,8 +50,8 @@ read-only commands:
                                        --newer <date> (modified on or after), --older <date> (before),
                                        dates YYYY or YYYY-MM-DD in UTC, --type f|d
   windows-ready <volume> [--plan <file>]   will Windows open it cleanly? names, case clashes, paths
-                                       over 260 characters, Mac clutter, dirty flag; --plan writes a
-                                       batch file that fixes what it can
+                                       over 260 characters, permissions, Mac clutter, dirty flag; --plan
+                                       writes a batch file that fixes what it can
   get   <volume> <ntfs-path> <local>   copy a file out (refuses to overwrite <local>)
   streams <volume> <path>              list a file's named data streams (e.g. Zone.Identifier) with sizes
   stream get <volume> <path> <name> <local>   copy one named stream out (refuses to overwrite)
@@ -71,6 +71,7 @@ write commands:
   mkdir <volume> <ntfs-path>           make one directory
   rm    <volume> <ntfs-path>           remove a file or an empty directory
   mv    <volume> <old> <new>           rename or move (refuses to overwrite)
+  fix-permissions <volume>             let every Windows user open what ntfs-ai 0.3 and earlier saved
   label <volume> <new-label>           set the volume label
   attrib <volume> <path> [+h|-h] [+r|-r] [+s|-s]
                                        set or clear hidden, read-only, system;

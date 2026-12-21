@@ -28,7 +28,7 @@ pub fn volume_index(args: &[String]) -> Option<usize> {
         // `open disk4s1` has always meant /dev/disk4s1.
         "open" => (args.len() == 2 && !is_partition_id(&args[1])).then_some(1)?,
         "info" | "ls" | "find" | "windows-ready" | "get" | "streams" | "xattrs" | "owner" | "changes" | "rescue" | "put" | "mkdir" | "rm"
-        | "mv" | "label" | "attrib" | "touch" | "ln" | "batch" | "undo" | "mount" | "check" | "replay-log" | "undo-replay" => 1,
+        | "mv" | "fix-permissions" | "label" | "attrib" | "touch" | "ln" | "batch" | "undo" | "mount" | "check" | "replay-log" | "undo-replay" => 1,
         _ => return None,
     };
     (i < args.len()).then_some(i)

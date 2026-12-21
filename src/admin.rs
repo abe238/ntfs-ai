@@ -538,6 +538,9 @@ fn health(dev: &str, id: &crate::Identity) -> BoxResult<Answer> {
             if !r.case_clashes.is_empty() {
                 problems.push(format!("{} names that differ only by case (Windows shows one)", r.case_clashes.len()));
             }
+            if !r.locked.is_empty() {
+                problems.push(format!("{} files and folders only a Windows administrator can open (ntfs-ai fix-permissions corrects that)", r.locked.len()));
+            }
             r.ready()
         }
         Err(e) => {

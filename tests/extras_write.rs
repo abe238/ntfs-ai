@@ -454,3 +454,72 @@ fn format_makes_a_clean_volume_and_refuses_without_consent() {
     fails(&["format", v, "--erase", v], "--erase is for devices");
     fails(&["format", &s.path("absent.img").to_string_lossy()], "create it first");
 }
+
+/// 0.3.0 gave the root, folders and files the permissions Windows keeps for
+/// its own system files, so that only an administrator could open them.
+#[test]
+fn fix_permissions_corrects_what_0_3_0_made() {
+    let s = Scratch::new("fix-permissions");
+    let img = s.path("old.img");
+    let gz = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/made-by-0.3.0.img.gz");
+    let out = Command::new("gzip").arg("-dc").arg(gz).output().unwrap();
+    assert!(out.status.success());
+    fs::write(&img, out.stdout).unwrap();
+    let v = img.to_str().unwrap();
+
+    let before = fs::read(&img).unwrap();
+    assert!(ok(&["windows-ready", v]).contains("only a Windows administrator can open: 4"));
+    assert!(ok(&["--dry-run", "fix-permissions", v]).contains("4 files and folders have permissions to change"));
+    assert!(fs::read(&img).unwrap() == before, "a dry run writes nothing");
+
+    assert!(ok(&["fix-permissions", v]).contains("4 files and folders now have the usual permissions"));
+    assert!(ok(&["windows-ready", v]).contains("Windows-ready: yes"));
+    for p in ["/", "/Photos", "/a.txt", "/Photos/b.txt"] {
+        assert!(ok(&["owner", v, p]).contains("Authenticated Users): Modify"), "{p}");
+    }
+    // As on a drive this version makes, file for file.
+    let new = s.path("new.img");
+    File::create(&new).unwrap().set_len(16 << 20).unwrap();
+    let n = new.to_str().unwrap();
+    ok(&["format", n]);
+    ok(&["mkdir", n, "/Photos"]);
+    assert_eq!(ok(&["owner", v, "/Photos"]), ok(&["owner", n, "/Photos"]));
+    assert_eq!(ok(&["owner", v, "/"]), ok(&["owner", n, "/"]));
+
+    assert!(ok(&["check", v]).contains("problems found: 0"));
+    ntfsfix_clean(&img);
+    assert!(ok(&["fix-permissions", v]).contains("0 files and folders"), "a second run finds nothing");
+}
+
+/// On a drive Windows formatted, the root's own permissions are what counts,
+/// and what 0.3.0 saved there got the security id of `$MFT`. A file added to
+/// such a folder before the correction has the right permissions already.
+#[test]
+fn fix_permissions_follows_the_root_windows_made() {
+    let s = Scratch::new("fix-permissions-windows");
+    let img = s.path("win.img");
+    let gz = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/windows-interrupted-1.img.gz");
+    let out = Command::new("gzip").arg("-dc").arg(gz).output().unwrap();
+    assert!(out.status.success());
+    fs::write(&img, out.stdout).unwrap();
+    let v = img.to_str().unwrap();
+    ok(&["replay-log", v, "--undo", s.path("undo").to_str().unwrap()]);
+    ok(&["mkdir", v, "/new"]);
+    ok(&["mkdir", v, "/old"]);
+    let want = ok(&["owner", v, "/new"]).replace("/new", "/old");
+    assert!(want.contains("Users): Read and execute"));
+
+    // As 0.3.0 left it.
+    fs_ntfs::write::set_security_id(&img, "/old", 0x100).unwrap();
+    assert!(ok(&["windows-ready", v]).contains("only a Windows administrator can open: 1\n  /old"));
+    let local = s.path("f");
+    fs::write(&local, b"x").unwrap();
+    for d in ["/old/f", "/new/f"] {
+        ok(&["put", v, local.to_str().unwrap(), d]);
+    }
+    assert_eq!(ok(&["owner", v, "/old/f"]).replace("/old", "/new"), ok(&["owner", v, "/new/f"]));
+
+    assert!(ok(&["fix-permissions", v]).contains("1 files and folders now"));
+    assert_eq!(ok(&["owner", v, "/old"]), want);
+    assert!(ok(&["check", v]).contains("problems found: 0"));
+}

@@ -36,7 +36,7 @@ use std::path::Path;
 ///
 /// A change journal is retired before the write, which it will not record
 /// ([`crate::fsck::retire_usn_journal_io`], #479).
-fn open_for_write(image: &Path) -> Result<PathIo, Error> {
+pub(crate) fn open_for_write(image: &Path) -> Result<PathIo, Error> {
     let mut io = PathIo::open_rw(image)?;
     crate::prepare_rw_mount(&mut io, false)?;
     crate::fsck::retire_usn_journal_io(&mut io)
@@ -323,6 +323,25 @@ pub fn read_si_full_io<T: BlockIo + ?Sized>(
     }
 }
 
+/// The security id of MFT record `rec`. [MacOS-NTFS-Writer patch 27]
+pub fn read_security_id_of_record_io<T: BlockIo + ?Sized>(io: &mut T, rec: u64) -> Result<Option<u32>, Error> {
+    let (_, record) = read_mft_record_io(io, rec)?;
+    // The NTFS 1.x form has none.
+    Ok(si_security_id_offset(&record)
+        .ok()
+        .map(|off| u32::from_le_bytes([record[off], record[off + 1], record[off + 2], record[off + 3]])))
+}
+
+/// Put `security_id`, which `$Secure` has to hold already, in record `rec`.
+/// [MacOS-NTFS-Writer patch 27]
+pub(crate) fn put_security_id_io<T: BlockIo + ?Sized>(io: &mut T, rec: u64, security_id: u32) -> Result<(), Error> {
+    update_mft_record_io(io, rec, |record| {
+        let off = si_security_id_offset(record)?;
+        record[off..off + 4].copy_from_slice(&security_id.to_le_bytes());
+        Ok(())
+    })
+}
+
 /// Write the `security_id` field in `$STANDARD_INFORMATION`. The
 /// `security_id` is an index into `$Secure:$SDS` / `$Secure:$SII`;
 /// mkfs ships a single canonical entry at `0x100` (the system-files
@@ -421,34 +440,33 @@ fn security_id_is_defined_io<T: BlockIo + ?Sized>(
     Ok(keys.iter().any(|key| key[..] == wanted))
 }
 
-/// Pick a valid security descriptor for a newly created child. Files inherit
-/// their parent's descriptor; when the parent uses the implicit zero id or
-/// the old 48-byte STANDARD_INFORMATION form, use the volume's canonical
-/// default descriptor instead. A nonzero parent id that is absent from the
-/// catalog is corruption, so refuse rather than silently changing its ACL.
-/// A new 72-byte STANDARD_INFORMATION must not carry security_id=0: that id
-/// has no entry in $Secure:$SII.
-fn inherited_security_id_io<T: BlockIo + ?Sized>(
-    io: &mut T,
-    parent_path: &str,
-) -> Result<u32, Error> {
-    if let Some(id) = read_security_id_io(io, parent_path)? {
-        if id != 0 {
-            if security_id_is_defined_io(io, id)? {
-                return Ok(id);
-            }
-            return Err(Error::refused(format!(
-                "parent security id {id:#x} names no descriptor in $Secure:$SII"
-            )));
-        }
+/// The security id for a new child: the one whose descriptor is what the
+/// folder's inheritable entries give, as Windows picks it.
+/// [MacOS-NTFS-Writer patch 27] It used to be the folder's own id, or 0x100
+/// when the folder had none, as every root Windows formats: that is the
+/// descriptor for system files, and no ordinary Windows user could open
+/// what was created there.
+///
+/// A `$Secure` that nothing can be added to here (spread over an
+/// `$ATTRIBUTE_LIST`, say) keeps that older choice, so that creating still
+/// works. A nonzero id that is absent from the catalog is corruption, and is
+/// refused either way.
+fn new_security_id_io<T: BlockIo + ?Sized>(io: &mut T, parent_path: &str, is_dir: bool) -> Result<u32, Error> {
+    match crate::secure::child_security_id_io(io, parent_path, is_dir) {
+        Err(e) if e.kind() == crate::error::Kind::Refused => {}
+        done => return done,
     }
-    const DEFAULT_SECURITY_ID: u32 = 0x100;
-    if security_id_is_defined_io(io, DEFAULT_SECURITY_ID)? {
-        return Ok(DEFAULT_SECURITY_ID);
+    let own = read_security_id_io(io, parent_path)?.filter(|&id| id != 0);
+    let id = own.unwrap_or(0x100);
+    if security_id_is_defined_io(io, id)? {
+        return Ok(id);
     }
-    Err(Error::refused(format!(
-        "cannot create in '{parent_path}': $Secure:$SII has no valid inherited or default security descriptor"
-    )))
+    Err(Error::refused(match own {
+        Some(id) => format!("parent security id {id:#x} names no descriptor in $Secure:$SII"),
+        None => format!(
+            "cannot create in '{parent_path}': $Secure:$SII has no valid inherited or default security descriptor"
+        ),
+    }))
 }
 
 fn assign_new_record_security_id(record: &mut [u8], security_id: u32) -> Result<(), Error> {
@@ -1526,6 +1544,7 @@ pub fn grow_nonresident_by_record_number_io<T: BlockIo + ?Sized>(
         io,
         &params,
         record_number,
+        None,
         &runs,
         new_lcn,
         need_clusters,
@@ -1561,6 +1580,7 @@ fn grow_commit_io<T: BlockIo + ?Sized>(
     io: &mut T,
     params: &crate::mft_io::BootParams,
     record_number: u64,
+    stream: Option<&str>, // [MacOS-NTFS-Writer patch 27]
     runs: &[DataRun],
     new_lcn: u64,
     need_clusters: u64,
@@ -1617,7 +1637,7 @@ fn grow_commit_io<T: BlockIo + ?Sized>(
 
     // Commit: rewrite MFT record with new mapping + lengths.
     update_mft_record_io(io, record_number, |record| {
-        let loc = attr_io::find_attribute(record, AttrType::Data, None)
+        let loc = attr_io::find_attribute(record, AttrType::Data, stream)
             .ok_or_else(|| Error::not_found("unnamed $DATA attribute not found"))?;
         let attr_start = loc.attr_offset;
         let mapping_offset =
@@ -1667,6 +1687,122 @@ fn grow_commit_io<T: BlockIo + ?Sized>(
     })?;
 
     Ok(new_size)
+}
+
+/// Put `entry` in `$Secure:$SDS` at `offset`, and its copy in the mirror
+/// region 256 KiB on, growing the stream to hold both.
+/// [MacOS-NTFS-Writer patch 27]
+///
+/// The initialized length moves last, so a cut-off before that leaves the
+/// stream reading as zeros where the copy was going. Refused, with nothing
+/// written, when the stream is not one plain run list in `$Secure`'s own
+/// record, or has a hole where the entry goes.
+pub(crate) fn put_in_sds_io<T: BlockIo + ?Sized>(
+    io: &mut T,
+    secure_record: u64,
+    offset: u64,
+    entry: &[u8],
+) -> Result<(), Error> {
+    let name = Some(crate::mkfs::stream::SDS);
+    let (params, record) = read_mft_record_io(io, secure_record)?;
+    let loc = attr_io::find_attribute(&record, AttrType::Data, name)
+        .filter(|loc| !loc.is_resident)
+        .ok_or_else(|| Error::refused("$Secure:$SDS is not in $Secure's own record"))?;
+    refuse_transformed_data(&record, &loc, "add a security descriptor")?;
+    let (Some(old_len), Some(mapping_offset)) =
+        (loc.non_resident_value_length, loc.non_resident_mapping_pairs_offset)
+    else {
+        return Err(Error::io("$Secure:$SDS has no length or no run list"));
+    };
+    let initialized_at = loc.attr_offset + NONRES_INITIALIZED_LENGTH;
+    let initialized = u64::from_le_bytes(record[initialized_at..initialized_at + 8].try_into().expect("8 bytes"));
+    let mapping = loc.attr_offset + mapping_offset as usize..loc.attr_offset + loc.attr_length;
+    let mapping_capacity = mapping.len();
+    let mut runs = data_runs::decode_runs(&record[mapping])?;
+    let clusters = runs.iter().map(|r| r.starting_vcn + r.length).max().unwrap_or(0);
+
+    let mirror = offset + crate::sds::SDS_MIRROR_GAP;
+    let new_len = old_len.max(mirror + entry.len() as u64);
+    let last_vcn = (new_len - 1) / params.cluster_size;
+    let first_vcn = offset / params.cluster_size;
+    if runs.iter().any(|r| r.lcn.is_none() && r.starting_vcn + r.length > first_vcn) {
+        return Err(Error::refused("$Secure:$SDS has a hole where a security descriptor goes"));
+    }
+    if last_vcn >= clusters {
+        let need = last_vcn + 1 - clusters;
+        let bm = bitmap::locate_bitmap_io(io)?;
+        let hint = runs.last().and_then(|r| r.lcn.map(|lcn| lcn + r.length)).unwrap_or(params.mft_lcn);
+        // Sixteen at a time when they are free, so that the run list, which has
+        // to stay in the record, gets a new piece seldom.
+        let (lcn, need) = match bitmap::find_free_run_io(io, &bm, need.max(16), hint)? {
+            Some(lcn) => (lcn, need.max(16)),
+            None => match bitmap::find_free_run_io(io, &bm, need, hint)? {
+                Some(lcn) => (lcn, need),
+                None => return Err(Error::no_space(format!("no free run of {need} clusters for $Secure:$SDS"))),
+            },
+        };
+        let last_vcn = clusters + need - 1;
+        bitmap::allocate_io(io, &bm, lcn, need)?;
+        if let Err(e) = grow_commit_io(
+            io,
+            &params,
+            secure_record,
+            name,
+            &runs,
+            lcn,
+            need,
+            clusters,
+            new_len,
+            (last_vcn + 1) * params.cluster_size,
+            last_vcn,
+            mapping_capacity,
+        ) {
+            return Err(undo_cluster_allocation_io(io, &bm, &[(lcn, need)], e));
+        }
+        runs.push(DataRun { starting_vcn: clusters, length: need, lcn: Some(lcn) });
+    }
+
+    let write = |io: &mut T, at: u64, data: &[u8]| -> Result<(), Error> {
+        let mut done = 0;
+        while done < data.len() {
+            let at = at + done as u64;
+            let run = find_run_for_vcn(&runs, at / params.cluster_size)
+                .ok_or_else(|| Error::io("$Secure:$SDS has no cluster for its new entry"))?;
+            let lcn = run.lcn.ok_or_else(|| Error::io("$Secure:$SDS has a hole"))?;
+            let n = bytes_to_run_end(run, params.cluster_size, at)?.min((data.len() - done) as u64);
+            let start = crate::mft_io::cluster_span(
+                &params,
+                lcn,
+                at / params.cluster_size - run.starting_vcn,
+                at % params.cluster_size,
+                n,
+                io.size(),
+            )?;
+            io.write_all_at(start, &data[done..done + n as usize])
+                .map_err(|e| Error::io(format!("write $Secure:$SDS: {e}")).after_write())?;
+            done += n as usize;
+        }
+        Ok(())
+    };
+    // At most two regions: an entry that opens a new one is all that asks
+    // for more than a few bytes.
+    if new_len > initialized {
+        write(io, initialized, &vec![0; (new_len - initialized) as usize])?;
+    }
+    write(io, offset, entry)?;
+    write(io, mirror, entry)?;
+    if new_len == initialized {
+        return Ok(());
+    }
+    update_mft_record_io(io, secure_record, |record| {
+        let loc = attr_io::find_attribute(record, AttrType::Data, name)
+            .ok_or_else(|| Error::not_found("$Secure:$SDS not found"))?;
+        for field in [NONRES_DATA_LENGTH, NONRES_INITIALIZED_LENGTH] {
+            let at = loc.attr_offset + field;
+            record[at..at + 8].copy_from_slice(&new_len.to_le_bytes());
+        }
+        Ok(())
+    })
 }
 
 /// Used by grow when only lengths change (no new clusters needed).
@@ -2548,7 +2684,7 @@ use crate::mft_bitmap::FIRST_USER_RECORD;
 const ROOT_RECORD: u64 = 5;
 const EXTEND_RECORD: u64 = 11;
 
-fn refuse_metafile_io<T: BlockIo + ?Sized>(
+pub(crate) fn refuse_metafile_io<T: BlockIo + ?Sized>(
     io: &mut T,
     record_number: u64,
     what: &str,
@@ -2899,7 +3035,7 @@ fn create_file_unstamped_io<T: BlockIo + ?Sized>(
     // parent_reference. Sequence is at record header offset +0x10.
     let parent_seq = crate::mft_io::record_sequence(&parent_record_bytes);
     let parent_reference = crate::record_build::encode_file_reference(parent_rec, parent_seq);
-    let security_id = inherited_security_id_io(io, parent_path)?;
+    let security_id = new_security_id_io(io, parent_path, false)?;
 
     // Build the new record.
     let nt_time = crate::record_build::nt_time_now();
@@ -4020,7 +4156,7 @@ fn mkdir_unstamped_io<T: BlockIo + ?Sized>(
 
     let parent_seq = crate::mft_io::record_sequence(&parent_record_bytes);
     let parent_reference = crate::record_build::encode_file_reference(parent_rec, parent_seq);
-    let security_id = inherited_security_id_io(io, parent_path)?;
+    let security_id = new_security_id_io(io, parent_path, true)?;
 
     let nt_time = crate::record_build::nt_time_now();
     // CONTINUE THE SLOT'S HISTORY RATHER THAN RESTARTING IT. This was

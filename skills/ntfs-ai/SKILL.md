@@ -49,6 +49,7 @@ ntfs-ai rm    VOL /Downloads/setup.exe               # a file or an EMPTY folder
 ntfs-ai touch VOL /a.txt --mtime 1240000000          # set times (Unix seconds)
 ntfs-ai attrib VOL /a.txt +h                         # hidden, read-only, system
 ntfs-ai label VOL BACKUP
+ntfs-ai fix-permissions VOL                          # let every Windows user open what 0.3 and earlier saved
 ntfs-ai --dry-run batch VOL plan.txt                 # check and describe every line
 ntfs-ai batch VOL plan.txt                           # run them (or pipe lines on stdin: batch VOL -)
 ntfs-ai undo  VOL                                    # reverse the last batch
