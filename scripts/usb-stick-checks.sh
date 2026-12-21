@@ -9,6 +9,7 @@
 # while it is open for changes. Windows keeps an older log (LFS 1.x) on USB sticks, which the
 # repair refuses. Whenever the stick needs Windows, and after the pull, the script waits: check
 # it there (chkdsk /f), eject it there, and plug it back in.
+# A stick that Windows ejected may have to be pulled out and plugged in by hand to show up again.
 # Any failed check stops the script. Log: ~/ntfsw-trials/checks-<time>.log
 set -euo pipefail
 
