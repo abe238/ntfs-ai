@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - Fixed: files and folders saved with ntfs-ai could be opened in Windows only by an administrator, when they were
   saved at the top of a drive, or anywhere on a drive that `format` made. They got the permissions Windows keeps

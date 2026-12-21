@@ -3933,7 +3933,7 @@ pub(crate) fn promote_parent_index_io<T: BlockIo + ?Sized>(
     let volume_bitmap = crate::bitmap::locate_bitmap_io(io)?;
     let lcn = crate::bitmap::find_free_run_io(io, &volume_bitmap, clusters, params.mft_lcn)?
         .ok_or_else(|| {
-            Error::io(format!(
+            Error::no_space(format!(
                 "no {clusters}-cluster run for the first INDX block"
             ))
         })?;

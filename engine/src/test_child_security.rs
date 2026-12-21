@@ -157,3 +157,17 @@ fn room_for_one_index_only_does_not_fill_sds() {
         assert_eq!(view_index::keys_io(&mut dev, 9, stream::SII).unwrap().len(), view_index::keys_io(&mut dev, 9, stream::SDH).unwrap().len());
     }
 }
+
+/// A cut-off after `$SII` and before `$SDH`: the next use of the descriptor
+/// completes it instead of adding a second one.
+#[test]
+fn a_cut_off_between_the_indexes_is_finished() {
+    let mut dev = volume();
+    create_file_io(&mut dev, "/", "a").unwrap();
+    let id = read_security_id_io(&mut dev, "/a").unwrap().unwrap();
+    let data = view_index::data_io(&mut dev, 9, stream::SII, &id.to_le_bytes()).unwrap().unwrap();
+    assert!(view_index::remove_io(&mut dev, 9, stream::SDH, &data[..8]).unwrap());
+    create_file_io(&mut dev, "/", "b").unwrap();
+    assert_eq!(read_security_id_io(&mut dev, "/b").unwrap(), Some(id));
+    assert_eq!(check_secure(&mut dev), 3);
+}

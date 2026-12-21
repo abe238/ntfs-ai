@@ -304,7 +304,11 @@ pub(crate) fn apply(fs: &Filesystem, dev: &str, op: &Op) -> BoxResult<()> {
     match op {
         Op::FixPermissions => {
             let fixed = fs_ntfs::secure::replace_system_security_ids(vol, &crate::winready::scan(dev)?.locked)?;
-            let left = crate::winready::scan(dev)?.locked.len();
+            let after = crate::winready::scan(dev)?;
+            if after.unreadable > 0 {
+                return Err(format!("{fixed} files and folders changed, but {} could not be read, so some may still have the old permissions (run ntfs-ai check)", after.unreadable).into());
+            }
+            let left = after.locked.len();
             if left > 0 {
                 return Err(format!("{fixed} files and folders changed, but {left} still have the old permissions").into());
             }

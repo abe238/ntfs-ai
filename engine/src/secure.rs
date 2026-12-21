@@ -289,6 +289,9 @@ fn replace_system_security_id_io<T: BlockIo + ?Sized>(io: &mut T, path: &str) ->
 /// [`replace_system_security_id_io`] for each of `paths`, folders before what
 /// is in them. How many it changed.
 pub fn replace_system_security_ids(volume: &std::path::Path, paths: &[String]) -> Result<usize, Error> {
+    if paths.is_empty() {
+        return Ok(0);
+    }
     let mut io = crate::write::open_for_write(volume)?;
     let mut changed = 0;
     for path in paths {
@@ -359,6 +362,11 @@ fn insert_io<T: BlockIo + ?Sized>(io: &mut T, sd: &[u8]) -> Result<u32, Error> {
     for (key, _) in &keys {
         if let Some(data) = view_index::data_io(io, SECURE_RECORD, stream::SII, key)? {
             let place = Place::parse(&data)?;
+            if place.hash == hash && place.size == size && descriptor_at_io(io, &place)?.as_deref() == Some(sd) {
+                // A cut-off came between the two indexes: finish it.
+                view_index::put_io(io, SECURE_RECORD, stream::SDH, &place.sdh_key(), &data).map_err(no_room)?;
+                return Ok(place.id);
+            }
             end = end.max(place.offset.saturating_add(u64::from(place.size)));
         }
     }
@@ -374,7 +382,11 @@ fn insert_io<T: BlockIo + ?Sized>(io: &mut T, sd: &[u8]) -> Result<u32, Error> {
     if let Err(e) = view_index::put_io(io, SECURE_RECORD, stream::SDH, &sdh_key, &data) {
         // Its room can have gone to the first index. Neither names it then,
         // and the next try uses the same place in $SDS again.
-        view_index::remove_io(io, SECURE_RECORD, stream::SII, &sii_key)?;
+        // After a write that may have arrived, $SII has to keep it: an entry
+        // in $SDH alone could give Windows an id that names nothing.
+        if !e.wrote() {
+            view_index::remove_io(io, SECURE_RECORD, stream::SII, &sii_key)?;
+        }
         return Err(no_room(e));
     }
     Ok(id)
